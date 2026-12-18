@@ -15,13 +15,23 @@ const Command = Text.check(Schema.makeFilter(path =>
     || "Expected a repository-relative executable path",
 ))
 const RunPlace = Schema.Literals(["fleet", "github-actions"])
+const Seconds = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 }))
+export type WritingStep = "migrate" | "upload" | "rollback"
 
 export const ReleaseConfig = Schema.Struct({
   machine: Text,
   route: Text,
   runs_in: RunPlace,
   verify_minutes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 })),
-  step_timeout_seconds: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 }))),
+  step_timeout_seconds: Schema.optional(Seconds),
+  step_wait_seconds: Schema.optional(Schema.Struct({
+    migrate: Schema.optional(Seconds),
+    upload: Schema.optional(Seconds),
+    promoting: Schema.optional(Seconds),
+    rollback: Schema.optional(Seconds),
+  })),
+  retry_delay_ms: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 5000 }))),
+  pass_env: Schema.optional(Schema.Array(Text.check(Schema.isPattern(/^[a-zA-Z_][a-zA-Z0-9_]*$/)))),
   steps: Schema.Struct({
     identify: Command,
     plan: Command,
@@ -69,7 +79,10 @@ export const StepInput = Schema.Struct({
   evidence: Schema.Record(Schema.String, EvidenceObject),
   attempt: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3 })),
 })
-export const StepOutput = Schema.Struct({ done: Schema.Boolean, evidence: EvidenceObject })
+export const StepOutput = Schema.Union([
+  Schema.Struct({ done: Schema.Literal(true), pending: Schema.optional(Schema.Literal(false)), evidence: EvidenceObject }),
+  Schema.Struct({ done: Schema.Literal(false), pending: Schema.optional(Schema.Boolean), evidence: EvidenceObject }),
+])
 export const StepRefusal = Schema.Struct({ reason: Text, fix: Text })
 
 export const phases = [
@@ -117,6 +130,11 @@ export const Context = Schema.Struct({
   plan: Schema.optional(PlanEvidence),
   rehearsalLive: Schema.optional(LiveEvidence),
   rollbackPoint: Schema.optional(LiveEvidence),
+  doIssued: Schema.optional(Schema.Struct({
+    migrate: Schema.optional(Natural),
+    upload: Schema.optional(Natural),
+    rollback: Schema.optional(Natural),
+  })),
   migrate: Schema.optional(MigrationEvidence),
   upload: Schema.optional(UploadEvidence),
   live: Schema.optional(LiveEvidence),

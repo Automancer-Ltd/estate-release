@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
-import { Phase, phases, ReleaseOutput } from "../src/contract.ts"
+import { DeployConfig, Phase, phases, ReleaseOutput, type ReleaseConfig } from "../src/contract.ts"
 import { fileStore } from "../src/store.ts"
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url))
@@ -19,6 +19,7 @@ const calls = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
   step: Schema.String,
   state: Schema.String,
   attempt: Schema.Int,
+  issued: Schema.Int,
 })))
 
 async function project(t: TestContext, place: "github-actions" | "fleet" = "github-actions") {
@@ -34,6 +35,10 @@ async function project(t: TestContext, place: "github-actions" | "fleet" = "gith
     GITHUB_ACTIONS: place === "github-actions" ? "true" : "false",
     RELEASE_JOURNAL_DIR: ".release-records",
     FIXTURE_PRIVATE_MARKER: "synthetic-private-environment-value",
+    FIXTURE_STEP_TOKEN: "synthetic-listed-value",
+    GITHUB_TOKEN: "synthetic-unlisted-token",
+    GITHUB_RUN_ID: "1234",
+    CI: "true",
   }
   const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" })
   git("init", "--quiet", "--template=")
@@ -49,6 +54,11 @@ async function project(t: TestContext, place: "github-actions" | "fleet" = "gith
     },
     control(value: object) {
       return writeFile(join(cwd, "controls.json"), JSON.stringify(value))
+    },
+    async configure(patch: Partial<typeof ReleaseConfig.Type>) {
+      const path = join(cwd, "deploy.json")
+      const deploy = Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(await readFile(path, "utf8"))
+      await writeFile(path, JSON.stringify({ ...deploy, release: { ...deploy.release, ...patch } }))
     },
     async history() {
       return (await readFile(join(cwd, "calls.jsonl"), "utf8")).trim().split("\n").map(line => calls(line))
@@ -73,7 +83,11 @@ const writePhases = new Set<Phase>(["migrating", "uploading", "rollingBack"])
 for (const phase of phases) {
   test(`SIGKILL during ${phase} resumes at the checkpoint without repeating a write`, async t => {
     const app = await project(t)
-    await app.control({ kill: phase, verify: phase === "rollingBack" ? "failed" : "ok" })
+    await app.control({
+      kill: phase,
+      verify: phase === "rollingBack" ? "failed" : "ok",
+      pendingChecks: phase === "uploading" ? { upload: 3 } : {},
+    })
     let interrupted
     if (phase === "verifying" || phase === "rollingBack") {
       const live = verdict(app.run("ship"), 0, "live")
@@ -90,6 +104,7 @@ for (const phase of phases) {
     const before = await app.history()
     assert.equal(before.at(-1)?.state, phase)
     assert.equal(before.at(-1)?.mode, writePhases.has(phase) ? "do" : "read")
+    if (writePhases.has(phase)) assert.equal(before.at(-1)?.issued, 1)
 
     const result = app.run("resume", saved.id)
     if (phase === "rollingBack") verdict(result, 2, "rolledBack")
@@ -138,7 +153,14 @@ for (const [behavior, code, state] of [
   test(`step ${behavior} produces its own outcome`, async t => {
     const app = await project(t)
     await app.control({ behavior: { uploading: behavior } })
-    const outcome = verdict(app.run("ship"), code, state)
+    const execution = app.run("ship")
+    const outcome = verdict(execution, code, state)
+    if (behavior === "failed") {
+      assert.match(execution.stderr, /Fixture provider explanation/)
+      assert.doesNotMatch(execution.stdout, /Fixture provider explanation/)
+      assert.ok(outcome.release)
+      assert.doesNotMatch(JSON.stringify(await app.store.read(outcome.release)), /Fixture provider explanation/)
+    }
     assert.equal(outcome.failedAt, "uploading")
     assert.ok(outcome.reason)
     assert.ok(outcome.next)
@@ -191,14 +213,18 @@ test("fleet ship returns at live while detached verification keeps working", asy
     assert.fail(`Never reached ${state}`)
   }
   await waitFor("verifying")
-  await writeFile(join(app.cwd, "unpause.json"), "true")
+  await mkdir(join(app.cwd, "unpause"))
   await waitFor("verified")
 })
 
 test("a second command cannot start provider work while the route is owned", async t => {
   const app = await project(t)
   await app.control({ behavior: { uploading: "pause" } })
-  const child = spawn(process.execPath, [cli, "ship"], { cwd: app.cwd, env: app.env, stdio: "ignore" })
+  const child = spawn(process.execPath, [cli, "ship"], {
+    cwd: app.cwd, env: app.env, stdio: ["ignore", "ignore", "pipe"],
+  })
+  let diagnostics = ""
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { diagnostics += chunk })
   const closed = once(child, "close")
   try {
     const deadline = Date.now() + 5000
@@ -208,9 +234,9 @@ test("a second command cannot start provider work while the route is owned", asy
     }
     verdict(app.run("ship"), 75, "busy")
   } finally {
-    await writeFile(join(app.cwd, "unpause.json"), "true")
+    await mkdir(join(app.cwd, "unpause"))
     const [status] = await closed
-    assert.equal(status, 0)
+    assert.equal(status, 0, diagnostics)
   }
   assert.equal((await app.history()).filter(row => row.step === "upload" && row.mode === "do").length, 1)
 })
@@ -232,8 +258,9 @@ test("verification does not block a newer ship or roll the newer release back", 
     }
     const newer = verdict(app.run("ship"), 0, "live")
     assert.notEqual(newer.release, first.release)
+    assert.equal(verdict(app.run("status", "--route", "acme/web:test"), 0, "live").release, newer.release)
   } finally {
-    await writeFile(join(app.cwd, "unpause.json"), "true")
+    await mkdir(join(app.cwd, "unpause"))
     const [status] = await closed
     assert.equal(status, 3)
   }
@@ -244,8 +271,7 @@ test("verification does not block a newer ship or roll the newer release back", 
 
 test("a timed-out write step crashes at its checkpoint and can resume", async t => {
   const app = await project(t)
-  const path = join(app.cwd, "deploy.json")
-  await writeFile(path, (await readFile(path, "utf8")).replace('"step_timeout_seconds": 5', '"step_timeout_seconds": 1'))
+  await app.configure({ step_timeout_seconds: 1 })
   await app.control({ behavior: { migrating: "timeout" } })
   const crashed = verdict(app.run("ship"), 5, "migrateCrashed")
   assert.equal(crashed.failedAt, "migrating")
@@ -254,15 +280,78 @@ test("a timed-out write step crashes at its checkpoint and can resume", async t 
   verdict(app.run("resume", crashed.release), 0, "live")
 })
 
-test("a measured failure records rollback failure and retries only the rollback", async t => {
+test("a partial rollback reports failure and resumes from rollback readback", async t => {
   const app = await project(t)
   const live = verdict(app.run("ship"), 0, "live")
   assert.ok(live.release)
-  await app.control({ verify: "failed", behavior: { rollingBack: "failed" } })
+  await app.control({ verify: "failed", rollbackMismatch: true })
   const failed = verdict(app.run("verify", live.release), 4, "rollbackFailed")
   assert.equal(failed.failedAt, "rollingBack")
+  assert.equal(failed.reason, "rollback-readback-mismatch")
   const before = await app.history()
   await app.control({})
   verdict(app.run("resume", live.release), 2, "rolledBack")
-  assert.ok((await app.history()).slice(before.length).every(row => row.step === "rollback"))
+  const history = await app.history()
+  assert.ok(history.slice(before.length).every(row => row.step === "rollback" && row.mode === "check"))
+  assert.equal(history.filter(row => row.step === "rollback" && row.mode === "do").length, 1)
+})
+
+test("an in-progress upload and live readback are polled without a second write", async t => {
+  const app = await project(t)
+  await app.control({ pendingChecks: { upload: 4 }, earlyLiveReads: 4 })
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.ok(live.release)
+  const history = await app.history()
+  assert.deepEqual(history.filter(row => row.step === "upload").map(row => row.mode), [
+    "check", "do", "check", "check", "check", "check", "check",
+  ])
+  assert.equal(history.filter(row => row.state === "promoting").length, 5)
+  assert.equal((await app.store.read(live.release))?.context.doIssued?.upload, 1)
+})
+
+test("pending upload past its deadline resumes from check without issuing do again", async t => {
+  const app = await project(t)
+  await app.configure({ step_wait_seconds: { upload: 1 } })
+  await app.control({ pendingChecks: { upload: 1000 } })
+  const failed = verdict(app.run("ship"), 75, "failed")
+  assert.ok(failed.release)
+  assert.equal(failed.failedAt, "uploading")
+  assert.equal(failed.next, `release resume ${failed.release}`)
+  const saved = await app.store.read(failed.release)
+  assert.equal(saved?.context.failure?.kind, "temporary")
+  assert.equal(saved?.context.doIssued?.upload, 1)
+  const before = await app.history()
+  await app.control({})
+  verdict(app.run("resume", failed.release), 0, "live")
+  const history = await app.history()
+  assert.equal(history[before.length]?.mode, "check")
+  assert.equal(history[before.length]?.state, "uploading")
+  assert.equal(history.filter(row => row.step === "upload" && row.mode === "do").length, 1)
+  assert.equal((await app.store.read(failed.release))?.context.doIssued?.upload, 1)
+})
+
+test("a check that confirms no write started allows a new durably recorded do", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { uploading: "lost-before-start" } })
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.ok(live.release)
+  const history = (await app.history()).filter(row => row.step === "upload")
+  assert.deepEqual(history.map(row => [row.mode, row.issued]), [
+    ["check", 0], ["do", 1], ["check", 1], ["do", 2], ["check", 2],
+  ])
+})
+
+test("listed job secrets and standard run metadata reach steps without entering the journal", async t => {
+  const app = await project(t)
+  await app.configure({ pass_env: ["FIXTURE_STEP_TOKEN"] })
+  await app.control({ requireEnv: true })
+  const execution = app.run("ship")
+  const live = verdict(execution, 0, "live")
+  assert.ok(live.release)
+  const journal = await readFile(join(app.cwd, ".release-records", `${live.release}.json`), "utf8")
+  for (const value of [app.env.FIXTURE_STEP_TOKEN, app.env.FIXTURE_PRIVATE_MARKER, app.env.GITHUB_TOKEN]) {
+    assert.ok(!execution.stdout.includes(value))
+    assert.ok(!execution.stderr.includes(value))
+    assert.ok(!journal.includes(value))
+  }
 })

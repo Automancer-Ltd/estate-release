@@ -7,6 +7,7 @@
     "runs_in": "github-actions",
     "verify_minutes": 1,
     "step_timeout_seconds": 5,
+    "retry_delay_ms": 25,
     "steps": {
       "identify": "identify",
       "plan": "plan",

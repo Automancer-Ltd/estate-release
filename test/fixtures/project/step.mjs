@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs"
 import { basename } from "node:path"
 
 function read(path, fallback) {
@@ -24,17 +24,23 @@ const previous = {
   activatedAt: "2026-01-01T00:00:00.000Z",
 }
 
-appendFileSync("calls.jsonl", JSON.stringify({ step, mode, state, attempt: input.attempt }) + "\n")
-if (process.env.FIXTURE_PRIVATE_MARKER) throw Error("Inherited an unlisted variable")
+const issued = journal.context?.doIssued?.[step] ?? 0
+appendFileSync("calls.jsonl", JSON.stringify({ step, mode, state, attempt: input.attempt, issued }) + "\n")
+if (process.env.FIXTURE_PRIVATE_MARKER || process.env.GITHUB_TOKEN) throw Error("Inherited an unlisted variable")
+if (controls.requireEnv && (process.env.FIXTURE_STEP_TOKEN !== "synthetic-listed-value"
+  || process.env.GITHUB_RUN_ID !== "1234" || process.env.CI !== "true")) {
+  throw Error("Missing project environment or GitHub run metadata")
+}
 
-const reply = (evidence, done = true) => console.log(JSON.stringify({ done, evidence }))
+const reply = (evidence, done = true, pending) => writeSync(1, JSON.stringify({ done, pending, evidence }) + "\n")
 const target = controls.behavior?.[state]
 if (target === "temporary") process.exit(75)
 if (target === "refuse") {
-  console.log(JSON.stringify({ reason: "fixture-refusal", fix: "release rehearse" }))
+  writeSync(1, JSON.stringify({ reason: "fixture-refusal", fix: "release rehearse" }) + "\n")
   process.exit(10)
 }
 if (target === "failed") {
+  console.error("Fixture provider explanation")
   reply({}, false)
   process.exit(1)
 }
@@ -43,8 +49,8 @@ if (target === "timeout") {
   setInterval(() => {}, 60_000)
   await new Promise(() => {})
 }
-if (target === "pause" && !read("unpause.json", false)) {
-  for (let tick = 0; tick < 400 && !read("unpause.json", false); tick++) {
+if (target === "pause" && !existsSync("unpause")) {
+  for (let tick = 0; tick < 400 && !existsSync("unpause"); tick++) {
     await new Promise(resolve => setTimeout(resolve, 10))
   }
 }
@@ -56,11 +62,14 @@ const results = {
   upload: { deployments: { web: input.release } },
   read_live: { services: { web: provider.live ?? previous } },
   verify: { checks: { health: controls.verify ?? "ok" } },
-  rollback: { restored: { web: input.evidence.read_live?.services.web.commit ?? previous.commit } },
+  rollback: { restored: { web: controls.rollbackMismatch
+    ? "f".repeat(40) : input.evidence.read_live?.services.web.commit ?? previous.commit } },
 }
 
 const flag = `${input.release}:${step}`
 if (mode === "do") {
+  if (issued === 0) throw Error("Missing write checkpoint")
+  if (target === "lost-before-start" && input.attempt === 1) process.exit(75)
   if (provider[flag]) throw Error("Duplicate write")
   provider[flag] = true
   if (step === "upload") {
@@ -77,4 +86,16 @@ if (controls.kill === state && mode !== "check" && !read("crash-fired.json", fal
   process.exit(0)
 }
 if (target === "lost-reply" && mode === "do") process.exit(75)
+
+const poll = `${flag}:poll`
+const pendingChecks = controls.pendingChecks?.[step] ?? 0
+const earlyLiveReads = controls.earlyLiveReads ?? 0
+if ((mode === "check" && provider[flag] && (provider[poll] ?? 0) < pendingChecks)
+  || (state === "promoting" && (provider[poll] ?? 0) < earlyLiveReads)) {
+  provider[poll] = (provider[poll] ?? 0) + 1
+  writeFileSync("provider.json", JSON.stringify(provider))
+  if (mode === "check") reply({}, false, true)
+  else reply({ services: { web: previous } })
+  process.exit(0)
+}
 reply(results[step], mode !== "check" || Boolean(provider[flag]))

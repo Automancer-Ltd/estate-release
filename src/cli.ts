@@ -268,7 +268,7 @@ async function main() {
           await withLocalLock(`${root}/verify/${verifying.id}`, async () => {
             const current = await store.read(verifying.id)
             if (!current || current.seq !== verifying.seq) throw new Stale()
-            const event = await runReleaseStep(cwd, config, verifying, "verifying")
+            const { event } = await runReleaseStep(cwd, config, verifying, "verifying", save)
             if (event.type !== "verificationFailed") {
               await save(moveRelease(verifying, event))
               return

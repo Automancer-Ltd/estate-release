@@ -3,9 +3,9 @@ import { Effect, Schema } from "effect"
 import { transition, types } from "xstate"
 import {
   Context, crashes, LIVE_CEILING_MS, Phase, ReleaseConfig, ReleaseRecord, State,
-  type ReleaseRecord as Record,
+  type ReleaseRecord as Record, type WritingStep,
 } from "./contract.ts"
-import { projectSteps, Refusal, type StepFailure, Temporary } from "./steps.ts"
+import { projectSteps, Refusal, StepFailure, Temporary } from "./steps.ts"
 
 type Event =
   | { type: "advance" | "retry" | "recheck" | "verify" | "rollback" }
@@ -23,7 +23,10 @@ function work(phase: Phase, target: State) {
   return {
     complete: { target, context: applied },
     refuse: { target: "refused", context: applied },
-    fail: { target: phase === "rollingBack" ? "rollbackFailed" : "failed", context: applied },
+    fail: ({ context, event }: { context: Context; event: { type: "fail"; patch: Partial<Context> } }) => ({
+      target: phase === "rollingBack" && event.patch.failure?.kind !== "temporary" ? "rollbackFailed" : "failed",
+      context: applied({ context, event }),
+    }),
     crash: { target: crashes[phase], context: applied },
   }
 }
@@ -149,11 +152,11 @@ export function moveRelease(record: Record, event: Event, now = Date.now()): Rec
 
 const ActorInput = Schema.Struct({ cwd: Schema.NonEmptyString, config: ReleaseConfig, record: ReleaseRecord, phase: Phase })
 
-const releaseStep = createEffectLogic({
+const releaseStep = (markIssued: (step: WritingStep) => Promise<void>) => createEffectLogic({
   id: "releaseStep",
   schemas: { input: ActorInput },
   effect: ({ input: { cwd, config, record, phase } }) => {
-    const steps = projectSteps(cwd, config, record)
+    const steps = projectSteps(cwd, config, record, markIssued)
     const complete = (patch: Partial<Context>): Event => ({ type: "complete", patch })
     const resume = `release resume ${record.id}`
     const operation = Effect.gen(function* (): Effect.fn.Return<Event, Refusal | Temporary | StepFailure> {
@@ -187,12 +190,13 @@ const releaseStep = createEffectLogic({
         case "uploading":
           return complete({ upload: yield* steps.write("upload") })
         case "promoting": {
-          const live = yield* steps.read("read_live")
           const expected = Object.entries(record.context.upload?.deployments ?? {})
-          if (expected.length === 0 || expected.some(([service, id]) =>
-            live.services[service]?.deployment !== id || live.services[service]?.commit !== record.commit)) {
-            return yield* new Temporary({ reason: "expected-deployments-not-live" })
-          }
+          if (expected.length === 0) return yield* new StepFailure({ reason: "no-deployments-to-promote" })
+          const live = yield* steps.read("read_live", {
+            seconds: config.step_wait_seconds?.promoting ?? 300,
+            ready: evidence => expected.every(([service, id]) =>
+              evidence.services[service]?.deployment === id && evidence.services[service]?.commit === record.commit),
+          })
           return complete({ live })
         }
         case "verifying": {
@@ -219,7 +223,7 @@ const releaseStep = createEffectLogic({
           const targets = Object.entries(prior.services)
           if (targets.length !== Object.keys(rollback.restored).length
             || targets.some(([service, version]) => rollback.restored[service] !== version.commit)) {
-            return yield* new Temporary({ reason: "rollback-readback-mismatch" })
+            return yield* new StepFailure({ reason: "rollback-readback-mismatch" })
           }
           return complete({ rollback })
         }
@@ -244,9 +248,29 @@ const releaseStep = createEffectLogic({
   },
 })
 
-export function runReleaseStep(cwd: string, config: typeof ReleaseConfig.Type, record: Record, phase: Phase) {
-  return Effect.runPromise(
-    createEffectActor(releaseStep, { input: { cwd, config, record, phase } }).pipe(
+export type Save = (record: Record) => Promise<void>
+
+export async function runReleaseStep(
+  cwd: string, config: typeof ReleaseConfig.Type, record: Record, phase: Phase, save: Save,
+) {
+  const actor = releaseStep(async step => {
+    const checkpoint: Record = {
+      ...record,
+      seq: record.seq + 1,
+      updatedAt: new Date().toISOString(),
+      context: {
+        ...record.context,
+        doIssued: {
+          ...record.context.doIssued,
+          [step]: (record.context.doIssued?.[step] ?? 0) + 1,
+        },
+      },
+    }
+    await save(checkpoint)
+    record = checkpoint
+  })
+  const event = await Effect.runPromise(
+    createEffectActor(actor, { input: { cwd, config, record, phase } }).pipe(
       Effect.flatMap(join),
       Effect.catchCause(() => Effect.succeed<Event>({
         type: "crash",
@@ -259,9 +283,8 @@ export function runReleaseStep(cwd: string, config: typeof ReleaseConfig.Type, r
       Effect.scoped,
     ),
   )
+  return { record, event }
 }
-
-export type Save = (record: Record) => Promise<void>
 
 export async function driveRelease(
   cwd: string, config: typeof ReleaseConfig.Type, record: Record, goal: "plan" | "rehearsed" | "live" | "settled", save: Save,
@@ -271,10 +294,9 @@ export async function driveRelease(
     if (phase === goal || phase === "verifying" || (goal === "plan" && phase === "readingRehearsalLive")) {
       return record
     }
-    const event = Schema.is(Phase)(phase)
-      ? await runReleaseStep(cwd, config, record, phase)
-      : { type: "advance" } satisfies Event
-    const next = moveRelease(record, event)
+    const step = Schema.is(Phase)(phase) ? await runReleaseStep(cwd, config, record, phase, save) : undefined
+    record = step?.record ?? record
+    const next = moveRelease(record, step?.event ?? { type: "advance" })
     if (next === record) return record
     await save(next)
     record = next

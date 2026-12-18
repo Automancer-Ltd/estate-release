@@ -61,6 +61,8 @@ each target. The machine reads the commit from Git. It reads `project` from
     "route": "acme/web:production",
     "runs_in": "fleet",
     "verify_minutes": 10,
+    "step_wait_seconds": { "upload": 300, "promoting": 300 },
+    "pass_env": ["DEPLOY_PROVIDER_TOKEN"],
     "steps": {
       "identify": "scripts/release/identify",
       "plan": "scripts/release/plan",
@@ -78,7 +80,14 @@ each target. The machine reads the commit from Git. It reads `project` from
 executable relative to the checkout. Set a shebang for a script. The machine
 starts it directly and adds one argument. The optional `migrate` step can be
 omitted. `verify_minutes` is 1 to 30. Optional `step_timeout_seconds` is 1 to
-600 and defaults to 120 seconds for each non-verification attempt.
+600 and defaults to 120 seconds per non-verification command invocation.
+`step_wait_seconds` sets the total wait for a phase in one command. Its
+optional keys are `migrate`, `upload`, `promoting`, and `rollback`, each
+between 1 and 600 seconds. Upload and promotion default to 300 seconds each.
+Migration and rollback default to 120 seconds each. Backoff doubles from
+`retry_delay_ms` (default 1,000 ms, allowed 10 to 5,000 ms) and caps at
+15 seconds or the remaining time, whichever is shorter. A later resume
+gets a fresh wait budget.
 
 ### Step commands
 
@@ -100,29 +109,40 @@ on stdin, followed by a newline.
 - `identify`, `plan`, `read_live`, and `verify` receive only `read`.
   They can download or build locally and read provider state. They must leave
   the live target untouched.
-- `migrate`, `upload`, and `rollback` receive `check` first. If `done` is
-  false, the machine calls `do` and then checks again. If the response is
-  lost, the next attempt begins at `check`. Only a successful check supplies
-  saved evidence. Use the release ID as a provider request key when supported,
-  and account for in-flight operations that could outlive a killed process.
+- `migrate`, `upload`, and `rollback` receive `check` first. A check returns
+  `{"done":true,"evidence":{...}}` when complete,
+  `{"done":false,"evidence":{}}` when it can confirm no operation started,
+  or `{"done":false,"pending":true,"evidence":{...}}` when an operation is
+  in progress or its state is uncertain. While pending, the machine checks
+  again with backoff until the deadline, then exits 75 with a resume command.
+- The machine journals each `do` before issuing it, and issues it only after
+  a check confirms no operation started. After a lost response or crash, the
+  first call is always `check`. Only a completed check supplies saved evidence.
+  Use the release ID as a provider request key when supported, and check for
+  operations that might outlive a killed process.
 - The machine passes earlier saved evidence under the step names.
   `read_live` contains the rollback point for `rollback` and the newly live
   versions for `verify`. `artifact` becomes the saved `identify` evidence.
   Before applying an artifact from another machine, check the recorded digest.
-- Each step obtains its own credentials. The child environment contains only
-  `PATH`, `HOME`, `TMPDIR`, `LANG`, and `SYSTEMROOT`, when defined. A step can
-  use its project's credential helper or a protected file prepared by its workflow.
-  Keep credentials and private data out of step evidence and refusal text.
+- Each step obtains its own credentials. Use a project credential helper on
+  fleet machines. In GitHub Actions, set secrets in the job environment
+  and name the variables in `release.pass_env`. List names only.
+  Steps also inherit `PATH`, `HOME`, `TMPDIR`, `LANG`, `SYSTEMROOT`, `CI`,
+  and standard GitHub run metadata such as `GITHUB_RUN_ID`, `GITHUB_SHA`,
+  and `GITHUB_REPOSITORY`. Other variables, including `GITHUB_TOKEN`, require
+  an explicit entry. Keep credentials and private data out of step evidence
+  and refusal text.
 
-Exit 0 with one line of `{"done":true,"evidence":{...}}`. A check that still
-needs work returns `{"done":false,"evidence":{}}`. A read can return
-`done:false` while waiting for evidence. Exit 10 with
+Exit 0 with a single response line. A read can return `done:false` while
+waiting for evidence. Exit 10 with
 `{"reason":"short-reason","fix":"release rehearse"}` to refuse without making a
-change. Exit 75 when a retry is safe. The machine makes three attempts in all.
-Any other nonzero exit with a valid response is a named failure. Missing or
-malformed responses, signals and timeouts are crashes. Use stderr for diagnostics.
-The machine leaves those diagnostics out of the journal and command result.
-The stdout limit is 64 KiB.
+change. Exit 75 when a retry is safe. Temporary command errors
+allow up to three attempts in all. Polling pending evidence
+uses the same backoff without spending those attempts. Any other nonzero exit
+with a valid response is a named failure. Missing or malformed responses, signals
+and per-command timeouts are crashes. The subprocess stdout limit is 64 KiB.
+Step diagnostics go directly to the command's stderr. The machine keeps them
+out of the journal and the command's JSON result.
 
 | Step | Evidence fields |
 | --- | --- |
@@ -130,19 +150,22 @@ The stdout limit is 64 KiB.
 | `plan` | `hash` string, `change` of `no-op\|update\|needs-approval`, and `schema` of `none\|additive\|breaking`. Include deployment-affecting inputs in the hash. Changed plans or plans needing approval refuse before writes. |
 | `migrate` | `migrations`, an array of applied migration names. |
 | `upload` | `deployments`, a map from service name to expected live deployment ID. Submit activation here. A no-op can adopt a deployment already serving the expected commit. |
-| `read_live` | `services`, a map from service name to `{commit, deployment, activatedAt}`. Activation time is a timestamp. At promotion, return `done:false` while the expected deployment is pending. The machine confirms every expected ID and commit before recording `live`. |
+| `read_live` | `services`, a map from service name to `{commit, deployment, activatedAt}`. Activation time is a timestamp. At promotion, return `done:false` while the expected deployment is pending. The machine polls until every expected ID and commit is live or the promotion wait expires. |
 | `verify` | `checks`, a map from check name to `ok\|failed\|unknown`. Exit 0 with `failed` for measured failure. An empty map or an unknown result holds unless another check measured failure. |
 | `rollback` | `restored`, a map from service name to the restored commit. Read provider state and compare it to the rollback point before returning `done:true`. Include any required removal of newly introduced services in that check. |
 
 ### Journals and GitHub Actions
 
 The machine writes one record per release ID under `.release-records/` or
-`RELEASE_JOURNAL_DIR`. The sequence advances with every saved transition.
+`RELEASE_JOURNAL_DIR`. The sequence advances with every saved transition
+and every checkpoint before `do`. `status --route ROUTE` reads the newest
+created record for that route across release IDs in the directory.
 Keep the directory on the same host for fleet resumes and use one journal
 directory for the same route. Resume from a checkout of the recorded commit.
 The file-backed stage records admission as `file-only`. Route ownership is local
 to that journal directory. Fleet `ship` starts a detached verifier and exits.
-Use `status ID` to see its outcome.
+The detached verifier discards stdout and stderr. Use `status ID` to read
+the verification or rollback result from its journal.
 
 In GitHub Actions, use the composite action on a Linux runner with Node 24.
 The action exposes `json`, logs every saved move as `RELEASE_RECORD_JSON=`,
