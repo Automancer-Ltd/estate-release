@@ -20,6 +20,9 @@ const calls = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
   state: Schema.String,
   attempt: Schema.Int,
   issued: Schema.Int,
+  issuedAt: Schema.optional(Schema.String),
+  issuedInputCount: Schema.optional(Schema.Int),
+  issuedDeployment: Schema.optional(Schema.String),
 })))
 
 async function project(t: TestContext, place: "github-actions" | "fleet" = "github-actions") {
@@ -306,7 +309,7 @@ test("an in-progress upload and live readback are polled without a second write"
     "check", "do", "check", "check", "check", "check", "check",
   ])
   assert.equal(history.filter(row => row.state === "promoting").length, 5)
-  assert.equal((await app.store.read(live.release))?.context.doIssued?.upload, 1)
+  assert.deepEqual(await readUploadIssue(app, live.release), { count: 1, evidence: { deploymentId: live.release } })
 })
 
 test("pending upload past its deadline resumes from check without issuing do again", async t => {
@@ -319,7 +322,7 @@ test("pending upload past its deadline resumes from check without issuing do aga
   assert.equal(failed.next, `release resume ${failed.release}`)
   const saved = await app.store.read(failed.release)
   assert.equal(saved?.context.failure?.kind, "temporary")
-  assert.equal(saved?.context.doIssued?.upload, 1)
+  assert.deepEqual(await readUploadIssue(app, failed.release), { count: 1, evidence: { deploymentId: failed.release } })
   const before = await app.history()
   await app.control({})
   verdict(app.run("resume", failed.release), 0, "live")
@@ -327,7 +330,7 @@ test("pending upload past its deadline resumes from check without issuing do aga
   assert.equal(history[before.length]?.mode, "check")
   assert.equal(history[before.length]?.state, "uploading")
   assert.equal(history.filter(row => row.step === "upload" && row.mode === "do").length, 1)
-  assert.equal((await app.store.read(failed.release))?.context.doIssued?.upload, 1)
+  assert.deepEqual(await readUploadIssue(app, failed.release), { count: 1, evidence: { deploymentId: failed.release } })
 })
 
 test("a check that confirms no write started allows a new durably recorded do", async t => {
@@ -336,9 +339,12 @@ test("a check that confirms no write started allows a new durably recorded do", 
   const live = verdict(app.run("ship"), 0, "live")
   assert.ok(live.release)
   const history = (await app.history()).filter(row => row.step === "upload")
-  assert.deepEqual(history.map(row => [row.mode, row.issued]), [
-    ["check", 0], ["do", 1], ["check", 1], ["do", 2], ["check", 2],
-  ])
+  assert.equal(history[0]?.mode, "check")
+  assert.deepEqual(history.filter(row => row.mode === "do").map(row => row.issued), [1, 2])
+  const retry = history.findIndex(row => row.mode === "do" && row.issued === 2)
+  assert.equal(history[retry - 1]?.mode, "check")
+  assert.equal(history[retry - 1]?.issuedInputCount, 1)
+  assert.equal(history[retry + 1]?.issuedInputCount, 2)
 })
 
 test("listed job secrets and standard run metadata reach steps without entering the journal", async t => {
@@ -354,4 +360,76 @@ test("listed job secrets and standard run metadata reach steps without entering 
     assert.ok(!execution.stderr.includes(value))
     assert.ok(!journal.includes(value))
   }
+})
+
+async function readUploadIssue(app: Awaited<ReturnType<typeof project>>, id: string) {
+  const issue = (await app.store.read(id))?.context.doIssued?.upload
+  assert.ok(issue && typeof issue === "object")
+  return { count: issue.count, evidence: issue.evidence }
+}
+
+test("stale checks receive the issued deployment ID and do not repeat the write", async t => {
+  const app = await project(t)
+  await app.configure({ write_settle_ms: 2000 })
+  await app.control({ laggingChecks: 2 })
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.ok(live.release)
+  const history = (await app.history()).filter(row => row.step === "upload")
+  assert.deepEqual(history.map(row => row.mode), ["check", "do", "check", "check", "check"])
+  assert.deepEqual(history.slice(2).map(row => [row.issuedInputCount, row.issuedDeployment]), [
+    [1, live.release], [1, live.release], [1, live.release],
+  ])
+  assert.deepEqual(await readUploadIssue(app, live.release), { count: 1, evidence: { deploymentId: live.release } })
+})
+
+test("an invisible write is spaced by the settle time and capped across resume", async t => {
+  const app = await project(t)
+  const settleMs = 300
+  await app.configure({ write_settle_ms: settleMs })
+  await app.control({ hideWrite: true })
+  const failed = verdict(app.run("ship"), 1, "failed")
+  assert.ok(failed.release)
+  assert.equal(failed.failedAt, "uploading")
+  assert.equal(failed.reason, "upload-write-not-visible")
+  assert.equal(failed.next, `release resume ${failed.release}`)
+  const before = await app.history()
+  const writes = before.filter(row => row.step === "upload" && row.mode === "do")
+  assert.deepEqual(writes.map(row => row.issued), [1, 2, 3])
+  const issueTimes = writes.map(row => Date.parse(row.issuedAt ?? ""))
+  for (const [index, time] of issueTimes.slice(1).entries()) {
+    assert.ok(time - (issueTimes[index] ?? NaN) >= settleMs)
+  }
+  assert.deepEqual(await readUploadIssue(app, failed.release), { count: 3, evidence: { deploymentId: failed.release } })
+
+  const resumed = verdict(app.run("resume", failed.release), 1, "failed")
+  assert.equal(resumed.reason, failed.reason)
+  const after = (await app.history()).slice(before.length)
+  assert.deepEqual(after.map(row => [row.step, row.mode, row.issuedInputCount]), [["upload", "check", 3]])
+
+  await app.control({})
+  verdict(app.run("resume", failed.release), 0, "live")
+  assert.equal((await app.history()).filter(row => row.step === "upload" && row.mode === "do").length, 3)
+})
+
+test("a kill after do returned preserves its ID for readback on resume", async t => {
+  const app = await project(t)
+  await app.configure({ write_settle_ms: 2000 })
+  await app.control({ killReadback: true, laggingChecks: 2 })
+  const interrupted = app.run("ship")
+  assert.equal(interrupted.signal, "SIGKILL", interrupted.stderr)
+
+  const saved = await app.store.latest("acme/web:test")
+  assert.ok(saved)
+  assert.equal(saved.state, "uploading")
+  assert.deepEqual(await readUploadIssue(app, saved.id), { count: 1, evidence: { deploymentId: saved.id } })
+  const before = await app.history()
+  assert.equal(before.at(-1)?.issuedDeployment, saved.id)
+
+  verdict(app.run("resume", saved.id), 0, "live")
+  const history = await app.history()
+  assert.equal(history.filter(row => row.step === "upload" && row.mode === "do").length, 1)
+  const checks = history.slice(before.length).filter(row => row.step === "upload")
+  assert.deepEqual(checks.map(row => [row.mode, row.issuedInputCount, row.issuedDeployment]), [
+    ["check", 1, saved.id], ["check", 1, saved.id], ["check", 1, saved.id],
+  ])
 })

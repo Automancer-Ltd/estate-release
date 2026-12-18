@@ -62,6 +62,8 @@ each target. The machine reads the commit from Git. It reads `project` from
     "runs_in": "fleet",
     "verify_minutes": 10,
     "step_wait_seconds": { "upload": 300, "promoting": 300 },
+    "write_settle_ms": 20000,
+    "write_attempt_limit": 3,
     "pass_env": ["DEPLOY_PROVIDER_TOKEN"],
     "steps": {
       "identify": "scripts/release/identify",
@@ -87,7 +89,10 @@ between 1 and 600 seconds. Upload and promotion default to 300 seconds each.
 Migration and rollback default to 120 seconds each. Backoff doubles from
 `retry_delay_ms` (default 1,000 ms, allowed 10 to 5,000 ms) and caps at
 15 seconds or the remaining time, whichever is shorter. A later resume
-gets a fresh wait budget.
+gets a fresh wait budget. `write_settle_ms` defaults to 20,000 ms. It sets
+the minimum wait before a check can authorise another `do`.
+`write_attempt_limit` defaults to three `do` calls per writing step and
+release ID, including attempts that lost their reply.
 
 ### Step commands
 
@@ -115,11 +120,22 @@ on stdin, followed by a newline.
   or `{"done":false,"pending":true,"evidence":{...}}` when an operation is
   in progress or its state is uncertain. While pending, the machine checks
   again with backoff until the deadline, then exits 75 with a resume command.
-- The machine journals each `do` before issuing it, and issues it only after
-  a check confirms no operation started. After a lost response or crash, the
-  first call is always `check`. Only a completed check supplies saved evidence.
-  Use the release ID as a provider request key when supported, and check for
-  operations that might outlive a killed process.
+- Return the provider's operation or deployment ID in the `do` response's
+  `evidence` object when available. For example, return
+  `{"done":true,"evidence":{"deploymentId":"example-42"}}`. The machine
+  journals the issue count and time before `do` and saves the returned evidence
+  before calling `check` again.
+- Later checks for the same step receive `issued`, containing `count`, `at`,
+  and `evidence` when a reply was saved. Look up the ID directly in `check`.
+  If the reply was lost or the process died before saving it, use the release ID
+  as a provider request key when supported. Return pending when the provider
+  cannot distinguish a missing write from an in-flight write.
+- After issuing `do`, the machine treats a “not started” check as pending
+  during the settle window. It can issue another `do` only after that window
+  and below the configured limit. If the window has passed and the check still
+  reports “not started” at the limit, the step fails with a reason such as
+  `upload-write-not-visible`. Resume starts with `check` and can adopt a
+  visible write at the limit. There is no command to clear the saved count.
 - The machine passes earlier saved evidence under the step names.
   `read_live` contains the rollback point for `rollback` and the newly live
   versions for `verify`. `artifact` becomes the saved `identify` evidence.
@@ -158,7 +174,7 @@ out of the journal and the command's JSON result.
 
 The machine writes one record per release ID under `.release-records/` or
 `RELEASE_JOURNAL_DIR`. The sequence advances with every saved transition
-and every checkpoint before `do`. `status --route ROUTE` reads the newest
+and every checkpoint around `do`. `status --route ROUTE` reads the newest
 created record for that route across release IDs in the directory.
 Keep the directory on the same host for fleet resumes and use one journal
 directory for the same route. Resume from a checkout of the recorded commit.

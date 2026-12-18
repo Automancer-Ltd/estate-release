@@ -24,8 +24,12 @@ const previous = {
   activatedAt: "2026-01-01T00:00:00.000Z",
 }
 
-const issued = journal.context?.doIssued?.[step] ?? 0
-appendFileSync("calls.jsonl", JSON.stringify({ step, mode, state, attempt: input.attempt, issued }) + "\n")
+const issue = journal.context?.doIssued?.[step]
+const issued = issue?.count ?? 0
+appendFileSync("calls.jsonl", JSON.stringify({
+  step, mode, state, attempt: input.attempt, issued, issuedAt: issue?.at,
+  issuedInputCount: input.issued?.count, issuedDeployment: input.issued?.evidence?.deploymentId,
+}) + "\n")
 if (process.env.FIXTURE_PRIVATE_MARKER || process.env.GITHUB_TOKEN) throw Error("Inherited an unlisted variable")
 if (controls.requireEnv && (process.env.FIXTURE_STEP_TOKEN !== "synthetic-listed-value"
   || process.env.GITHUB_RUN_ID !== "1234" || process.env.CI !== "true")) {
@@ -70,7 +74,7 @@ const flag = `${input.release}:${step}`
 if (mode === "do") {
   if (issued === 0) throw Error("Missing write checkpoint")
   if (target === "lost-before-start" && input.attempt === 1) process.exit(75)
-  if (provider[flag]) throw Error("Duplicate write")
+  if (provider[flag] && !(controls.hideWrite && step === "upload")) throw Error("Duplicate write")
   provider[flag] = true
   if (step === "upload") {
     provider.live = { commit: input.commit, deployment: input.release, activatedAt: new Date().toISOString() }
@@ -80,7 +84,8 @@ if (mode === "do") {
   writeFileSync("provider.json", JSON.stringify(provider))
 }
 
-if (controls.kill === state && mode !== "check" && !read("crash-fired.json", false)) {
+const killReadback = controls.killReadback && step === "upload" && mode === "check" && input.issued?.evidence?.deploymentId
+if ((killReadback || (controls.kill === state && mode !== "check")) && !read("crash-fired.json", false)) {
   writeFileSync("crash-fired.json", "true")
   process.kill(process.ppid, "SIGKILL")
   process.exit(0)
@@ -89,13 +94,16 @@ if (target === "lost-reply" && mode === "do") process.exit(75)
 
 const poll = `${flag}:poll`
 const pendingChecks = controls.pendingChecks?.[step] ?? 0
+const laggingChecks = step === "upload" ? controls.laggingChecks ?? 0 : 0
 const earlyLiveReads = controls.earlyLiveReads ?? 0
-if ((mode === "check" && provider[flag] && (provider[poll] ?? 0) < pendingChecks)
+if ((mode === "check" && provider[flag] && (provider[poll] ?? 0) < pendingChecks + laggingChecks)
   || (state === "promoting" && (provider[poll] ?? 0) < earlyLiveReads)) {
   provider[poll] = (provider[poll] ?? 0) + 1
   writeFileSync("provider.json", JSON.stringify(provider))
-  if (mode === "check") reply({}, false, true)
+  if (mode === "check") reply({}, false, provider[poll] <= pendingChecks ? true : undefined)
   else reply({ services: { web: previous } })
   process.exit(0)
 }
-reply(results[step], mode !== "check" || Boolean(provider[flag]))
+if (mode === "check" && step === "upload" && controls.hideWrite) reply({}, false)
+else if (mode === "do" && step === "upload") reply({ deploymentId: input.release })
+else reply(results[step], mode !== "check" || Boolean(provider[flag]))

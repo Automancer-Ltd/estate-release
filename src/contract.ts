@@ -2,6 +2,7 @@ import { Schema } from "effect"
 
 const Text = Schema.NonEmptyString
 const Natural = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const Positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 export const ReleaseId = Text.check(Schema.isPattern(/^rel_[0-9a-f-]{36}$/))
 export const Project = Text.check(Schema.isPattern(/^[\w.-]+\/[\w.-]+$/))
 export const Commit = Text.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/))
@@ -30,6 +31,8 @@ export const ReleaseConfig = Schema.Struct({
     promoting: Schema.optional(Seconds),
     rollback: Schema.optional(Seconds),
   })),
+  write_settle_ms: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600_000 }))),
+  write_attempt_limit: Schema.optional(Positive),
   retry_delay_ms: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 5000 }))),
   pass_env: Schema.optional(Schema.Array(Text.check(Schema.isPattern(/^[a-zA-Z_][a-zA-Z0-9_]*$/)))),
   steps: Schema.Struct({
@@ -70,6 +73,12 @@ export const VerifyEvidence = Schema.Struct({
 })
 
 const EvidenceObject = Schema.Record(Schema.String, Schema.Json)
+const IssuedWrite = Schema.Struct({
+  count: Positive,
+  at: Timestamp,
+  evidence: Schema.optional(EvidenceObject),
+})
+export type IssuedWrite = typeof IssuedWrite.Type
 export const StepInput = Schema.Struct({
   release: ReleaseId,
   project: Project,
@@ -77,6 +86,7 @@ export const StepInput = Schema.Struct({
   commit: Commit,
   artifact: Schema.NullOr(Artifact),
   evidence: Schema.Record(Schema.String, EvidenceObject),
+  issued: Schema.optional(IssuedWrite),
   attempt: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3 })),
 })
 export const StepOutput = Schema.Union([
@@ -131,9 +141,9 @@ export const Context = Schema.Struct({
   rehearsalLive: Schema.optional(LiveEvidence),
   rollbackPoint: Schema.optional(LiveEvidence),
   doIssued: Schema.optional(Schema.Struct({
-    migrate: Schema.optional(Natural),
-    upload: Schema.optional(Natural),
-    rollback: Schema.optional(Natural),
+    migrate: Schema.optional(Schema.Union([IssuedWrite, Positive])),
+    upload: Schema.optional(Schema.Union([IssuedWrite, Positive])),
+    rollback: Schema.optional(Schema.Union([IssuedWrite, Positive])),
   })),
   migrate: Schema.optional(MigrationEvidence),
   upload: Schema.optional(UploadEvidence),

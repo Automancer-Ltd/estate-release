@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect"
 import { transition, types } from "xstate"
 import {
   Context, crashes, LIVE_CEILING_MS, Phase, ReleaseConfig, ReleaseRecord, State,
-  type ReleaseRecord as Record, type WritingStep,
+  type IssuedWrite, type ReleaseRecord as Record, type WritingStep,
 } from "./contract.ts"
 import { projectSteps, Refusal, StepFailure, Temporary } from "./steps.ts"
 
@@ -152,11 +152,11 @@ export function moveRelease(record: Record, event: Event, now = Date.now()): Rec
 
 const ActorInput = Schema.Struct({ cwd: Schema.NonEmptyString, config: ReleaseConfig, record: ReleaseRecord, phase: Phase })
 
-const releaseStep = (markIssued: (step: WritingStep) => Promise<void>) => createEffectLogic({
+const releaseStep = (saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>) => createEffectLogic({
   id: "releaseStep",
   schemas: { input: ActorInput },
   effect: ({ input: { cwd, config, record, phase } }) => {
-    const steps = projectSteps(cwd, config, record, markIssued)
+    const steps = projectSteps(cwd, config, record, saveIssue)
     const complete = (patch: Partial<Context>): Event => ({ type: "complete", patch })
     const resume = `release resume ${record.id}`
     const operation = Effect.gen(function* (): Effect.fn.Return<Event, Refusal | Temporary | StepFailure> {
@@ -253,17 +253,14 @@ export type Save = (record: Record) => Promise<void>
 export async function runReleaseStep(
   cwd: string, config: typeof ReleaseConfig.Type, record: Record, phase: Phase, save: Save,
 ) {
-  const actor = releaseStep(async step => {
+  const actor = releaseStep(async (step, issue) => {
     const checkpoint: Record = {
       ...record,
       seq: record.seq + 1,
       updatedAt: new Date().toISOString(),
       context: {
         ...record.context,
-        doIssued: {
-          ...record.context.doIssued,
-          [step]: (record.context.doIssued?.[step] ?? 0) + 1,
-        },
+        doIssued: { ...record.context.doIssued, [step]: issue },
       },
     }
     await save(checkpoint)

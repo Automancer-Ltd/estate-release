@@ -4,7 +4,7 @@ import { Duration, Effect, Schedule, Schema } from "effect"
 import {
   Artifact, LiveEvidence, MigrationEvidence, PlanEvidence, RollbackEvidence,
   StepInput, StepOutput, StepRefusal, UploadEvidence, VerifyEvidence,
-  type ReleaseConfig, type ReleaseRecord, type WritingStep,
+  type IssuedWrite, type ReleaseConfig, type ReleaseRecord, type WritingStep,
 } from "./contract.ts"
 
 export class Refusal extends Schema.TaggedError<Refusal>()("Refusal", {
@@ -100,7 +100,7 @@ function runCommand(
 }
 
 export function projectSteps(
-  cwd: string, config: Config, record: ReleaseRecord, markIssued: (step: WritingStep) => Promise<void>,
+  cwd: string, config: Config, record: ReleaseRecord, saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>,
 ) {
   const context = record.context
   const env = Object.fromEntries([...standardEnv, ...(config.pass_env ?? [])].map(name => [name, process.env[name]]))
@@ -108,7 +108,7 @@ export function projectSteps(
   const backoff = Schedule.exponential(config.retry_delay_ms ?? 1000)
   const deadlineError = (step: Step) => new Temporary({ reason: `${step}-deadline-expired` })
   const call = Effect.fn("release.step")(function* (
-    step: Step, mode: Mode, attempt: number, deadline: number,
+    step: Step, mode: Mode, attempt: number, deadline: number, issued?: IssuedWrite,
   ) {
     const command = config.steps[step]
     if (!command) return yield* Effect.die(Error("Step command is absent"))
@@ -128,6 +128,7 @@ export function projectSteps(
         ...(live && { read_live: live }),
       },
       attempt,
+      issued,
     }).pipe(Effect.orDie)
     const remaining = deadline - performance.now()
     if (remaining <= 0) return yield* deadlineError(step)
@@ -194,16 +195,39 @@ export function projectSteps(
     }))
   }
 
+  function lastIssue(step: WritingStep): IssuedWrite | undefined {
+    const saved = context.doIssued?.[step]
+    // Count-only journals use the last saved checkpoint as a conservative issue time.
+    return typeof saved === "number" ? { count: saved, at: record.updatedAt } : saved
+  }
+
   function write<K extends WritingStep>(step: K) {
+    let issued = lastIssue(step)
+    const settleMs = config.write_settle_ms ?? 20_000
+    const attemptLimit = config.write_attempt_limit ?? 3
     const pending = new Temporary({ reason: `${step}-readback-pending`, pending: true })
     const waitMs = (config.step_wait_seconds?.[step] ?? (step === "upload" ? 300 : 120)) * 1000
+
     return attemptStep(waitMs, (attempt, deadline) => Effect.gen(function* () {
-      const before = yield* call(step, "check", attempt, deadline)
+      const before = yield* call(step, "check", attempt, deadline, issued)
       if (before.done) return Schema.decodeUnknownSync(evidenceSchemas[step])(before.evidence)
-      if (before.pending) return yield* pending
-      yield* Effect.promise(() => markIssued(step))
-      yield* call(step, "do", attempt, deadline)
-      const after = yield* call(step, "check", attempt, deadline)
+      if (before.pending || (issued && Date.now() - Date.parse(issued.at) < settleMs)) {
+        return yield* pending
+      }
+      if ((issued?.count ?? 0) >= attemptLimit) {
+        return yield* new StepFailure({ reason: `${step}-write-not-visible` })
+      }
+
+      const request = { count: (issued?.count ?? 0) + 1, at: new Date().toISOString() }
+      yield* Effect.promise(() => saveIssue(step, request))
+      issued = request
+      const reply = yield* call(step, "do", attempt, deadline)
+
+      const accepted = { ...request, evidence: reply.evidence }
+      yield* Effect.promise(() => saveIssue(step, accepted))
+      issued = accepted
+
+      const after = yield* call(step, "check", attempt, deadline, issued)
       if (!after.done) return yield* pending
       return Schema.decodeUnknownSync(evidenceSchemas[step])(after.evidence)
     }))

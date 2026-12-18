@@ -8,6 +8,7 @@
     "verify_minutes": 1,
     "step_timeout_seconds": 5,
     "retry_delay_ms": 25,
+    "write_settle_ms": 100,
     "steps": {
       "identify": "identify",
       "plan": "plan",
