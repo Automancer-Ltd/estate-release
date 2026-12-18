@@ -9,3 +9,21 @@ See [README.md](README.md) for the step protocol and release procedure.
 - Save a checkpoint before running its step. Save write evidence from `check`.
 - Exercise the CLI with the fake project. Its steps only write fixture files.
 - Keep client details and credentials out of this public-facing repository.
+
+## Publish and move v1
+
+1. Confirm CI passed for the candidate commit. Pin that commit in a disposable
+   consumer workflow and prove plan, ship, verify and resume using its local
+   build. See [the consumer setup](README.md#journals-and-github-actions).
+2. Record the current `v1` SHA with `git ls-remote --tags origin refs/tags/v1`.
+   An empty result before the first release means there is no previous version.
+3. Create a lightweight numbered tag such as `v1.0.0` at the candidate and push
+   it. The publish workflow checks, tests and builds the tag, then publishes
+   `release.mjs` and `SHA256SUMS`. Read back both assets with
+   `gh release view <tag>` and use the numbered pin in the disposable consumer.
+4. Move `v1` with `git push --force origin <candidate-sha>:refs/tags/v1`. Read
+   the tag back and run the disposable consumer with `v1`. Keep the numbered
+   tag and its release fixed. `deploy.json` points to the live `v1` revision.
+
+To roll back, use the same push with the previous SHA and read `v1` back.
+Repeat the consumer check. Online launchers follow the restored tag.

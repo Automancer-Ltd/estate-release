@@ -4,10 +4,48 @@ A release command runs a project's deployment steps and records enough evidence 
 resume after a process dies. The first version uses a local file journal. It runs on
 Linux with Node.js 24 or later.
 
-## Run a release
+## Use it in a project
 
-Run the bundle from the project's checkout. The examples call it `release`, short
-for `node /path/to/dist/release.mjs`.
+Add the [release block](#configure-a-project) to `deploy.json` and make each
+configured step an executable. Start with `identify` and `plan`. Run
+`release plan` to confirm the bundle can read your checkout and the steps
+return valid JSON. Then wire the remaining five [steps](#step-commands),
+including your rollback and live readback, and try the route on a test
+target. The migration step is optional.
+
+### On a machine
+
+Install Node.js 24 or later. Copy [launcher/release](launcher/release) to a
+directory on your `PATH`, make it executable, and run `release plan` from the
+project checkout. A numbered tag or full commit SHA pins a published release.
+`v1` follows the current release when online and uses the last downloaded
+version when offline. The launcher checks `SHA256SUMS` before caching a bundle
+under `~/.cache/estate-release/<ref>/`. Set `RELEASE_MACHINE_REF` to override
+the project's pin. For a private repository, sign in with `gh auth login`
+or supply `GH_TOKEN` with read access.
+
+### In a workflow
+
+Set `runs_in` to `github-actions` and install Node.js 24 in the job. The action
+uses the ref after `@` for its bundle. Use the same ref in `release.machine`.
+
+```yaml
+steps:
+  - uses: actions/checkout@v7
+  - uses: actions/setup-node@v6
+    with:
+      node-version: 24
+  - uses: Automancer-Ltd/estate-release@v1
+    id: plan
+    with:
+      command: plan
+```
+
+Change `command` to `ship` to deploy. Put `verify` in a following job and pass
+the release ID from the ship step's `json` output. See
+[artifact handoff](#journals-and-github-actions) for verification and resume.
+
+### Commands
 
 | Command | What it does |
 | --- | --- |
@@ -184,14 +222,21 @@ The detached verifier discards stdout and stderr. Use `status ID` to read
 the verification or rollback result from its journal.
 
 In GitHub Actions, use the composite action on a Linux runner with Node 24.
-The action exposes `json`, logs every saved move as `RELEASE_RECORD_JSON=`,
-and uploads the journal as `release-record` even when the command fails.
-Set a workflow concurrency group for each route. Run `verify` in a separate
-job after `ship`. Download the `release-record` artifact into the
-`record-directory` first, and pass the release ID. The action replaces that
-artifact when a later command saves new state. The same handoff applies to
-`resume` on a new runner. To run the action from a source checkout, build
-`dist/release.mjs` in that checkout before using it.
+The action exposes `json` and `exit-code`, logs each saved move as
+`RELEASE_RECORD_JSON=`, and uploads the journal as `release-record` even when
+the command fails. Set a workflow concurrency group for each route.
+
+For `verify` or `resume`, check out the recorded project commit and pass the
+`release-id` and `record-run-id` of the run that uploaded the journal. Use
+`permissions: { contents: read, actions: read }` in the job so the action
+can fetch that run's artifact with the job token. Use `github.run_id` for a
+handoff between jobs in the same run. For a later run, take the ID from the
+earlier run's URL. The action saves the updated artifact to the current run.
+You can also restore a journal yourself and pass its `record-directory`.
+
+To test a candidate before it has published assets, check out its commit
+into the disposable consumer's workspace, build `dist/release.mjs` there,
+then point a local `uses: ./path/to/estate-release` step at that checkout.
 
 ## Develop and publish
 
@@ -202,9 +247,7 @@ artifact when a later command saves new state. The same handoff applies to
 - `pnpm dev plan` runs the source CLI. For a different project, run
   `node /path/to/estate-release/src/cli.ts plan` from its checkout.
 
-When publishing is enabled, prove the candidate in a disposable consumer
-workflow pinned to its commit. The commit used by the composite action must
-contain the built bundle. Record the current `v1` SHA, publish an immutable
-versioned release, then move `v1` and check the action in the consumer again.
-Rollback moves `v1` to the recorded SHA. `deploy.json` points to the live tag
-for readback.
+- `launcher/test.sh` exercises the launcher without a network. It alone uses
+  `ESTATE_RELEASE_TEST_ASSETS` to supply assets from a local directory.
+
+See [AGENTS.md](AGENTS.md#publish-and-move-v1) for the release procedure.
