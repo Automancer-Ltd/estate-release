@@ -182,10 +182,25 @@ jobs:
           record-directory: ${{ env.JOURNAL }}
           record-run-id: ${{ github.run_id }}
       - name: Download the resumed release record
+        id: resumed_record
+        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: release-record
           path: ${{ runner.temp }}/resumed
+      - name: Retry the resumed record download through the run API
+        if: steps.resumed_record.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The artifact name can briefly disappear while an overwrite takes effect.
+          for delay in 0 1 2 4; do
+            sleep "$delay"
+            if timeout 4s gh run download "$GITHUB_RUN_ID" --name release-record --dir "$RUNNER_TEMP/resumed"; then
+              exit 0
+            fi
+          done
+          exit 1
       - name: Check resume adopted the write and uploaded the live record
         env:
           RESUME: ${{ steps.resume.outputs.json }}
