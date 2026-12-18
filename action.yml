@@ -53,7 +53,8 @@ runs:
         name: release-record
         path: ${{ steps.journal.outputs.directory }}
         run-id: ${{ inputs.record-run-id }}
-        github-token: ${{ github.token }}
+        # The current run can see uploads before they appear in the REST list.
+        github-token: ${{ inputs.record-run-id != github.run_id && github.token || '' }}
 
     - name: Run release command
       id: release
