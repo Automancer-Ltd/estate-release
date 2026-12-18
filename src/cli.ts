@@ -117,6 +117,7 @@ function output(store: ReleaseStore["name"], record?: ReleaseRecord, state?: Rel
     next: failure?.next ?? (record?.state === "live" ? `release verify ${record.id}` : null),
     ...(record?.context.plan && { plan: record.context.plan }),
     ...(record?.context.artifact && { artifact: record.context.artifact }),
+    ...(record?.context.rehearsalProbes && { rehearsalProbes: record.context.rehearsalProbes }),
   }
 }
 
@@ -140,6 +141,12 @@ const interruptedWrites = new Set([
 function hasInterruptedWrite(record: ReleaseRecord) {
   return interruptedWrites.has(record.state)
     || (record.context.failure !== undefined && interruptedWrites.has(record.context.failure.at))
+}
+
+function hasRehearsalProbes(record: ReleaseRecord, config: Config) {
+  const probes = record.context.rehearsalProbes
+  return probes?.verify?.outcome === "done" && probes.upload !== undefined && probes.rollback !== undefined
+    && (!config.steps.migrate || probes.migrate !== undefined)
 }
 
 function assertBinding(record: ReleaseRecord, project: Awaited<ReturnType<typeof projectAt>>) {
@@ -219,7 +226,8 @@ async function main() {
           }
           if (command === "ship" || command === "rehearse") {
             const staged = command === "ship"
-              ? await store.latest(config.route, record => record.commit === project.commit && record.state === "rehearsed")
+              ? await store.latest(config.route, record =>
+                record.commit === project.commit && record.state === "rehearsed" && hasRehearsalProbes(record, config))
               : undefined
             latest = candidate(project, args, invokedAt)
             if (staged) {
@@ -248,7 +256,9 @@ async function main() {
             refuse("resume-interrupted-release", `release resume ${writer.id}`)
           }
           if (command === "resume") {
-            const event = record.state === "prepared" ? "recheck" : "retry"
+            const recheck = record.state === "prepared"
+              || (record.state === "rehearsed" && !hasRehearsalProbes(record, config))
+            const event = recheck ? "recheck" : "retry"
             latest = moveRelease(record, { type: event })
           } else {
             const alreadyRunning = command === "verify" ? record.state === "verifying" : record.state === "rollingBack"

@@ -147,7 +147,7 @@ jobs:
             [[ "$line" != *$'\n'* ]]
           done
           jq -e '.state == "planned" and .release == null' <<< "$PLAN"
-          jq -e '.state == "live" and .release != null' <<< "$SHIP"
+          jq -e '.state == "live" and .release != null and (.rehearsalProbes | keys == ["migrate", "rollback", "upload", "verify"])' <<< "$SHIP"
           id=$(jq -er .release <<< "$SHIP")
           jq -e --arg id "$id" '.state == "verified" and .release == $id' <<< "$VERIFY"
           jq -e --arg id "$id" '.state == "verified" and .id == $id' "$RUNNER_TEMP/verified/$id.json"
@@ -195,4 +195,4 @@ jobs:
           [[ "$EXIT_CODE" == 0 && "$RESUME" != *$'\n'* ]]
           jq -e --arg id "$RELEASE_ID" '.state == "live" and .release == $id' <<< "$RESUME"
           jq -e --arg id "$RELEASE_ID" '.state == "live" and .id == $id and .context.doIssued.upload.count == 1' "$RUNNER_TEMP/resumed/$RELEASE_ID.json"
-          jq -es '[.[] | select(.step == "upload") | .mode] == ["check", "do", "check", "check"]' "$FIXTURE/calls.jsonl"
+          jq -es '[.[] | select(.step == "upload" and .rehearsal != true) | .mode] == ["check", "do", "check", "check"]' "$FIXTURE/calls.jsonl"

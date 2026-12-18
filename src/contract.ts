@@ -87,6 +87,7 @@ export const StepInput = Schema.Struct({
   artifact: Schema.NullOr(Artifact),
   evidence: Schema.Record(Schema.String, EvidenceObject),
   issued: Schema.optional(IssuedWrite),
+  rehearsal: Schema.optional(Schema.Literal(true)),
   attempt: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3 })),
 })
 export const StepOutput = Schema.Union([
@@ -96,7 +97,9 @@ export const StepOutput = Schema.Union([
 export const StepRefusal = Schema.Struct({ reason: Text, fix: Text })
 
 export const phases = [
-  "identifying", "planning", "readingRehearsalLive", "preparingPlan", "preparingLive",
+  "identifying", "planning", "readingRehearsalLive",
+  "checkingRehearsalMigrate", "checkingRehearsalUpload", "checkingRehearsalRollback", "readingRehearsalVerify",
+  "preparingPlan", "preparingLive",
   "migrating", "uploading", "promoting", "verifying", "rollingBack",
 ] as const
 export const Phase = Schema.Literals(phases)
@@ -105,6 +108,10 @@ export const crashes = {
   identifying: "identifyCrashed",
   planning: "planCrashed",
   readingRehearsalLive: "rehearsalReadLiveCrashed",
+  checkingRehearsalMigrate: "rehearsalProbeCrashed",
+  checkingRehearsalUpload: "rehearsalProbeCrashed",
+  checkingRehearsalRollback: "rehearsalProbeCrashed",
+  readingRehearsalVerify: "rehearsalProbeCrashed",
   preparingPlan: "preparePlanCrashed",
   preparingLive: "prepareReadLiveCrashed",
   migrating: "migrateCrashed",
@@ -116,7 +123,7 @@ export const crashes = {
 
 export const State = Schema.Union([
   Phase,
-  Schema.Literals(Object.values(crashes)),
+  Schema.Literals([...new Set(Object.values(crashes))]),
   Schema.Literals([
     "candidate", "rehearsed", "admitted", "prepared", "migrated", "uploaded", "live",
     "verified", "held", "rolledBack", "failed", "refused", "rollbackFailed",
@@ -129,6 +136,17 @@ const Failure = Schema.Struct({
   reason: Text,
   next: Text,
 })
+const RehearsalProbe = Schema.Struct({
+  durationMs: Natural,
+  outcome: Schema.Literals(["done", "notDone", "pending", "refused", "temporary", "failed", "crash"]),
+})
+export type RehearsalProbe = typeof RehearsalProbe.Type
+const RehearsalProbes = Schema.Struct({
+  migrate: Schema.optional(RehearsalProbe),
+  upload: Schema.optional(RehearsalProbe),
+  rollback: Schema.optional(RehearsalProbe),
+  verify: Schema.optional(RehearsalProbe),
+})
 export const Context = Schema.Struct({
   goal: Schema.Literals(["rehearse", "ship"]),
   instructionRef: Schema.NullOr(Text),
@@ -139,6 +157,7 @@ export const Context = Schema.Struct({
   artifact: Schema.optional(Artifact),
   plan: Schema.optional(PlanEvidence),
   rehearsalLive: Schema.optional(LiveEvidence),
+  rehearsalProbes: Schema.optional(RehearsalProbes),
   rollbackPoint: Schema.optional(LiveEvidence),
   doIssued: Schema.optional(Schema.Struct({
     migrate: Schema.optional(Schema.Union([IssuedWrite, Positive])),
@@ -190,6 +209,7 @@ export const ReleaseOutput = Schema.Struct({
   next: Schema.NullOr(Text),
   plan: Schema.optional(PlanEvidence),
   artifact: Schema.optional(Artifact),
+  rehearsalProbes: Schema.optional(RehearsalProbes),
 })
 export type ReleaseOutput = typeof ReleaseOutput.Type
 export const MACHINE_VERSION = "1.0.0"
