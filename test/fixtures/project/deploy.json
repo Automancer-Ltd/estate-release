@@ -1,0 +1,22 @@
+{
+  "project": "acme/web",
+  "environment": "test",
+  "release": {
+    "machine": "v1",
+    "route": "acme/web:test",
+    "runs_in": "github-actions",
+    "verify_minutes": 1,
+    "step_timeout_seconds": 5,
+    "retry_delay_ms": 25,
+    "write_settle_ms": 100,
+    "steps": {
+      "identify": "identify",
+      "plan": "plan",
+      "migrate": "migrate",
+      "upload": "upload",
+      "read_live": "read_live",
+      "verify": "verify",
+      "rollback": "rollback"
+    }
+  }
+}

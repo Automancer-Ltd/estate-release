@@ -1,0 +1,237 @@
+import { spawn } from "node:child_process"
+import { resolve } from "node:path"
+import { Duration, Effect, Schedule, Schema } from "effect"
+import {
+  Artifact, LiveEvidence, MigrationEvidence, PlanEvidence, RollbackEvidence,
+  StepInput, StepOutput, StepRefusal, UploadEvidence, VerifyEvidence,
+  type IssuedWrite, type ReleaseConfig, type ReleaseRecord, type WritingStep,
+} from "./contract.ts"
+
+export class Refusal extends Schema.TaggedError<Refusal>()("Refusal", {
+  reason: Schema.NonEmptyString,
+  next: Schema.NonEmptyString,
+}) {}
+export class StepFailure extends Schema.TaggedError<StepFailure>()("StepFailure", {
+  reason: Schema.NonEmptyString,
+}) {}
+export class Temporary extends Schema.TaggedError<Temporary>()("Temporary", {
+  reason: Schema.NonEmptyString,
+  pending: Schema.optional(Schema.Literal(true)),
+}) {}
+
+type Config = typeof ReleaseConfig.Type
+type Step = keyof Config["steps"]
+type Mode = "read" | "check" | "do"
+
+const evidenceSchemas = {
+  identify: Artifact, plan: PlanEvidence, read_live: LiveEvidence, verify: VerifyEvidence,
+  migrate: MigrationEvidence, upload: UploadEvidence, rollback: RollbackEvidence,
+}
+
+const maxOutput = 65_536
+const parseOutput = Schema.decodeUnknownSync(Schema.fromJsonString(StepOutput))
+const parseRefusal = Schema.decodeUnknownSync(Schema.fromJsonString(StepRefusal))
+
+const standardEnv = [
+  "PATH", "HOME", "TMPDIR", "LANG", "SYSTEMROOT", "CI",
+  "GITHUB_ACTION", "GITHUB_ACTIONS", "GITHUB_ACTION_PATH", "GITHUB_ACTION_REPOSITORY",
+  "GITHUB_ACTOR", "GITHUB_ACTOR_ID", "GITHUB_API_URL", "GITHUB_BASE_REF", "GITHUB_EVENT_NAME",
+  "GITHUB_EVENT_PATH", "GITHUB_GRAPHQL_URL", "GITHUB_HEAD_REF", "GITHUB_JOB", "GITHUB_REF",
+  "GITHUB_REF_NAME", "GITHUB_REF_PROTECTED", "GITHUB_REF_TYPE", "GITHUB_REPOSITORY",
+  "GITHUB_REPOSITORY_ID", "GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY_OWNER_ID",
+  "GITHUB_RETENTION_DAYS", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER",
+  "GITHUB_SERVER_URL", "GITHUB_SHA", "GITHUB_TRIGGERING_ACTOR", "GITHUB_WORKFLOW",
+  "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA", "GITHUB_WORKSPACE",
+]
+
+type CommandResult = { code: number | null; output: string } | { timedOut: true }
+
+function runCommand(
+  cwd: string, command: string, mode: Mode, input: string, timeoutMs: number, env: NodeJS.ProcessEnv,
+) {
+  return Effect.promise(signal => new Promise<CommandResult>((resolveResult, reject) => {
+    const child = spawn(resolve(cwd, command), [mode], {
+      cwd,
+      detached: true,
+      env,
+      stdio: ["pipe", "pipe", "inherit"],
+    })
+    let bytes = 0
+    let output = ""
+    let problem: Error | undefined
+    let timedOut = false
+
+    const stop = (error: Error) => {
+      problem ??= error
+      try {
+        if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL")
+        else child.kill("SIGKILL")
+      } catch (cause) {
+        if (!Schema.is(Schema.Struct({ code: Schema.Literal("ESRCH") }))(cause)) reject(cause)
+      }
+    }
+    const onAbort = () => stop(Error("Step interrupted"))
+    const timer = setTimeout(() => {
+      timedOut = true
+      stop(Error("Step timed out"))
+    }, timeoutMs)
+    signal.addEventListener("abort", onAbort, { once: true })
+    child.stdout.setEncoding("utf8")
+    child.stdout.on("data", (chunk: string) => {
+      bytes += Buffer.byteLength(chunk)
+      if (bytes > maxOutput) stop(Error("Step output exceeded the limit"))
+      else output += chunk
+    })
+    child.stdin.on("error", error => {
+      if (!Schema.is(Schema.Struct({ code: Schema.Literals(["EPIPE", "ECONNRESET"]) }))(error)) {
+        stop(error)
+      }
+    })
+    child.on("error", (error) => { problem ??= error })
+    child.on("close", code => {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", onAbort)
+      if (timedOut) resolveResult({ timedOut: true })
+      else if (problem) reject(problem)
+      else resolveResult({ code, output })
+    })
+    child.stdin.end(input)
+  }))
+}
+
+export function projectSteps(
+  cwd: string, config: Config, record: ReleaseRecord, saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>,
+) {
+  const context = record.context
+  const env = Object.fromEntries([...standardEnv, ...(config.pass_env ?? [])].map(name => [name, process.env[name]]))
+  const callTimeout = (config.step_timeout_seconds ?? 120) * 1000
+  const backoff = Schedule.exponential(config.retry_delay_ms ?? 1000)
+  const deadlineError = (step: Step) => new Temporary({ reason: `${step}-deadline-expired` })
+  const call = Effect.fn("release.step")(function* (
+    step: Step, mode: Mode, attempt: number, deadline: number, issued?: IssuedWrite,
+  ) {
+    const command = config.steps[step]
+    if (!command) return yield* Effect.die(Error("Step command is absent"))
+    const live = step === "verify" ? context.live : context.rollbackPoint ?? context.rehearsalLive
+    const input = yield* Schema.encodeEffect(Schema.fromJsonString(StepInput))({
+      release: record.id,
+      project: record.project,
+      env: record.env,
+      commit: record.commit,
+      artifact: context.artifact ?? null,
+      evidence: {
+        ...(context.artifact && { identify: context.artifact }),
+        ...(context.plan && { plan: context.plan }),
+        ...(context.migrate && { migrate: context.migrate }),
+        ...(context.upload && { upload: context.upload }),
+        ...(context.verify && { verify: context.verify }),
+        ...(live && { read_live: live }),
+      },
+      attempt,
+      issued,
+    }).pipe(Effect.orDie)
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) return yield* deadlineError(step)
+    const invocationTimeout = step === "verify" ? remaining : Math.min(callTimeout, remaining)
+    const result = yield* runCommand(cwd, command, mode, `${input}\n`, invocationTimeout, env)
+    if ("timedOut" in result) {
+      if (invocationTimeout < callTimeout || step === "verify") return yield* deadlineError(step)
+      return yield* Effect.die(Error("Step timed out"))
+    }
+    const { code, output } = result
+    if (code === 75) return yield* new Temporary({ reason: `${step}-temporary` })
+
+    const line = output.replace(/\r?\n$/, "")
+    if (line.includes("\n") || line.includes("\r")) {
+      return yield* Effect.die(Error("Step wrote more than one output line"))
+    }
+    if (code === 10) {
+      const refusal = parseRefusal(line)
+      return yield* new Refusal({ reason: refusal.reason, next: refusal.fix })
+    }
+    if (code === 0) return parseOutput(line)
+    // A failing process must speak the protocol. Signals and malformed output are crashes.
+    if (code === null) return yield* Effect.die(Error("Step terminated by signal"))
+    parseOutput(line)
+    return yield* new StepFailure({ reason: `${step}-exit-${code}` })
+  })
+
+  type StepError = Refusal | Temporary | StepFailure
+
+  const attemptStep = <A>(
+    waitMs: number, action: (attempt: number, deadline: number) => Effect.Effect<A, StepError>,
+  ) => Effect.suspend(() => {
+    let attempt = 1
+    const deadline = performance.now() + waitMs
+    const schedule = backoff.pipe(Schedule.modifyDelay(({ duration }) => Effect.succeed(
+      Math.max(0, Math.min(Duration.toMillis(duration), 15_000, deadline - performance.now())),
+    )))
+    return Effect.suspend(() => action(attempt, deadline)).pipe(Effect.retry({
+      schedule,
+      while: error => {
+        if (!Schema.is(Temporary)(error) || performance.now() >= deadline) return false
+        if (error.pending) return true
+        if (attempt === 3) return false
+        attempt++
+        return true
+      },
+    }))
+  })
+
+  function read<K extends Exclude<Step, WritingStep>>(
+    step: K,
+    poll?: { seconds: number; ready: (value: (typeof evidenceSchemas)[K]["Type"]) => boolean },
+  ) {
+    const waitMs = poll ? poll.seconds * 1000
+      : step === "verify" ? config.verify_minutes * 60_000 : callTimeout * 3 + 30_000
+    return attemptStep(waitMs, (attempt, deadline) => Effect.gen(function* () {
+      const result = yield* call(step, "read", attempt, deadline)
+      if (!result.done) return yield* new Temporary({ reason: `${step}-not-ready`, pending: poll ? true : undefined })
+      const evidence = Schema.decodeUnknownSync(evidenceSchemas[step])(result.evidence)
+      if (poll && !poll.ready(evidence)) {
+        return yield* new Temporary({ reason: `${step}-not-ready`, pending: true })
+      }
+      return evidence
+    }))
+  }
+
+  function lastIssue(step: WritingStep): IssuedWrite | undefined {
+    const saved = context.doIssued?.[step]
+    // Count-only journals use the last saved checkpoint as a conservative issue time.
+    return typeof saved === "number" ? { count: saved, at: record.updatedAt } : saved
+  }
+
+  function write<K extends WritingStep>(step: K) {
+    let issued = lastIssue(step)
+    const settleMs = config.write_settle_ms ?? 20_000
+    const attemptLimit = config.write_attempt_limit ?? 3
+    const pending = new Temporary({ reason: `${step}-readback-pending`, pending: true })
+    const waitMs = (config.step_wait_seconds?.[step] ?? (step === "upload" ? 300 : 120)) * 1000
+
+    return attemptStep(waitMs, (attempt, deadline) => Effect.gen(function* () {
+      const before = yield* call(step, "check", attempt, deadline, issued)
+      if (before.done) return Schema.decodeUnknownSync(evidenceSchemas[step])(before.evidence)
+      if (before.pending || (issued && Date.now() - Date.parse(issued.at) < settleMs)) {
+        return yield* pending
+      }
+      if ((issued?.count ?? 0) >= attemptLimit) {
+        return yield* new StepFailure({ reason: `${step}-write-not-visible` })
+      }
+
+      const request = { count: (issued?.count ?? 0) + 1, at: new Date().toISOString() }
+      yield* Effect.promise(() => saveIssue(step, request))
+      issued = request
+      const reply = yield* call(step, "do", attempt, deadline)
+
+      const accepted = { ...request, evidence: reply.evidence }
+      yield* Effect.promise(() => saveIssue(step, accepted))
+      issued = accepted
+
+      const after = yield* call(step, "check", attempt, deadline, issued)
+      if (!after.done) return yield* pending
+      return Schema.decodeUnknownSync(evidenceSchemas[step])(after.evidence)
+    }))
+  }
+
+  return { read, write }
+}
