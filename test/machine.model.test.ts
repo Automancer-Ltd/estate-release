@@ -9,6 +9,8 @@ type Event = Parameters<typeof moveRelease>[1]
 
 const beforeLive = [
   ["advance", "identifying"], ["complete", "planning"], ["complete", "readingRehearsalLive"],
+  ["complete", "checkingRehearsalMigrate"], ["complete", "checkingRehearsalUpload"],
+  ["complete", "checkingRehearsalRollback"], ["complete", "readingRehearsalVerify"],
   ["complete", "rehearsed"], ["advance", "admitted"], ["advance", "preparingPlan"],
   ["complete", "preparingLive"], ["complete", "prepared"], ["advance", "migrating"],
   ["complete", "migrated"], ["advance", "uploading"], ["complete", "uploaded"],
@@ -31,15 +33,15 @@ for (const history of [
       assert.equal(record.state, expected)
       assert.equal(record.seq, index + 1)
     }
-    assert.equal(record.toLiveMs, 700_000)
+    assert.equal(record.toLiveMs, 900_000)
     assert.equal(record.timingsMs.promoting, 50_000)
     assert.equal(record.overCeiling, true)
     const states = history.events.map((event, index) => {
-      record = moveRelease(record, event, request + 700_000 + index)
+      record = moveRelease(record, event, request + 900_000 + index)
       return record.state
     })
     assert.deepEqual(states, history.states)
-    assert.equal(record.toLiveMs, 700_000)
+    assert.equal(record.toLiveMs, 900_000)
   })
 }
 
@@ -47,6 +49,8 @@ for (const [state, event] of [
   ["candidate", { type: "rollback" }],
   ["candidate", completed],
   ["prepared", { type: "verify" }],
+  ["checkingRehearsalUpload", { type: "advance" }],
+  ["readingRehearsalVerify", { type: "rollback" }],
   ["uploaded", completed],
   ["verifying", { type: "advance" }],
   ["rolledBack", { type: "verify" }],

@@ -4,7 +4,7 @@ import { Duration, Effect, Schedule, Schema } from "effect"
 import {
   Artifact, LiveEvidence, MigrationEvidence, PlanEvidence, RollbackEvidence,
   StepInput, StepOutput, StepRefusal, UploadEvidence, VerifyEvidence,
-  type IssuedWrite, type ReleaseConfig, type ReleaseRecord, type WritingStep,
+  type IssuedWrite, type RehearsalProbe, type ReleaseConfig, type ReleaseRecord, type WritingStep,
 } from "./contract.ts"
 
 export class Refusal extends Schema.TaggedError<Refusal>()("Refusal", {
@@ -13,11 +13,17 @@ export class Refusal extends Schema.TaggedError<Refusal>()("Refusal", {
 }) {}
 export class StepFailure extends Schema.TaggedError<StepFailure>()("StepFailure", {
   reason: Schema.NonEmptyString,
+  next: Schema.optional(Schema.NonEmptyString),
 }) {}
 export class Temporary extends Schema.TaggedError<Temporary>()("Temporary", {
   reason: Schema.NonEmptyString,
+  next: Schema.optional(Schema.NonEmptyString),
   pending: Schema.optional(Schema.Literal(true)),
 }) {}
+export class ProbeCrash extends Schema.TaggedError<ProbeCrash>()("ProbeCrash", {
+  reason: Schema.NonEmptyString,
+}) {}
+export type StepError = Refusal | Temporary | StepFailure | ProbeCrash
 
 type Config = typeof ReleaseConfig.Type
 type Step = keyof Config["steps"]
@@ -31,6 +37,8 @@ const evidenceSchemas = {
 const maxOutput = 65_536
 const parseOutput = Schema.decodeUnknownSync(Schema.fromJsonString(StepOutput))
 const parseRefusal = Schema.decodeUnknownSync(Schema.fromJsonString(StepRefusal))
+const decodeOutput = Schema.decodeUnknownOption(Schema.fromJsonString(StepOutput))
+const decodeDiagnostic = Schema.decodeUnknownOption(Schema.fromJsonString(StepRefusal))
 
 const standardEnv = [
   "PATH", "HOME", "TMPDIR", "LANG", "SYSTEMROOT", "CI",
@@ -108,11 +116,12 @@ export function projectSteps(
   const backoff = Schedule.exponential(config.retry_delay_ms ?? 1000)
   const deadlineError = (step: Step) => new Temporary({ reason: `${step}-deadline-expired` })
   const call = Effect.fn("release.step")(function* (
-    step: Step, mode: Mode, attempt: number, deadline: number, issued?: IssuedWrite,
+    step: Step, mode: Mode, attempt: number, deadline: number,
+    { issued, rehearsal }: { issued?: IssuedWrite; rehearsal?: true } = {},
   ) {
     const command = config.steps[step]
     if (!command) return yield* Effect.die(Error("Step command is absent"))
-    const live = step === "verify" ? context.live : context.rollbackPoint ?? context.rehearsalLive
+    const live = step === "verify" && !rehearsal ? context.live : context.rollbackPoint ?? context.rehearsalLive
     const input = yield* Schema.encodeEffect(Schema.fromJsonString(StepInput))({
       release: record.id,
       project: record.project,
@@ -129,19 +138,40 @@ export function projectSteps(
       },
       attempt,
       issued,
+      rehearsal,
     }).pipe(Effect.orDie)
     const remaining = deadline - performance.now()
     if (remaining <= 0) return yield* deadlineError(step)
-    const invocationTimeout = step === "verify" ? remaining : Math.min(callTimeout, remaining)
+    const invocationTimeout = step === "verify" && !rehearsal ? remaining : Math.min(callTimeout, remaining)
     const result = yield* runCommand(cwd, command, mode, `${input}\n`, invocationTimeout, env)
     if ("timedOut" in result) {
+      if (rehearsal) return yield* new ProbeCrash({ reason: `${step}-timed-out` })
       if (invocationTimeout < callTimeout || step === "verify") return yield* deadlineError(step)
       return yield* Effect.die(Error("Step timed out"))
     }
     const { code, output } = result
+    const line = output.replace(/\r?\n$/, "")
+    if (rehearsal) {
+      if (code === null) return yield* new ProbeCrash({ reason: `${step}-terminated-by-signal` })
+      const invalid = new ProbeCrash({ reason: `${step}-invalid-response` })
+      if (line.includes("\n") || line.includes("\r")) return yield* invalid
+      const diagnostic = code === 0 ? undefined : decodeDiagnostic(line).valueOrUndefined
+      const response = decodeOutput(line).valueOrUndefined
+      if (code === 10) {
+        if (!diagnostic) return yield* invalid
+        return yield* new Refusal({ reason: diagnostic.reason, next: diagnostic.fix })
+      }
+      if (code === 75 && (line === "" || diagnostic || response)) {
+        return yield* new Temporary({ reason: diagnostic?.reason ?? `${step}-temporary`, next: diagnostic?.fix })
+      }
+      if (code !== 0 && (diagnostic || response)) {
+        return yield* new StepFailure({ reason: diagnostic?.reason ?? `${step}-exit-${code}`, next: diagnostic?.fix })
+      }
+      if (code === 0 && response) return response
+      return yield* invalid
+    }
     if (code === 75) return yield* new Temporary({ reason: `${step}-temporary` })
 
-    const line = output.replace(/\r?\n$/, "")
     if (line.includes("\n") || line.includes("\r")) {
       return yield* Effect.die(Error("Step wrote more than one output line"))
     }
@@ -155,8 +185,6 @@ export function projectSteps(
     parseOutput(line)
     return yield* new StepFailure({ reason: `${step}-exit-${code}` })
   })
-
-  type StepError = Refusal | Temporary | StepFailure
 
   const attemptStep = <A>(
     waitMs: number, action: (attempt: number, deadline: number) => Effect.Effect<A, StepError>,
@@ -195,6 +223,19 @@ export function projectSteps(
     }))
   }
 
+  function probe(step: WritingStep | "verify") {
+    return attemptStep<RehearsalProbe["outcome"]>(callTimeout * 3 + 30_000, (attempt, deadline) => Effect.gen(function* () {
+      const result = yield* call(step, step === "verify" ? "read" : "check", attempt, deadline, { rehearsal: true })
+      if (step === "verify") {
+        if (!result.done) return yield* new Temporary({ reason: "verify-not-ready" })
+        if (!Schema.is(VerifyEvidence)(result.evidence)) {
+          return yield* new ProbeCrash({ reason: "verify-invalid-response" })
+        }
+      }
+      return result.done ? "done" : result.pending ? "pending" : "notDone"
+    }))
+  }
+
   function lastIssue(step: WritingStep): IssuedWrite | undefined {
     const saved = context.doIssued?.[step]
     // Count-only journals use the last saved checkpoint as a conservative issue time.
@@ -209,7 +250,7 @@ export function projectSteps(
     const waitMs = (config.step_wait_seconds?.[step] ?? (step === "upload" ? 300 : 120)) * 1000
 
     return attemptStep(waitMs, (attempt, deadline) => Effect.gen(function* () {
-      const before = yield* call(step, "check", attempt, deadline, issued)
+      const before = yield* call(step, "check", attempt, deadline, { issued })
       if (before.done) return Schema.decodeUnknownSync(evidenceSchemas[step])(before.evidence)
       if (before.pending || (issued && Date.now() - Date.parse(issued.at) < settleMs)) {
         return yield* pending
@@ -227,11 +268,11 @@ export function projectSteps(
       yield* Effect.promise(() => saveIssue(step, accepted))
       issued = accepted
 
-      const after = yield* call(step, "check", attempt, deadline, issued)
+      const after = yield* call(step, "check", attempt, deadline, { issued })
       if (!after.done) return yield* pending
       return Schema.decodeUnknownSync(evidenceSchemas[step])(after.evidence)
     }))
   }
 
-  return { read, write }
+  return { read, probe, write }
 }

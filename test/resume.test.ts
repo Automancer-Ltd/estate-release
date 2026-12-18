@@ -4,6 +4,7 @@ import { once } from "node:events"
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
@@ -19,6 +20,7 @@ const calls = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
   step: Schema.String,
   state: Schema.String,
   attempt: Schema.Int,
+  rehearsal: Schema.optional(Schema.Literal(true)),
   issued: Schema.Int,
   issuedAt: Schema.optional(Schema.String),
   issuedInputCount: Schema.optional(Schema.Int),
@@ -106,7 +108,8 @@ for (const phase of phases) {
     assert.equal(saved.state, phase)
     const before = await app.history()
     assert.equal(before.at(-1)?.state, phase)
-    assert.equal(before.at(-1)?.mode, writePhases.has(phase) ? "do" : "read")
+    const rehearsalCheck = phase.startsWith("checkingRehearsal")
+    assert.equal(before.at(-1)?.mode, writePhases.has(phase) ? "do" : rehearsalCheck ? "check" : "read")
     if (writePhases.has(phase)) assert.equal(before.at(-1)?.issued, 1)
 
     const result = app.run("resume", saved.id)
@@ -116,7 +119,7 @@ for (const phase of phases) {
     const history = await app.history()
     const added = history.slice(before.length)
     assert.equal(added[0]?.state, phase)
-    assert.equal(added[0]?.mode, writePhases.has(phase) ? "check" : "read")
+    assert.equal(added[0]?.mode, writePhases.has(phase) || rehearsalCheck ? "check" : "read")
     for (const entry of history.filter(entry => entry.mode === "do")) {
       assert.equal(history.filter(call => call.step === entry.step && call.mode === "do").length, 1)
     }
@@ -131,7 +134,7 @@ test("a lost write reply starts the retry with check and adopts the existing wri
   await app.control({ behavior: { uploading: "lost-reply" } })
   const shipped = verdict(app.run("ship"), 0, "live")
   assert.ok(shipped.release)
-  assert.deepEqual((await app.history()).filter(row => row.step === "upload").map(row => [row.mode, row.attempt]), [
+  assert.deepEqual((await app.history()).filter(row => row.state === "uploading").map(row => [row.mode, row.attempt]), [
     ["check", 1], ["do", 1], ["check", 2],
   ])
 })
@@ -144,7 +147,7 @@ test("exit 75 attempts three times and a named failure can resume without rehear
   assert.equal(outcome.retrySafe, true)
   assert.ok(outcome.release)
   const before = await app.history()
-  assert.deepEqual(before.filter(row => row.step === "upload").map(row => row.attempt), [1, 2, 3])
+  assert.deepEqual(before.filter(row => row.state === "uploading").map(row => row.attempt), [1, 2, 3])
   await app.control({})
   verdict(app.run("resume", outcome.release), 0, "live")
   assert.equal((await app.history())[before.length]?.state, "uploading")
@@ -187,6 +190,107 @@ test("a changed plan refuses before provider writes; plan and CLI refusals are r
   assert.equal((await app.history()).some(row => row.mode === "do"), false)
 })
 
+test("rehearsal stops before writes when the upload check lacks a variable, then resumes", async t => {
+  const app = await project(t)
+  await app.control({ requireUploadEnv: true })
+  const refused = verdict(app.run("rehearse"), 10, "refused")
+  assert.ok(refused.release)
+  assert.equal(refused.failedAt, "checkingRehearsalUpload")
+  assert.equal(refused.reason, "missing-FIXTURE_STEP_TOKEN")
+  assert.equal(refused.next, `release resume ${refused.release}`)
+  assert.deepEqual(verdict(app.run("status", refused.release), 0, "refused"), refused)
+  const before = await app.history()
+  assert.deepEqual(before.map(row => [row.step, row.mode, row.rehearsal]), [
+    ["identify", "read", undefined], ["plan", "read", undefined], ["read_live", "read", undefined],
+    ["migrate", "check", true], ["upload", "check", true],
+  ])
+  await assert.rejects(readFile(join(app.cwd, "provider.json")), { code: "ENOENT" })
+  assert.equal(refused.rehearsalProbes?.migrate?.outcome, "notDone")
+  assert.equal(refused.rehearsalProbes?.upload?.outcome, "refused")
+  assert.deepEqual((await app.store.read(refused.release))?.context.rehearsalProbes, refused.rehearsalProbes)
+
+  await app.configure({ pass_env: ["FIXTURE_STEP_TOKEN"] })
+  const resumed = verdict(app.run("resume", refused.release), 0, "rehearsed")
+  assert.equal(resumed.release, refused.release)
+  assert.equal(resumed.rehearsalProbes?.upload?.outcome, "notDone")
+  assert.equal(resumed.rehearsalProbes?.verify?.outcome, "done")
+  const history = await app.history()
+  assert.equal(history[before.length]?.state, "checkingRehearsalUpload")
+  assert.equal(history.some(row => row.mode === "do"), false)
+  assert.deepEqual(verdict(app.run("ship"), 0, "live").rehearsalProbes, resumed.rehearsalProbes)
+  assert.ok((await app.history()).slice(history.length).every(row => !row.rehearsal))
+})
+
+test("rehearsal accepts pending and done checks and skips an unconfigured migration", async t => {
+  const app = await project(t)
+  const deploy = Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(
+    await readFile(join(app.cwd, "deploy.json"), "utf8"),
+  )
+  await app.configure({ steps: { ...deploy.release.steps, migrate: undefined } })
+  await app.control({ rehearsalChecks: { upload: "pending", rollback: "done" }, verify: "unknown" })
+  const rehearsed = verdict(app.run("rehearse"), 0, "rehearsed")
+  const probes = rehearsed.rehearsalProbes
+  assert.ok(probes)
+  assert.deepEqual(Object.entries(probes).map(([step, probe]) => [step, probe.outcome]), [
+    ["upload", "pending"], ["rollback", "done"], ["verify", "done"],
+  ])
+  assert.ok(Object.values(probes).every(probe => Number.isInteger(probe.durationMs) && probe.durationMs >= 0))
+  assert.deepEqual((await app.history()).filter(row => row.rehearsal).map(row => [row.step, row.mode]), [
+    ["upload", "check"], ["rollback", "check"], ["verify", "read"],
+  ])
+  await assert.rejects(readFile(join(app.cwd, "provider.json")), { code: "ENOENT" })
+})
+
+for (const [behavior, code, state, reason, outcome, attempts] of [
+  ["temporary-diagnostic", 75, "failed", "provider-unavailable", "temporary", 3],
+  ["failed", 1, "failed", "upload-exit-1", "failed", 1],
+  ["invalid-json", 5, "rehearsalProbeCrashed", "upload-invalid-response", "crash", 1],
+  ["timeout", 5, "rehearsalProbeCrashed", "upload-timed-out", "crash", 1],
+] as const) {
+  test(`inline rehearsal records an upload probe ${behavior} before writes`, async t => {
+    const app = await project(t)
+    await app.configure({ step_timeout_seconds: 1 })
+    await app.control({ behavior: { checkingRehearsalUpload: behavior } })
+    const failed = verdict(app.run("ship"), code, state)
+    assert.ok(failed.release)
+    assert.equal(failed.failedAt, "checkingRehearsalUpload")
+    assert.equal(failed.reason, reason)
+    assert.equal(failed.next, code === 75 ? "release rehearse" : `release resume ${failed.release}`)
+    assert.equal(failed.rehearsalProbes?.upload?.outcome, outcome)
+    assert.equal(failed.rehearsalProbes?.rollback, undefined)
+    assert.deepEqual(verdict(app.run("status", failed.release), 0, state), failed)
+    const history = await app.history()
+    assert.equal(history.filter(row => row.step === "upload").length, attempts)
+    assert.equal(history.some(row => row.mode === "do"), false)
+    if (behavior === "timeout") {
+      await app.control({})
+      verdict(app.run("resume", failed.release), 0, "live")
+      assert.equal((await app.history())[history.length]?.state, "checkingRehearsalUpload")
+    }
+  })
+}
+
+test("a rehearsal saved by an older bundle can resume and must be probed before ship", async t => {
+  const app = await project(t)
+  const rehearsed = verdict(app.run("rehearse"), 0, "rehearsed")
+  assert.ok(rehearsed.release)
+  const saved = await app.store.read(rehearsed.release)
+  assert.ok(saved)
+  const legacy = { ...saved, context: { ...saved.context, rehearsalProbes: undefined } }
+  await app.store.write({ ...legacy, seq: saved.seq + 1 }, saved.seq)
+
+  await app.control({ requireUploadEnv: true })
+  const refused = verdict(app.run("ship"), 10, "refused")
+  assert.notEqual(refused.release, saved.id)
+  assert.equal(refused.failedAt, "checkingRehearsalUpload")
+  assert.equal((await app.history()).some(row => row.mode === "do"), false)
+
+  await app.configure({ pass_env: ["FIXTURE_STEP_TOKEN"] })
+  const resumed = verdict(app.run("resume", saved.id), 0, "rehearsed")
+  assert.equal(resumed.release, saved.id)
+  assert.equal(resumed.rehearsalProbes?.verify?.outcome, "done")
+})
+
 test("the clock stops at live and unknown verification holds without a rollback write", async t => {
   const app = await project(t)
   await app.control({ verify: "unknown" })
@@ -195,7 +299,7 @@ test("the clock stops at live and unknown verification holds without a rollback 
   assert.equal(live.overCeiling, true)
   const held = verdict(app.run("verify", live.release), 3, "held")
   assert.equal(held.toLiveMs, live.toLiveMs)
-  assert.equal((await app.history()).some(row => row.step === "rollback"), false)
+  assert.equal((await app.history()).some(row => row.state === "rollingBack"), false)
   const rolledback = verdict(app.run("rollback", live.release), 0, "rolledBack")
   assert.equal(rolledback.toLiveMs, live.toLiveMs)
 })
@@ -222,19 +326,23 @@ test("fleet ship returns at live while detached verification keeps working", asy
 
 test("a second command cannot start provider work while the route is owned", async t => {
   const app = await project(t)
+  await app.configure({ step_timeout_seconds: 30 })
   await app.control({ behavior: { uploading: "pause" } })
   const child = spawn(process.execPath, [cli, "ship"], {
-    cwd: app.cwd, env: app.env, stdio: ["ignore", "ignore", "pipe"],
+    cwd: app.cwd, env: app.env, stdio: ["ignore", "ignore", "pipe"], timeout: 45_000,
   })
   let diagnostics = ""
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => { diagnostics += chunk })
   const closed = once(child, "close")
   try {
-    const deadline = Date.now() + 5000
-    while ((await app.store.latest("acme/web:test"))?.state !== "uploading") {
-      assert.ok(Date.now() < deadline, "First command never reached uploading")
-      await delay(20)
+    let uploading = false
+    for await (const line of createInterface({ input: child.stderr })) {
+      if (line.startsWith("RELEASE_RECORD_JSON=") && line.includes('"state":"uploading"')) {
+        uploading = true
+        break
+      }
     }
+    assert.ok(uploading, diagnostics)
     verdict(app.run("ship"), 75, "busy")
   } finally {
     await mkdir(join(app.cwd, "unpause"))
@@ -269,7 +377,7 @@ test("verification does not block a newer ship or roll the newer release back", 
   }
   const held = await app.store.read(first.release)
   assert.equal(held?.context.failure?.reason, "release-superseded")
-  assert.equal((await app.history()).some(row => row.step === "rollback"), false)
+  assert.equal((await app.history()).some(row => row.state === "rollingBack"), false)
 })
 
 test("a timed-out write step crashes at its checkpoint and can resume", async t => {
@@ -305,7 +413,7 @@ test("an in-progress upload and live readback are polled without a second write"
   const live = verdict(app.run("ship"), 0, "live")
   assert.ok(live.release)
   const history = await app.history()
-  assert.deepEqual(history.filter(row => row.step === "upload").map(row => row.mode), [
+  assert.deepEqual(history.filter(row => row.state === "uploading").map(row => row.mode), [
     "check", "do", "check", "check", "check", "check", "check",
   ])
   assert.equal(history.filter(row => row.state === "promoting").length, 5)
@@ -338,7 +446,7 @@ test("a check that confirms no write started allows a new durably recorded do", 
   await app.control({ behavior: { uploading: "lost-before-start" } })
   const live = verdict(app.run("ship"), 0, "live")
   assert.ok(live.release)
-  const history = (await app.history()).filter(row => row.step === "upload")
+  const history = (await app.history()).filter(row => row.state === "uploading")
   assert.equal(history[0]?.mode, "check")
   assert.deepEqual(history.filter(row => row.mode === "do").map(row => row.issued), [1, 2])
   const retry = history.findIndex(row => row.mode === "do" && row.issued === 2)
@@ -374,7 +482,7 @@ test("stale checks receive the issued deployment ID and do not repeat the write"
   await app.control({ laggingChecks: 2 })
   const live = verdict(app.run("ship"), 0, "live")
   assert.ok(live.release)
-  const history = (await app.history()).filter(row => row.step === "upload")
+  const history = (await app.history()).filter(row => row.state === "uploading")
   assert.deepEqual(history.map(row => row.mode), ["check", "do", "check", "check", "check"])
   assert.deepEqual(history.slice(2).map(row => [row.issuedInputCount, row.issuedDeployment]), [
     [1, live.release], [1, live.release], [1, live.release],

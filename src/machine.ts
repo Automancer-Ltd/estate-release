@@ -3,16 +3,18 @@ import { Effect, Schema } from "effect"
 import { transition, types } from "xstate"
 import {
   Context, crashes, LIVE_CEILING_MS, Phase, ReleaseConfig, ReleaseRecord, State,
-  type IssuedWrite, type ReleaseRecord as Record, type WritingStep,
+  type IssuedWrite, type RehearsalProbe, type ReleaseRecord as Record, type WritingStep,
 } from "./contract.ts"
-import { projectSteps, Refusal, StepFailure, Temporary } from "./steps.ts"
+import { ProbeCrash, projectSteps, Refusal, StepFailure, Temporary, type StepError } from "./steps.ts"
+
+type StepEvent = {
+  type: "complete" | "refuse" | "fail" | "crash" | "hold" | "verificationFailed"
+  patch: Partial<Context>
+}
 
 type Event =
   | { type: "advance" | "retry" | "recheck" | "verify" | "rollback" }
-  | {
-      type: "complete" | "refuse" | "fail" | "crash" | "hold" | "verificationFailed"
-      patch: Partial<Context>
-    }
+  | StepEvent
 
 function applied({ context, event }: { context: Context; event: Event }): Context {
   return { ...context, failure: undefined, ...("patch" in event && event.patch) }
@@ -62,9 +64,17 @@ export const releaseMachine = setupEffect({
     candidate: { on: { advance: start("identifying") } },
     identifying: { on: work("identifying", "planning") },
     planning: { on: work("planning", "readingRehearsalLive") },
-    readingRehearsalLive: { on: work("readingRehearsalLive", "rehearsed") },
+    readingRehearsalLive: { on: work("readingRehearsalLive", "checkingRehearsalMigrate") },
+    checkingRehearsalMigrate: { on: work("checkingRehearsalMigrate", "checkingRehearsalUpload") },
+    checkingRehearsalUpload: { on: work("checkingRehearsalUpload", "checkingRehearsalRollback") },
+    checkingRehearsalRollback: { on: work("checkingRehearsalRollback", "readingRehearsalVerify") },
+    readingRehearsalVerify: { on: work("readingRehearsalVerify", "rehearsed") },
     rehearsed: {
       on: {
+        recheck: {
+          target: "readingRehearsalLive",
+          context: ({ context }) => ({ ...context, rehearsalProbes: undefined }),
+        },
         advance: {
           target: "admitted",
           context: ({ context }) => ({ ...context, admission: "file-only" }),
@@ -111,6 +121,7 @@ export const releaseMachine = setupEffect({
     identifyCrashed: { on: { retry: start("identifying") } },
     planCrashed: { on: { retry: start("planning") } },
     rehearsalReadLiveCrashed: { on: { retry: start("readingRehearsalLive") } },
+    rehearsalProbeCrashed: { on: { retry: retryPhase } },
     preparePlanCrashed: { on: { retry: start("preparingPlan") } },
     prepareReadLiveCrashed: { on: { retry: start("preparingLive") } },
     migrateCrashed: { on: { retry: start("migrating") } },
@@ -157,9 +168,35 @@ const releaseStep = (saveIssue: (step: WritingStep, issue: IssuedWrite) => Promi
   schemas: { input: ActorInput },
   effect: ({ input: { cwd, config, record, phase } }) => {
     const steps = projectSteps(cwd, config, record, saveIssue)
-    const complete = (patch: Partial<Context>): Event => ({ type: "complete", patch })
+    const complete = (patch: Partial<Context>): StepEvent => ({ type: "complete", patch })
     const resume = `release resume ${record.id}`
-    const operation = Effect.gen(function* (): Effect.fn.Return<Event, Refusal | Temporary | StepFailure> {
+    const probeResult = (step: WritingStep | "verify", outcome: RehearsalProbe["outcome"], started: number) => ({
+      ...record.context.rehearsalProbes,
+      [step]: { outcome, durationMs: Math.round(performance.now() - started) },
+    })
+    const failure = (error: StepError, probe?: { step: WritingStep | "verify"; started: number }): StepEvent => {
+      const kind = Schema.is(Refusal)(error) ? "refused" : Schema.is(ProbeCrash)(error) ? "crash"
+        : Schema.is(Temporary)(error) ? "temporary" : "failed"
+      const next = ("next" in error ? error.next : undefined) ?? resume
+      return {
+        type: kind === "refused" ? "refuse" : kind === "crash" ? "crash" : "fail",
+        patch: {
+          failure: { kind, at: phase, reason: error.reason, next },
+          ...(probe && { rehearsalProbes: probeResult(probe.step, kind, probe.started) }),
+        },
+      }
+    }
+    const probe = (step: WritingStep | "verify") => {
+      const started = performance.now()
+      return steps.probe(step).pipe(
+        Effect.catchDefect(() => Effect.fail(new ProbeCrash({ reason: `${step}-probe-crashed` }))),
+        Effect.match({
+          onSuccess: outcome => complete({ rehearsalProbes: probeResult(step, outcome, started) }),
+          onFailure: error => failure(error, { step, started }),
+        }),
+      )
+    }
+    const operation = Effect.gen(function* (): Effect.fn.Return<StepEvent, StepError> {
       switch (phase) {
         case "identifying": {
           const artifact = yield* steps.read("identify")
@@ -172,6 +209,14 @@ const releaseStep = (saveIssue: (step: WritingStep, issue: IssuedWrite) => Promi
           return complete({ plan: yield* steps.read("plan") })
         case "readingRehearsalLive":
           return complete({ rehearsalLive: yield* steps.read("read_live") })
+        case "checkingRehearsalMigrate":
+          return config.steps.migrate ? yield* probe("migrate") : complete({})
+        case "checkingRehearsalUpload":
+          return yield* probe("upload")
+        case "checkingRehearsalRollback":
+          return yield* probe("rollback")
+        case "readingRehearsalVerify":
+          return yield* probe("verify")
         case "preparingPlan": {
           const plan = yield* steps.read("plan")
           if (!record.context.plan || plan.hash !== record.context.plan.hash
@@ -232,17 +277,13 @@ const releaseStep = (saveIssue: (step: WritingStep, issue: IssuedWrite) => Promi
     return operation.pipe(Effect.match({
       onSuccess: event => event,
       onFailure: (error): Event => {
-        if (Schema.is(Refusal)(error)) {
-          return { type: "refuse", patch: { failure: { kind: "refused", at: phase, reason: error.reason, next: error.next } } }
-        }
-        if (phase === "verifying") {
+        if (phase === "verifying" && !Schema.is(Refusal)(error)) {
           return {
             type: "hold",
             patch: { failure: { kind: "held", at: phase, reason: error.reason, next: `release verify ${record.id}` } },
           }
         }
-        const kind = Schema.is(Temporary)(error) ? "temporary" : "failed"
-        return { type: "fail", patch: { failure: { kind, at: phase, reason: error.reason, next: resume } } }
+        return failure(error)
       },
     }))
   },

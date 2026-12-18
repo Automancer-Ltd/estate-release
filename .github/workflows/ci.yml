@@ -131,10 +131,10 @@ jobs:
           record-run-id: ${{ github.run_id }}
 
       - name: Download the verified release record
-        uses: actions/download-artifact@v8
-        with:
-          name: release-record
-          path: ${{ runner.temp }}/verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ fromJSON(steps.ship.outputs.json || '{}').release }}
+        run: bash test/fixtures/download-release-record.sh "$RELEASE_ID" verified
       - name: Check command results and the verified artifact
         env:
           PLAN: ${{ steps.plan.outputs.json }}
@@ -147,7 +147,7 @@ jobs:
             [[ "$line" != *$'\n'* ]]
           done
           jq -e '.state == "planned" and .release == null' <<< "$PLAN"
-          jq -e '.state == "live" and .release != null' <<< "$SHIP"
+          jq -e '.state == "live" and .release != null and (.rehearsalProbes | keys == ["migrate", "rollback", "upload", "verify"])' <<< "$SHIP"
           id=$(jq -er .release <<< "$SHIP")
           jq -e --arg id "$id" '.state == "verified" and .release == $id' <<< "$VERIFY"
           jq -e --arg id "$id" '.state == "verified" and .id == $id' "$RUNNER_TEMP/verified/$id.json"
@@ -182,10 +182,10 @@ jobs:
           record-directory: ${{ env.JOURNAL }}
           record-run-id: ${{ github.run_id }}
       - name: Download the resumed release record
-        uses: actions/download-artifact@v8
-        with:
-          name: release-record
-          path: ${{ runner.temp }}/resumed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ fromJSON(steps.failed.outputs.json || '{}').release }}
+        run: bash test/fixtures/download-release-record.sh "$RELEASE_ID" live
       - name: Check resume adopted the write and uploaded the live record
         env:
           RESUME: ${{ steps.resume.outputs.json }}
@@ -194,5 +194,5 @@ jobs:
         run: |
           [[ "$EXIT_CODE" == 0 && "$RESUME" != *$'\n'* ]]
           jq -e --arg id "$RELEASE_ID" '.state == "live" and .release == $id' <<< "$RESUME"
-          jq -e --arg id "$RELEASE_ID" '.state == "live" and .id == $id and .context.doIssued.upload.count == 1' "$RUNNER_TEMP/resumed/$RELEASE_ID.json"
-          jq -es '[.[] | select(.step == "upload") | .mode] == ["check", "do", "check", "check"]' "$FIXTURE/calls.jsonl"
+          jq -e --arg id "$RELEASE_ID" '.state == "live" and .id == $id and .context.doIssued.upload.count == 1' "$RUNNER_TEMP/live/$RELEASE_ID.json"
+          jq -es '[.[] | select(.step == "upload" and .rehearsal != true) | .mode] == ["check", "do", "check", "check"]' "$FIXTURE/calls.jsonl"

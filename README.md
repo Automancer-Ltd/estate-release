@@ -50,7 +50,7 @@ the release ID from the ship step's `json` output. See
 | Command | What it does |
 | --- | --- |
 | `release plan` | Reads the artifact and plan. Prints the plan without creating a journal. |
-| `release rehearse` | Records the artifact, plan and current live versions. A project may rehearse its plan on a copy. |
+| `release rehearse` | Records the artifact, plan and current live versions. Checks each configured write step and reads verify without calling `do`. |
 | `release ship [--instruction-ref REF --instruction-at TIME]` | Uses the saved rehearsal or rehearses inline. Checks the saved plan and refreshes the rollback point before writes. Returns once the expected versions are live. |
 | `release status [ID \| --route ROUTE]` | Reads a saved release. Without an argument it reads the latest record for the configured route. |
 | `release resume ID` | Continues from the saved checkpoint. A writing step starts with `check` again. If the checkpoint is `prepared`, it refreshes the plan and rollback point. |
@@ -63,9 +63,18 @@ when live versions are read back. Going over 600 seconds sets `overCeiling`
 and keeps the command successful. Rehearsal time before the request and
 verification after live do not count.
 
+#### What a rehearsal proves
+
+Run rehearsal through the same launcher, on the same machine, and with the
+same environment as the real release. The probes prove that the configured
+steps can run there and reach their providers with the tools, credentials and
+network access available to the release. Run it again if that setup changes.
+
 Commands print one JSON line. The result includes `state`, `release`, `commit`,
 `project`, `failedAt`, `reason`, `retrySafe`, `toLiveMs`, `overCeiling`,
 `store` and `next`. Plan and artifact evidence are included when available.
+`rehearsalProbes` lists each probe by step name with its `durationMs` (including
+retries) and `outcome`. The journal saves this map in `context.rehearsalProbes`.
 `status` exits 0 when it reads a record, regardless of the saved outcome.
 
 | Exit | Meaning |
@@ -158,6 +167,21 @@ on stdin, followed by a newline.
   or `{"done":false,"pending":true,"evidence":{...}}` when an operation is
   in progress or its state is uncertain. While pending, the machine checks
   again with backoff until the deadline, then exits 75 with a resume command.
+- During rehearsal, after reading current live versions, the machine calls
+  `check` on `migrate` (if configured), `upload`, and `rollback`, then calls
+  `read` on `verify`. These calls include `"rehearsal": true` on stdin and
+  supply current live versions under `evidence.read_live`. The release has
+  not started. Rehearsal is never permission to write. Use the same tools,
+  credentials, provider endpoints and release prerequisites that the real
+  step requires, and leave provider state untouched.
+- A well-formed rehearsal check passes whether its result is `done`,
+  `notDone`, or `pending`. The machine does not poll an operation's progress
+  during rehearsal. The verify read must return `done:true` with a valid
+  `checks` map. Its check values can reflect that the candidate is not live
+  yet. Each probe uses the configured step timeout. A refusal, exhausted
+  retries, other nonzero exit, timeout or invalid response stops rehearsal
+  before any writes. A nonzero probe can return `{"reason":"short-reason","fix":"release rehearse"}`
+  to supply the one-line result's `reason` and `next`.
 - Return the provider's operation or deployment ID in the `do` response's
   `evidence` object when available. For example, return
   `{"done":true,"evidence":{"deploymentId":"example-42"}}`. The machine

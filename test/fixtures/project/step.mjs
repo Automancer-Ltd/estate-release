@@ -28,6 +28,7 @@ const issue = journal.context?.doIssued?.[step]
 const issued = issue?.count ?? 0
 appendFileSync("calls.jsonl", JSON.stringify({
   step, mode, state, attempt: input.attempt, issued, issuedAt: issue?.at,
+  rehearsal: input.rehearsal,
   issuedInputCount: input.issued?.count, issuedDeployment: input.issued?.evidence?.deploymentId,
 }) + "\n")
 if (process.env.FIXTURE_PRIVATE_MARKER || process.env.GITHUB_TOKEN) throw Error("Inherited an unlisted variable")
@@ -37,11 +38,23 @@ if (controls.requireEnv && (process.env.FIXTURE_STEP_TOKEN !== "synthetic-listed
 }
 
 const reply = (evidence, done = true, pending) => writeSync(1, JSON.stringify({ done, pending, evidence }) + "\n")
+const diagnose = (code, reason, fix) => {
+  writeSync(1, JSON.stringify({ reason, fix }) + "\n")
+  process.exit(code)
+}
+if (step === "upload" && mode === "check" && controls.requireUploadEnv && !process.env.FIXTURE_STEP_TOKEN) {
+  diagnose(10, "missing-FIXTURE_STEP_TOKEN", `release resume ${input.release}`)
+}
+if (input.rehearsal && (!input.evidence.read_live?.services.web || input.issued || mode === "do")) {
+  throw Error("Invalid rehearsal input")
+}
 const target = controls.behavior?.[state]
 if (target === "temporary") process.exit(75)
-if (target === "refuse") {
-  writeSync(1, JSON.stringify({ reason: "fixture-refusal", fix: "release rehearse" }) + "\n")
-  process.exit(10)
+if (target === "temporary-diagnostic") diagnose(75, "provider-unavailable", "release rehearse")
+if (target === "refuse") diagnose(10, "fixture-refusal", "release rehearse")
+if (target === "invalid-json") {
+  writeSync(1, "{not-json}\n")
+  process.exit(0)
 }
 if (target === "failed" || (target === "failed-readback" && mode === "check" && input.issued?.evidence?.deploymentId)) {
   console.error("Fixture provider explanation")
@@ -53,8 +66,8 @@ if (target === "timeout") {
   setInterval(() => {}, 60_000)
   await new Promise(() => {})
 }
-if (target === "pause" && !existsSync("unpause")) {
-  for (let tick = 0; tick < 400 && !existsSync("unpause"); tick++) {
+if (target === "pause") {
+  while (!existsSync("unpause")) {
     await new Promise(resolve => setTimeout(resolve, 10))
   }
 }
@@ -85,7 +98,7 @@ if (mode === "do") {
 }
 
 const killReadback = controls.killReadback && step === "upload" && mode === "check" && input.issued?.evidence?.deploymentId
-if ((killReadback || (controls.kill === state && mode !== "check")) && !read("crash-fired.json", false)) {
+if ((killReadback || (controls.kill === state && (input.rehearsal || mode !== "check"))) && !read("crash-fired.json", false)) {
   writeFileSync("crash-fired.json", "true")
   process.kill(process.ppid, "SIGKILL")
   process.exit(0)
@@ -104,6 +117,8 @@ if ((mode === "check" && provider[flag] && (provider[poll] ?? 0) < pendingChecks
   else reply({ services: { web: previous } })
   process.exit(0)
 }
-if (mode === "check" && step === "upload" && controls.hideWrite) reply({}, false)
+if (input.rehearsal && mode === "check" && controls.rehearsalChecks?.[step] === "pending") reply({}, false, true)
+else if (input.rehearsal && mode === "check" && controls.rehearsalChecks?.[step] === "done") reply({})
+else if (mode === "check" && step === "upload" && controls.hideWrite) reply({}, false)
 else if (mode === "do" && step === "upload") reply({ deploymentId: input.release })
 else reply(results[step], mode !== "check" || Boolean(provider[flag]))
