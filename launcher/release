@@ -9,6 +9,8 @@ refuse() {
 
 node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null ||
   refuse node-24-required 'Install Node.js 24 or later and rerun release.'
+{ command -v timeout && command -v sha256sum; } >/dev/null 2>&1 ||
+  refuse gnu-tools-required 'Run release on a Linux machine, or put GNU timeout and sha256sum on PATH.'
 ref=${RELEASE_MACHINE_REF:-$(node -p 'const ref = require("./deploy.json").release?.machine; typeof ref === "string" ? ref : ""' 2>/dev/null)}
 printf '%s\n' "$ref" | grep -Eq '^(v1|v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$' &&
   [ "$(printf '%s' "$ref" | wc -l)" -eq 0 ] ||
