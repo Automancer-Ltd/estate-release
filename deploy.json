@@ -1,0 +1,5 @@
+{
+  "kind": "release",
+  "url": "https://api.github.com/repos/Automancer-Ltd/estate-release/commits/v1",
+  "json_path": ".sha"
+}

@@ -1,0 +1,335 @@
+import { execFileSync, spawn } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import { mkdir, readFile, realpath } from "node:fs/promises"
+import { resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { parseArgs } from "node:util"
+import { Schema } from "effect"
+import {
+  Commit, DeployConfig, MACHINE_VERSION, Project, ReleaseId, ReleaseOutput, ReleaseRecord, Timestamp,
+  type ReleaseConfig,
+} from "./contract.ts"
+import { driveRelease, moveRelease, runReleaseStep } from "./machine.ts"
+import { Refusal } from "./steps.ts"
+import { Busy, fileStore, Stale, withLocalLock, type ReleaseStore } from "./store.ts"
+
+const Commands = Schema.Literals(["plan", "rehearse", "ship", "status", "resume", "rollback", "verify"])
+const Arguments = Schema.Struct({
+  command: Commands,
+  id: Schema.optional(ReleaseId),
+  route: Schema.optional(Schema.NonEmptyString),
+  instructionRef: Schema.optional(Schema.NonEmptyString),
+  instructionAt: Schema.optional(Timestamp),
+})
+type Arguments = typeof Arguments.Type
+type Config = typeof ReleaseConfig.Type
+
+const Runtime = Schema.Struct({
+  GITHUB_ACTIONS: Schema.optional(Schema.Literals(["true", "false"])),
+  RELEASE_JOURNAL_DIR: Schema.optional(Schema.NonEmptyString),
+})
+const usage = "release plan"
+const refuse = (reason: string, next = usage): never => { throw new Refusal({ reason, next }) }
+
+function argumentsFrom(argv: string[]): Arguments {
+  try {
+    const { positionals: [command, id, ...extra], values } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        route: { type: "string" },
+        "instruction-at": { type: "string" },
+        "instruction-ref": { type: "string" },
+      },
+    })
+    const args = Schema.decodeUnknownSync(Arguments)({
+      command, id, route: values.route,
+      instructionAt: values["instruction-at"], instructionRef: values["instruction-ref"],
+    })
+    if (extra.length > 0 || (id && !["status", "resume", "rollback", "verify"].includes(args.command))
+      || (!id && ["resume", "verify"].includes(args.command))
+      || (args.route && (args.command !== "status" || id))
+      || ((args.instructionAt || args.instructionRef) && args.command !== "ship")) {
+      return refuse("invalid-arguments")
+    }
+    return args
+  } catch {
+    return refuse("invalid-arguments")
+  }
+}
+
+function git(cwd: string, ...args: string[]) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim()
+}
+
+async function projectAt(cwd: string) {
+  let deploy
+  try {
+    deploy = Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(await readFile(resolve(cwd, "deploy.json"), "utf8"))
+  } catch {
+    return refuse("invalid-or-missing-deploy.json")
+  }
+  let project: string
+  let commit: string
+  try {
+    project = deploy.project ?? Schema.decodeUnknownSync(Project)(
+      git(cwd, "remote", "get-url", "origin").match(/[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/)?.[1],
+    )
+    commit = Schema.decodeUnknownSync(Commit)(git(cwd, "rev-parse", "HEAD"))
+  } catch {
+    return refuse("cannot-identify-project-or-commit")
+  }
+  return { project, commit, env: deploy.environment ?? "production", config: deploy.release }
+}
+
+function candidate(
+  project: Awaited<ReturnType<typeof projectAt>>, args: Arguments, invokedAt: string,
+): ReleaseRecord {
+  return {
+    id: `rel_${randomUUID()}`, route: project.config.route, project: project.project,
+    commit: project.commit, env: project.env, runPlace: project.config.runs_in,
+    machineRef: project.config.machine, machineVersion: MACHINE_VERSION,
+    state: "candidate", seq: 0,
+    context: {
+      goal: args.command === "ship" ? "ship" : "rehearse",
+      instructionRef: args.instructionRef ?? null,
+      instructionAt: args.command === "ship" ? args.instructionAt ?? invokedAt : null,
+      admission: null, verificationFailed: false,
+    },
+    createdAt: invokedAt, updatedAt: invokedAt, stateAt: invokedAt, timingsMs: {},
+    toLiveMs: null, overCeiling: false,
+  }
+}
+
+function output(store: ReleaseStore["name"], record?: ReleaseRecord, state?: ReleaseOutput["state"]): ReleaseOutput {
+  const failure = record?.context.failure
+  return {
+    release: record?.id ?? null,
+    project: record?.project ?? null,
+    commit: record?.commit ?? null,
+    state: state ?? record?.state ?? "refused",
+    failedAt: failure?.at ?? null,
+    reason: failure?.reason ?? null,
+    retrySafe: Boolean(failure && failure.kind !== "refused"),
+    toLiveMs: record?.toLiveMs ?? null,
+    overCeiling: record?.overCeiling ?? false,
+    store,
+    next: failure?.next ?? (record?.state === "live" ? `release verify ${record.id}` : null),
+    ...(record?.context.plan && { plan: record.context.plan }),
+    ...(record?.context.artifact && { artifact: record.context.artifact }),
+  }
+}
+
+function exitCode(record: ReleaseRecord, command: Arguments["command"]) {
+  if (command === "status") return 0
+  if (record.context.failure?.kind === "crash") return 5
+  if (record.state === "rollbackFailed") return 4
+  if (record.context.failure?.kind === "temporary") return 75
+  switch (record.state) {
+    case "refused": return 10
+    case "failed": return 1
+    case "held": return 3
+    case "rolledBack": return record.context.verificationFailed ? 2 : 0
+    default: return 0
+  }
+}
+
+const interruptedWrites = new Set([
+  "migrating", "migrated", "uploading", "uploaded", "promoting", "rollingBack",
+])
+function hasInterruptedWrite(record: ReleaseRecord) {
+  return interruptedWrites.has(record.state)
+    || (record.context.failure !== undefined && interruptedWrites.has(record.context.failure.at))
+}
+
+function assertBinding(record: ReleaseRecord, project: Awaited<ReturnType<typeof projectAt>>) {
+  if (record.route !== project.config.route || record.project !== project.project || record.env !== project.env
+    || record.runPlace !== project.config.runs_in) refuse("release-route-mismatch", "release status")
+  if (record.machineVersion.split(".")[0] !== MACHINE_VERSION.split(".")[0]) {
+    refuse("incompatible-machine-version", `release@${record.machineVersion} resume ${record.id}`)
+  }
+  if (record.commit !== project.commit) {
+    refuse("release-commit-mismatch", `git switch --detach ${record.commit}`)
+  }
+}
+
+function verifyDetached(record: ReleaseRecord, cwd: string, directory: string) {
+  return new Promise<void>((ready, reject) => {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "verify", record.id], {
+      cwd,
+      env: { ...process.env, RELEASE_JOURNAL_DIR: directory },
+      detached: true,
+      stdio: "ignore",
+    })
+    child.once("spawn", () => { child.unref(); ready() })
+    child.once("error", reject)
+  })
+}
+
+async function main() {
+  const invokedAt = new Date().toISOString()
+  const cwd = process.cwd()
+  const runtime = Schema.decodeUnknownOption(Runtime)(process.env)
+  const env = runtime.valueOrUndefined
+  const github = env?.GITHUB_ACTIONS === "true"
+  const directory = resolve(cwd, env?.RELEASE_JOURNAL_DIR ?? ".release-records")
+  const store = fileStore(directory, github ? line => { process.stderr.write(`${line}\n`) } : undefined)
+  let latest: ReleaseRecord | undefined
+  let args: Arguments | undefined
+  let code = 0
+  let result: ReleaseOutput
+  const save = async (record: ReleaseRecord) => {
+    await store.write(record, record.seq === 0 ? null : record.seq - 1)
+    latest = record
+  }
+  try {
+    if (!env) refuse("invalid-release-environment", "release status")
+    args = argumentsFrom(process.argv.slice(2))
+    const command = args.command
+    const id = args.id
+    if (command === "status") {
+      latest = id ? await store.read(id) : await store.latest(args.route ?? (await projectAt(cwd)).config.route)
+      if (!latest) refuse("release-not-found", "release status")
+      result = output(store.name, latest)
+    } else {
+      const project = await projectAt(cwd)
+      const config: Config = project.config
+      if (command === "plan") {
+        latest = await driveRelease(cwd, config, candidate(project, args, invokedAt), "plan", async () => {})
+        result = latest.state === "readingRehearsalLive"
+          ? { ...output(store.name, latest, "planned"), release: null }
+          : { ...output(store.name, latest), release: null, next: "release plan" }
+        code = exitCode(latest, command)
+      } else {
+        if (github !== (config.runs_in === "github-actions")) {
+          refuse("wrong-run-place", config.runs_in === "github-actions"
+            ? `gh workflow run --repo ${project.project}` : "release status")
+        }
+        const goal = command === "rehearse" ? "rehearsed" : "live"
+        await mkdir(directory, { recursive: true, mode: 0o700 })
+        const root = await realpath(directory)
+        const routeLock = `${root}/route/${config.route}`
+        const lastWriter = () => store.latest(config.route, record => record.context.writeStartedAt !== undefined, "started")
+        await withLocalLock(routeLock, async () => {
+          if (!args) throw Error("Arguments were not parsed")
+          const writer = await lastWriter()
+          if (command === "ship" && writer && hasInterruptedWrite(writer)) {
+            latest = writer
+            refuse("resume-interrupted-release", `release resume ${writer.id}`)
+          }
+          if (command === "ship" || command === "rehearse") {
+            const staged = command === "ship"
+              ? await store.latest(config.route, record => record.commit === project.commit && record.state === "rehearsed")
+              : undefined
+            latest = candidate(project, args, invokedAt)
+            if (staged) {
+              assertBinding(staged, project)
+              latest = {
+                ...staged,
+                context: {
+                  ...staged.context, goal: "ship", instructionAt: latest.context.instructionAt,
+                  instructionRef: latest.context.instructionRef,
+                },
+              }
+            } else {
+              await save(latest)
+            }
+            latest = await driveRelease(cwd, config, latest, goal, save)
+            return
+          }
+          const record = id ? await store.read(id) : writer
+          if (!record) return refuse("release-not-found", "release status")
+          latest = record
+          assertBinding(record, project)
+          if (record.context.writeStartedAt && writer?.id !== record.id) {
+            refuse("release-superseded", "release status")
+          }
+          if (writer && writer.id !== record.id && hasInterruptedWrite(writer) && record.context.goal === "ship") {
+            refuse("resume-interrupted-release", `release resume ${writer.id}`)
+          }
+          if (command === "resume") {
+            const event = record.state === "prepared" ? "recheck" : "retry"
+            latest = moveRelease(record, { type: event })
+          } else {
+            const alreadyRunning = command === "verify" ? record.state === "verifying" : record.state === "rollingBack"
+            const alreadyDone = command === "verify" ? record.state === "verified" : record.state === "rolledBack"
+            latest = moveRelease(record, { type: command })
+            if (latest === record && !alreadyRunning && !alreadyDone) {
+              refuse(`cannot-${command}-from-${record.state}`, `release resume ${record.id}`)
+            }
+          }
+          if (latest !== record) await save(latest)
+          const resumeGoal = record.context.goal === "rehearse" ? "rehearsed" : "live"
+          latest = await driveRelease(cwd, config, latest, command === "resume" ? resumeGoal : "settled", save)
+        })
+        if (!latest) throw Error("Release did not produce a record")
+        if (latest.state === "verifying") {
+          const verifying = latest
+          await withLocalLock(`${root}/verify/${verifying.id}`, async () => {
+            const current = await store.read(verifying.id)
+            if (!current || current.seq !== verifying.seq) throw new Stale()
+            const event = await runReleaseStep(cwd, config, verifying, "verifying")
+            if (event.type !== "verificationFailed") {
+              await save(moveRelease(verifying, event))
+              return
+            }
+            try {
+              await withLocalLock(routeLock, async () => {
+                if ((await lastWriter())?.id !== verifying.id) {
+                  await save(moveRelease(verifying, {
+                    type: "hold",
+                    patch: {
+                      verify: event.patch.verify,
+                      failure: {
+                        kind: "held", at: "verifying", reason: "release-superseded", next: "release status",
+                      },
+                    },
+                  }))
+                  return
+                }
+                const rollback = moveRelease(verifying, event)
+                await save(rollback)
+                latest = await driveRelease(cwd, config, rollback, "settled", save)
+              })
+            } catch (error) {
+              if (!Schema.is(Busy)(error)) throw error
+              await save(moveRelease(verifying, {
+                type: "hold",
+                patch: {
+                  verify: event.patch.verify,
+                  failure: {
+                    kind: "held", at: "verifying", reason: "route-busy", next: `release verify ${verifying.id}`,
+                  },
+                },
+              }))
+            }
+          })
+        }
+        code = exitCode(latest, command)
+        result = output(store.name, latest)
+        if (!github && latest.state === "live" && (command === "ship" || command === "resume")) {
+          await verifyDetached(latest, cwd, directory)
+        }
+      }
+    }
+  } catch (error) {
+    if (Schema.is(Refusal)(error)) {
+      result = { ...output(store.name, latest, "refused"), reason: error.reason, next: error.next }
+      code = 10
+    } else if (Schema.is(Busy)(error) || Schema.is(Stale)(error)) {
+      const next = latest ? `release resume ${latest.id}` : args?.id ? `release resume ${args.id}` : "release status"
+      result = { ...output(store.name, latest, "busy"), reason: "release-journal-busy", next, retrySafe: true }
+      code = 75
+    } else {
+      result = {
+        ...output(store.name, latest, "crash"), reason: "release-machine-crashed",
+        next: latest ? `release resume ${latest.id}` : "release status",
+      }
+      code = 5
+    }
+  }
+  process.stdout.write(`${Schema.encodeSync(Schema.fromJsonString(ReleaseOutput))(result)}\n`)
+  process.exitCode = code
+}
+
+await main()

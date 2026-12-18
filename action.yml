@@ -1,0 +1,75 @@
+name: Estate Release
+description: Run one release command and retain the release journal
+inputs:
+  command:
+    description: plan, rehearse, ship, status, resume, rollback, or verify
+    required: true
+  release-id:
+    description: ID for status, resume, rollback, or verify
+    required: false
+  route:
+    description: Route for status
+    required: false
+  instruction-ref:
+    description: Reference to the original release request
+    required: false
+  instruction-at:
+    description: Timestamp of the original release request
+    required: false
+  project-directory:
+    description: Project checkout relative to the workflow workspace
+    required: false
+    default: "."
+  record-directory:
+    description: Existing or new journal directory relative to the workflow workspace, or an absolute path
+    required: false
+outputs:
+  json:
+    description: The release command's JSON result
+    value: ${{ steps.release.outputs.json }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve the journal directory
+      id: journal
+      shell: bash
+      env:
+        RECORD_DIRECTORY: ${{ inputs.record-directory }}
+      run: |
+        journal="$(realpath -m -- "${RECORD_DIRECTORY:-$RUNNER_TEMP/estate-release-records}")"
+        [[ "$journal" != *$'\n'* && "$journal" != *$'\r'* ]]
+        printf 'directory=%s\n' "$journal" >> "$GITHUB_OUTPUT"
+
+    - name: Run release command
+      id: release
+      shell: bash
+      working-directory: ${{ inputs.project-directory }}
+      env:
+        ACTION_DIRECTORY: ${{ github.action_path }}
+        RELEASE_JOURNAL_DIR: ${{ steps.journal.outputs.directory }}
+        COMMAND: ${{ inputs.command }}
+        RELEASE_ID: ${{ inputs.release-id }}
+        ROUTE: ${{ inputs.route }}
+        INSTRUCTION_REF: ${{ inputs.instruction-ref }}
+        INSTRUCTION_AT: ${{ inputs.instruction-at }}
+      run: |
+        args=("$COMMAND")
+        if [[ -n "$RELEASE_ID" ]]; then args+=("$RELEASE_ID"); fi
+        if [[ -n "$ROUTE" ]]; then args+=(--route "$ROUTE"); fi
+        if [[ -n "$INSTRUCTION_REF" ]]; then args+=(--instruction-ref "$INSTRUCTION_REF"); fi
+        if [[ -n "$INSTRUCTION_AT" ]]; then args+=(--instruction-at "$INSTRUCTION_AT"); fi
+        code=0
+        result="$(node "$ACTION_DIRECTORY/dist/release.mjs" "${args[@]}")" || code=$?
+        printf '%s\n' "$result"
+        printf 'json=%s\n' "$result" >> "$GITHUB_OUTPUT"
+        exit "$code"
+
+    - name: Upload release record
+      if: always() && steps.journal.outcome == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: release-record
+        path: ${{ steps.journal.outputs.directory }}/rel_*.json
+        if-no-files-found: ignore
+        include-hidden-files: true
+        overwrite: true

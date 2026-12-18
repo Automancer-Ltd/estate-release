@@ -1,0 +1,268 @@
+import assert from "node:assert/strict"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
+import { test, type TestContext } from "node:test"
+import { fileURLToPath } from "node:url"
+import { Schema } from "effect"
+import { Phase, phases, ReleaseOutput } from "../src/contract.ts"
+import { fileStore } from "../src/store.ts"
+
+const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url))
+const fixture = fileURLToPath(new URL("./fixtures/project", import.meta.url))
+const output = Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseOutput))
+const calls = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+  mode: Schema.Literals(["read", "check", "do"]),
+  step: Schema.String,
+  state: Schema.String,
+  attempt: Schema.Int,
+})))
+
+async function project(t: TestContext, place: "github-actions" | "fleet" = "github-actions") {
+  const cwd = await mkdtemp(join(tmpdir(), "release-project-"))
+  t.after(async () => { await rm(cwd, { recursive: true, force: true }) })
+  await cp(fixture, cwd, { recursive: true, verbatimSymlinks: true })
+  if (place === "fleet") {
+    const path = join(cwd, "deploy.json")
+    await writeFile(path, (await readFile(path, "utf8")).replace('"github-actions"', '"fleet"'))
+  }
+  const env = {
+    ...process.env,
+    GITHUB_ACTIONS: place === "github-actions" ? "true" : "false",
+    RELEASE_JOURNAL_DIR: ".release-records",
+    FIXTURE_PRIVATE_MARKER: "synthetic-private-environment-value",
+  }
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" })
+  git("init", "--quiet", "--template=")
+  git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.com", "commit",
+    "--quiet", "--allow-empty", "-m", "Fixture commit")
+  const store = fileStore(join(cwd, ".release-records"))
+  return {
+    cwd,
+    env,
+    store,
+    run(...args: string[]) {
+      return spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: "utf8", timeout: 15_000 })
+    },
+    control(value: object) {
+      return writeFile(join(cwd, "controls.json"), JSON.stringify(value))
+    },
+    async history() {
+      return (await readFile(join(cwd, "calls.jsonl"), "utf8")).trim().split("\n").map(line => calls(line))
+    },
+  }
+}
+
+function verdict(
+  run: ReturnType<Awaited<ReturnType<typeof project>>["run"]>,
+  code: number, state: ReleaseOutput["state"],
+) {
+  assert.equal(run.error, undefined)
+  assert.equal(run.signal, null)
+  assert.equal(run.status, code, `stdout: ${run.stdout}\nstderr: ${run.stderr}`)
+  assert.equal(run.stdout.trim().split("\n").length, 1, run.stdout)
+  const value = output(run.stdout)
+  assert.equal(value.state, state)
+  return value
+}
+
+const writePhases = new Set<Phase>(["migrating", "uploading", "rollingBack"])
+for (const phase of phases) {
+  test(`SIGKILL during ${phase} resumes at the checkpoint without repeating a write`, async t => {
+    const app = await project(t)
+    await app.control({ kill: phase, verify: phase === "rollingBack" ? "failed" : "ok" })
+    let interrupted
+    if (phase === "verifying" || phase === "rollingBack") {
+      const live = verdict(app.run("ship"), 0, "live")
+      assert.ok(live.release)
+      interrupted = app.run("verify", live.release)
+    } else {
+      interrupted = app.run("ship")
+    }
+    assert.equal(interrupted.error, undefined)
+    assert.equal(interrupted.signal, "SIGKILL", `${interrupted.stdout}\n${interrupted.stderr}`)
+    const saved = await app.store.latest("acme/web:test")
+    assert.ok(saved)
+    assert.equal(saved.state, phase)
+    const before = await app.history()
+    assert.equal(before.at(-1)?.state, phase)
+    assert.equal(before.at(-1)?.mode, writePhases.has(phase) ? "do" : "read")
+
+    const result = app.run("resume", saved.id)
+    if (phase === "rollingBack") verdict(result, 2, "rolledBack")
+    else if (phase === "verifying") verdict(result, 0, "verified")
+    else verdict(result, 0, "live")
+    const history = await app.history()
+    const added = history.slice(before.length)
+    assert.equal(added[0]?.state, phase)
+    assert.equal(added[0]?.mode, writePhases.has(phase) ? "check" : "read")
+    for (const entry of history.filter(entry => entry.mode === "do")) {
+      assert.equal(history.filter(call => call.step === entry.step && call.mode === "do").length, 1)
+    }
+    const earlier = new Set(before.slice(0, -1).map(entry => entry.state))
+    earlier.delete(phase)
+    assert.equal(added.some(entry => earlier.has(entry.state)), false)
+  })
+}
+
+test("a lost write reply starts the retry with check and adopts the existing write", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { uploading: "lost-reply" } })
+  const shipped = verdict(app.run("ship"), 0, "live")
+  assert.ok(shipped.release)
+  assert.deepEqual((await app.history()).filter(row => row.step === "upload").map(row => [row.mode, row.attempt]), [
+    ["check", 1], ["do", 1], ["check", 2],
+  ])
+})
+
+test("exit 75 attempts three times and a named failure can resume without rehearsal", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { uploading: "temporary" } })
+  const outcome = verdict(app.run("ship"), 75, "failed")
+  assert.equal(outcome.failedAt, "uploading")
+  assert.equal(outcome.retrySafe, true)
+  assert.ok(outcome.release)
+  const before = await app.history()
+  assert.deepEqual(before.filter(row => row.step === "upload").map(row => row.attempt), [1, 2, 3])
+  await app.control({})
+  verdict(app.run("resume", outcome.release), 0, "live")
+  assert.equal((await app.history())[before.length]?.state, "uploading")
+})
+
+for (const [behavior, code, state] of [
+  ["refuse", 10, "refused"], ["failed", 1, "failed"], ["crash", 5, "uploadCrashed"],
+] as const) {
+  test(`step ${behavior} produces its own outcome`, async t => {
+    const app = await project(t)
+    await app.control({ behavior: { uploading: behavior } })
+    const outcome = verdict(app.run("ship"), code, state)
+    assert.equal(outcome.failedAt, "uploading")
+    assert.ok(outcome.reason)
+    assert.ok(outcome.next)
+    if (behavior === "refuse") assert.equal(outcome.next, "release rehearse")
+    assert.equal((await app.history()).some(row => row.step === "upload" && row.mode === "do"), false)
+  })
+}
+
+test("a changed plan refuses before provider writes; plan and CLI refusals are read-only", async t => {
+  const app = await project(t)
+  verdict(app.run("plan"), 0, "planned")
+  assert.equal(await app.store.latest("acme/web:test"), undefined)
+  verdict(app.run("resume", "../../wrong"), 10, "refused")
+  assert.equal(await app.store.latest("acme/web:test"), undefined)
+  const rehearsed = verdict(app.run("rehearse"), 0, "rehearsed")
+  await app.control({ planHash: "changed" })
+  const refused = verdict(app.run("ship"), 10, "refused")
+  assert.equal(refused.release, rehearsed.release)
+  assert.equal(refused.reason, "plan-changed")
+  assert.equal(refused.next, "release rehearse")
+  assert.equal((await app.history()).some(row => row.mode === "do"), false)
+})
+
+test("the clock stops at live and unknown verification holds without a rollback write", async t => {
+  const app = await project(t)
+  await app.control({ verify: "unknown" })
+  const live = verdict(app.run("ship", "--instruction-at", "2026-01-01T00:00:00Z"), 0, "live")
+  assert.ok(live.release)
+  assert.equal(live.overCeiling, true)
+  const held = verdict(app.run("verify", live.release), 3, "held")
+  assert.equal(held.toLiveMs, live.toLiveMs)
+  assert.equal((await app.history()).some(row => row.step === "rollback"), false)
+  const rolledback = verdict(app.run("rollback", live.release), 0, "rolledBack")
+  assert.equal(rolledback.toLiveMs, live.toLiveMs)
+})
+
+test("fleet ship returns at live while detached verification keeps working", async t => {
+  const app = await project(t, "fleet")
+  await app.control({ behavior: { verifying: "pause" } })
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.ok(live.release)
+  const waitFor = async (state: "verifying" | "verified") => {
+    const id = live.release
+    assert.ok(id)
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      if ((await app.store.read(id))?.state === state) return
+      await delay(20)
+    }
+    assert.fail(`Never reached ${state}`)
+  }
+  await waitFor("verifying")
+  await writeFile(join(app.cwd, "unpause.json"), "true")
+  await waitFor("verified")
+})
+
+test("a second command cannot start provider work while the route is owned", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { uploading: "pause" } })
+  const child = spawn(process.execPath, [cli, "ship"], { cwd: app.cwd, env: app.env, stdio: "ignore" })
+  const closed = once(child, "close")
+  try {
+    const deadline = Date.now() + 5000
+    while ((await app.store.latest("acme/web:test"))?.state !== "uploading") {
+      assert.ok(Date.now() < deadline, "First command never reached uploading")
+      await delay(20)
+    }
+    verdict(app.run("ship"), 75, "busy")
+  } finally {
+    await writeFile(join(app.cwd, "unpause.json"), "true")
+    const [status] = await closed
+    assert.equal(status, 0)
+  }
+  assert.equal((await app.history()).filter(row => row.step === "upload" && row.mode === "do").length, 1)
+})
+
+test("verification does not block a newer ship or roll the newer release back", async t => {
+  const app = await project(t)
+  const first = verdict(app.run("ship"), 0, "live")
+  assert.ok(first.release)
+  await app.control({ behavior: { verifying: "pause" }, verify: "failed" })
+  const verify = spawn(process.execPath, [cli, "verify", first.release], {
+    cwd: app.cwd, env: app.env, stdio: "ignore",
+  })
+  const closed = once(verify, "close")
+  try {
+    const deadline = Date.now() + 5000
+    while ((await app.store.read(first.release))?.state !== "verifying") {
+      assert.ok(Date.now() < deadline, "Verifier never reached its checkpoint")
+      await delay(20)
+    }
+    const newer = verdict(app.run("ship"), 0, "live")
+    assert.notEqual(newer.release, first.release)
+  } finally {
+    await writeFile(join(app.cwd, "unpause.json"), "true")
+    const [status] = await closed
+    assert.equal(status, 3)
+  }
+  const held = await app.store.read(first.release)
+  assert.equal(held?.context.failure?.reason, "release-superseded")
+  assert.equal((await app.history()).some(row => row.step === "rollback"), false)
+})
+
+test("a timed-out write step crashes at its checkpoint and can resume", async t => {
+  const app = await project(t)
+  const path = join(app.cwd, "deploy.json")
+  await writeFile(path, (await readFile(path, "utf8")).replace('"step_timeout_seconds": 5', '"step_timeout_seconds": 1'))
+  await app.control({ behavior: { migrating: "timeout" } })
+  const crashed = verdict(app.run("ship"), 5, "migrateCrashed")
+  assert.equal(crashed.failedAt, "migrating")
+  assert.ok(crashed.release)
+  await app.control({})
+  verdict(app.run("resume", crashed.release), 0, "live")
+})
+
+test("a measured failure records rollback failure and retries only the rollback", async t => {
+  const app = await project(t)
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.ok(live.release)
+  await app.control({ verify: "failed", behavior: { rollingBack: "failed" } })
+  const failed = verdict(app.run("verify", live.release), 4, "rollbackFailed")
+  assert.equal(failed.failedAt, "rollingBack")
+  const before = await app.history()
+  await app.control({})
+  verdict(app.run("resume", live.release), 2, "rolledBack")
+  assert.ok((await app.history()).slice(before.length).every(row => row.step === "rollback"))
+})
