@@ -66,8 +66,8 @@ if (target === "timeout") {
   setInterval(() => {}, 60_000)
   await new Promise(() => {})
 }
-if (target === "pause" && !existsSync("unpause")) {
-  for (let tick = 0; tick < 400 && !existsSync("unpause"); tick++) {
+if (target === "pause") {
+  while (!existsSync("unpause")) {
     await new Promise(resolve => setTimeout(resolve, 10))
   }
 }

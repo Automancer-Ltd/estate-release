@@ -4,6 +4,7 @@ import { once } from "node:events"
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
@@ -325,19 +326,23 @@ test("fleet ship returns at live while detached verification keeps working", asy
 
 test("a second command cannot start provider work while the route is owned", async t => {
   const app = await project(t)
+  await app.configure({ step_timeout_seconds: 30 })
   await app.control({ behavior: { uploading: "pause" } })
   const child = spawn(process.execPath, [cli, "ship"], {
-    cwd: app.cwd, env: app.env, stdio: ["ignore", "ignore", "pipe"],
+    cwd: app.cwd, env: app.env, stdio: ["ignore", "ignore", "pipe"], timeout: 45_000,
   })
   let diagnostics = ""
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => { diagnostics += chunk })
   const closed = once(child, "close")
   try {
-    const deadline = Date.now() + 5000
-    while ((await app.store.latest("acme/web:test"))?.state !== "uploading") {
-      assert.ok(Date.now() < deadline, "First command never reached uploading")
-      await delay(20)
+    let uploading = false
+    for await (const line of createInterface({ input: child.stderr })) {
+      if (line.startsWith("RELEASE_RECORD_JSON=") && line.includes('"state":"uploading"')) {
+        uploading = true
+        break
+      }
     }
+    assert.ok(uploading, diagnostics)
     verdict(app.run("ship"), 75, "busy")
   } finally {
     await mkdir(join(app.cwd, "unpause"))

@@ -131,10 +131,10 @@ jobs:
           record-run-id: ${{ github.run_id }}
 
       - name: Download the verified release record
-        uses: actions/download-artifact@v8
-        with:
-          name: release-record
-          path: ${{ runner.temp }}/verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ fromJSON(steps.ship.outputs.json || '{}').release }}
+        run: bash test/fixtures/download-release-record.sh "$RELEASE_ID" verified
       - name: Check command results and the verified artifact
         env:
           PLAN: ${{ steps.plan.outputs.json }}
@@ -182,25 +182,10 @@ jobs:
           record-directory: ${{ env.JOURNAL }}
           record-run-id: ${{ github.run_id }}
       - name: Download the resumed release record
-        id: resumed_record
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: release-record
-          path: ${{ runner.temp }}/resumed
-      - name: Retry the resumed record download through the run API
-        if: steps.resumed_record.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          # The artifact name can briefly disappear while an overwrite takes effect.
-          for delay in 0 1 2 4; do
-            sleep "$delay"
-            if timeout 4s gh run download "$GITHUB_RUN_ID" --name release-record --dir "$RUNNER_TEMP/resumed"; then
-              exit 0
-            fi
-          done
-          exit 1
+          RELEASE_ID: ${{ fromJSON(steps.failed.outputs.json || '{}').release }}
+        run: bash test/fixtures/download-release-record.sh "$RELEASE_ID" live
       - name: Check resume adopted the write and uploaded the live record
         env:
           RESUME: ${{ steps.resume.outputs.json }}
@@ -209,5 +194,5 @@ jobs:
         run: |
           [[ "$EXIT_CODE" == 0 && "$RESUME" != *$'\n'* ]]
           jq -e --arg id "$RELEASE_ID" '.state == "live" and .release == $id' <<< "$RESUME"
-          jq -e --arg id "$RELEASE_ID" '.state == "live" and .id == $id and .context.doIssued.upload.count == 1' "$RUNNER_TEMP/resumed/$RELEASE_ID.json"
+          jq -e --arg id "$RELEASE_ID" '.state == "live" and .id == $id and .context.doIssued.upload.count == 1' "$RUNNER_TEMP/live/$RELEASE_ID.json"
           jq -es '[.[] | select(.step == "upload" and .rehearsal != true) | .mode] == ["check", "do", "check", "check"]' "$FIXTURE/calls.jsonl"
