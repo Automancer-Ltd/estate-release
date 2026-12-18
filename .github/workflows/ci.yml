@@ -41,3 +41,152 @@ jobs:
             | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
           "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=HEAD
+
+  self-test:
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      FIXTURE: test/fixtures/project
+      JOURNAL: test/fixtures/project/.release-records
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Find a retained record on reruns
+        if: github.run_attempt > 1
+        id: prior
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          retained=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=release-record" \
+            --jq '.artifacts | any(.expired == false)')
+          echo "retained=$retained" >> "$GITHUB_OUTPUT"
+      - name: Probe the default artifact lookup on a rerun
+        if: steps.prior.outputs.retained == 'true'
+        id: prior_default
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: release-record
+          path: ${{ runner.temp }}/prior-default
+      - name: Read the previous attempt by run ID
+        if: steps.prior.outputs.retained == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: release-record
+          path: ${{ runner.temp }}/prior-by-id
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Check previous attempt readback
+        if: steps.prior.outputs.retained == 'true'
+        env:
+          DEFAULT_OUTCOME: ${{ steps.prior_default.outcome }}
+        run: |
+          echo "Previous attempt via default lookup $DEFAULT_OUTCOME"
+          jq -es 'length > 0 and all(.[]; has("id") and has("state"))' "$RUNNER_TEMP"/prior-by-id/rel_*.json
+          if [[ "$DEFAULT_OUTCOME" == success ]]; then
+            diff -r "$RUNNER_TEMP/prior-default" "$RUNNER_TEMP/prior-by-id"
+          fi
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6
+      - run: pnpm install --frozen-lockfile
+        timeout-minutes: 3
+      - run: pnpm build
+      - run: launcher/test.sh
+
+      - uses: ./
+        id: plan
+        with:
+          command: plan
+          project-directory: ${{ env.FIXTURE }}
+          record-directory: ${{ env.JOURNAL }}
+      - uses: ./
+        id: ship
+        with:
+          command: ship
+          project-directory: ${{ env.FIXTURE }}
+          record-directory: ${{ env.JOURNAL }}
+      - name: Remove the workspace copy before verify
+        run: mv "$JOURNAL" "$RUNNER_TEMP/shipped"
+      - uses: ./
+        id: verify
+        with:
+          command: verify
+          release-id: ${{ fromJSON(steps.ship.outputs.json).release }}
+          project-directory: ${{ env.FIXTURE }}
+          record-directory: ${{ env.JOURNAL }}
+          record-run-id: ${{ github.run_id }}
+
+      - name: Download the verified release record
+        uses: actions/download-artifact@v8
+        with:
+          name: release-record
+          path: ${{ runner.temp }}/verified
+      - name: Check command results and the verified artifact
+        env:
+          PLAN: ${{ steps.plan.outputs.json }}
+          SHIP: ${{ steps.ship.outputs.json }}
+          VERIFY: ${{ steps.verify.outputs.json }}
+          EXIT_CODES: ${{ steps.plan.outputs.exit-code }} ${{ steps.ship.outputs.exit-code }} ${{ steps.verify.outputs.exit-code }}
+        run: |
+          [[ "$EXIT_CODES" == '0 0 0' ]]
+          for line in "$PLAN" "$SHIP" "$VERIFY"; do
+            [[ "$line" != *$'\n'* ]]
+          done
+          jq -e '.state == "planned" and .release == null' <<< "$PLAN"
+          jq -e '.state == "live" and .release != null' <<< "$SHIP"
+          id=$(jq -er .release <<< "$SHIP")
+          jq -e --arg id "$id" '.state == "verified" and .release == $id' <<< "$VERIFY"
+          jq -e --arg id "$id" '.state == "verified" and .id == $id' "$RUNNER_TEMP/verified/$id.json"
+
+      - name: Make the upload readback fail after the provider accepts the write
+        run: |
+          printf '%s\n' '{"behavior":{"uploading":"failed-readback"}}' > "$FIXTURE/controls.json"
+          : > "$FIXTURE/calls.jsonl"
+      - uses: ./
+        id: failed
+        continue-on-error: true
+        with:
+          command: ship
+          project-directory: ${{ env.FIXTURE }}
+          record-directory: ${{ env.JOURNAL }}
+      - name: Check the failure and clear the runner's journal
+        env:
+          FAILED: ${{ steps.failed.outputs.json }}
+          OUTCOME: ${{ steps.failed.outcome }}
+          EXIT_CODE: ${{ steps.failed.outputs.exit-code }}
+        run: |
+          [[ "$OUTCOME" == failure && "$EXIT_CODE" == 1 && "$FAILED" != *$'\n'* ]]
+          jq -e '.state == "failed" and .failedAt == "uploading" and .release != null' <<< "$FAILED"
+          printf '%s\n' '{}' > "$FIXTURE/controls.json"
+          mv "$JOURNAL" "$RUNNER_TEMP/interrupted"
+      - uses: ./
+        id: resume
+        with:
+          command: resume
+          release-id: ${{ fromJSON(steps.failed.outputs.json).release }}
+          project-directory: ${{ env.FIXTURE }}
+          record-directory: ${{ env.JOURNAL }}
+          record-run-id: ${{ github.run_id }}
+      - name: Download the resumed release record
+        uses: actions/download-artifact@v8
+        with:
+          name: release-record
+          path: ${{ runner.temp }}/resumed
+      - name: Check resume adopted the write and uploaded the live record
+        env:
+          RESUME: ${{ steps.resume.outputs.json }}
+          EXIT_CODE: ${{ steps.resume.outputs.exit-code }}
+          RELEASE_ID: ${{ fromJSON(steps.failed.outputs.json).release }}
+        run: |
+          [[ "$EXIT_CODE" == 0 && "$RESUME" != *$'\n'* ]]
+          jq -e --arg id "$RELEASE_ID" '.state == "live" and .release == $id' <<< "$RESUME"
+          jq -e --arg id "$RELEASE_ID" '.state == "live" and .id == $id and .context.doIssued.upload.count == 1' "$RUNNER_TEMP/resumed/$RELEASE_ID.json"
+          jq -es '[.[] | select(.step == "upload") | .mode] == ["check", "do", "check", "check"]' "$FIXTURE/calls.jsonl"

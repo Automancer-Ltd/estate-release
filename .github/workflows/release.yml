@@ -1,0 +1,37 @@
+name: Publish release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-${{ github.ref }}
+
+jobs:
+  publish:
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6
+      - run: pnpm install --frozen-lockfile
+        timeout-minutes: 3
+      - run: pnpm check
+      - run: pnpm test
+      - run: pnpm build
+      - run: launcher/test.sh
+      - name: Publish numbered release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd dist && sha256sum release.mjs > SHA256SUMS)
+          gh release create "$TAG" --verify-tag --generate-notes dist/release.mjs dist/SHA256SUMS

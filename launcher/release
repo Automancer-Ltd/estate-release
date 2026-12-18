@@ -1,0 +1,85 @@
+#!/bin/sh
+# ESTATE_RELEASE_TEST_ASSETS is a test-only directory of <ref>/<asset> files.
+refuse() {
+  store='file'
+  [ "${GITHUB_ACTIONS:-}" != true ] || store=github
+  printf '{"release":null,"project":null,"commit":null,"state":"refused","failedAt":null,"reason":"%s","retrySafe":false,"toLiveMs":null,"overCeiling":false,"store":"%s","next":"%s"}\n' "$1" "$store" "$2"
+  exit 10
+}
+
+node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null ||
+  refuse node-24-required 'Install Node.js 24 or later and rerun release.'
+ref=${RELEASE_MACHINE_REF:-$(node -p 'const ref = require("./deploy.json").release?.machine; typeof ref === "string" ? ref : ""' 2>/dev/null)}
+printf '%s\n' "$ref" | grep -Eq '^(v1|v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$' &&
+  [ "$(printf '%s' "$ref" | wc -l)" -eq 0 ] ||
+  refuse invalid-machine-ref 'Set release.machine to v1, a numbered release tag or a full commit SHA in deploy.json.'
+missing() {
+  refuse release-assets-unavailable 'Go online, sign in with gh auth login for a private repo, and use a published release ref.'
+}
+
+cache_error() {
+  refuse cache-unavailable 'Make the estate-release cache writable and rerun release.'
+}
+
+umask 077
+repo=Automancer-Ltd/estate-release
+root=$HOME/.cache/estate-release
+cache=$root/$ref
+test_assets=${ESTATE_RELEASE_TEST_ASSETS:-}
+tag=$ref
+if [ "$ref" != v1 ] && [ -f "$cache/release.mjs" ]; then
+  exec node "$cache/release.mjs" "$@"
+fi
+if [ -z "$test_assets" ]; then
+  case "$ref" in
+    v1|[0-9a-f]*)
+      if tags=$(GIT_TERMINAL_PROMPT=0 timeout 15 git -c credential.helper= ls-remote --tags "https://github.com/$repo.git" 2>/dev/null ||
+        GH_PROMPT_DISABLED=1 timeout 25 gh api --paginate "repos/$repo/tags?per_page=100" --jq '.[] | [.commit.sha, ("refs/tags/" + .name)] | @tsv' 2>/dev/null); then
+        tag=$(printf '%s\n' "$tags" | awk -v ref="$ref" '
+          { name = $2; sub(/^refs\/tags\//, "", name)
+            if (sub(/\^\{\}$/, "", name) || !(name in sha)) sha[name] = $1 }
+          END { commit = (ref == "v1" ? sha[ref] : ref)
+            for (name in sha) if (name ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && sha[name] == commit) print name }
+        ' | sort -Vr | sed -n '1p')
+        [ -n "$tag" ] || missing
+      elif [ -f "$cache/release.mjs" ]; then
+        exec node "$cache/release.mjs" "$@"
+      else
+        missing
+      fi
+      ;;
+  esac
+fi
+
+dest=$root/$tag
+if [ ! -f "$dest/release.mjs" ] || { [ "$tag" != "$ref" ] && [ "$(readlink "$cache")" != "$tag" ]; }; then
+  mkdir -p "$dest" || cache_error
+  tmp=$(mktemp -d "$root/.download.XXXXXXXX") || cache_error
+  cleanup() { (cd "$tmp" && rm -f release.mjs SHA256SUMS link); rmdir "$tmp"; }
+  trap cleanup 0
+  trap 'exit 1' HUP INT TERM
+  if [ ! -f "$dest/release.mjs" ]; then
+    if [ -n "$test_assets" ]; then
+      cp "$test_assets/$tag/release.mjs" "$test_assets/$tag/SHA256SUMS" "$tmp/" 2>/dev/null || missing
+    else
+      url=https://github.com/$repo/releases/download/$tag
+      (curl -q -fsSL --connect-timeout 5 --max-time 20 "$url/release.mjs" -o "$tmp/release.mjs" &&
+        curl -q -fsSL --connect-timeout 5 --max-time 20 "$url/SHA256SUMS" -o "$tmp/SHA256SUMS") 2>/dev/null ||
+        GH_PROMPT_DISABLED=1 timeout 40 gh release download "$tag" --repo "$repo" --pattern release.mjs --pattern SHA256SUMS --dir "$tmp" --clobber 2>/dev/null ||
+        missing
+    fi
+    [ -f "$tmp/release.mjs" ] && [ -f "$tmp/SHA256SUMS" ] || missing
+    expected=$(cat "$tmp/SHA256SUMS")
+    actual=$(cd "$tmp" && sha256sum release.mjs) &&
+      [ "$actual" = "$expected" ] ||
+      refuse release-hash-mismatch 'Use a published release ref with matching release.mjs and SHA256SUMS assets.'
+    mv -f "$tmp/release.mjs" "$dest/release.mjs" || cache_error
+  fi
+  if [ "$tag" != "$ref" ]; then
+    ln -s "$tag" "$tmp/link" || cache_error
+    mv -Tf "$tmp/link" "$cache" || cache_error
+  fi
+  cleanup
+  trap - 0 HUP INT TERM
+fi
+exec node "$dest/release.mjs" "$@"

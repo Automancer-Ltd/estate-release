@@ -23,10 +23,16 @@ inputs:
   record-directory:
     description: Existing or new journal directory relative to the workflow workspace, or an absolute path
     required: false
+  record-run-id:
+    description: "Workflow run ID to restore release-record from using the job token (requires actions: read)"
+    required: false
 outputs:
   json:
     description: The release command's JSON result
     value: ${{ steps.release.outputs.json }}
+  exit-code:
+    description: The release command's numeric exit code
+    value: ${{ steps.release.outputs.exit-code }}
 runs:
   using: composite
   steps:
@@ -40,12 +46,22 @@ runs:
         [[ "$journal" != *$'\n'* && "$journal" != *$'\r'* ]]
         printf 'directory=%s\n' "$journal" >> "$GITHUB_OUTPUT"
 
+    - name: Restore release record
+      if: inputs.record-run-id != ''
+      uses: actions/download-artifact@v8
+      with:
+        name: release-record
+        path: ${{ steps.journal.outputs.directory }}
+        run-id: ${{ inputs.record-run-id }}
+        github-token: ${{ github.token }}
+
     - name: Run release command
       id: release
       shell: bash
       working-directory: ${{ inputs.project-directory }}
       env:
         ACTION_DIRECTORY: ${{ github.action_path }}
+        ACTION_REF: ${{ github.action_ref }}
         RELEASE_JOURNAL_DIR: ${{ steps.journal.outputs.directory }}
         COMMAND: ${{ inputs.command }}
         RELEASE_ID: ${{ inputs.release-id }}
@@ -58,14 +74,22 @@ runs:
         if [[ -n "$ROUTE" ]]; then args+=(--route "$ROUTE"); fi
         if [[ -n "$INSTRUCTION_REF" ]]; then args+=(--instruction-ref "$INSTRUCTION_REF"); fi
         if [[ -n "$INSTRUCTION_AT" ]]; then args+=(--instruction-at "$INSTRUCTION_AT"); fi
+        runner=(node "$ACTION_DIRECTORY/dist/release.mjs")
+        if [[ ! -f "$ACTION_DIRECTORY/dist/release.mjs" ]]; then
+          export RELEASE_MACHINE_REF="${ACTION_REF:-${RELEASE_MACHINE_REF:-}}"
+          runner=("$ACTION_DIRECTORY/launcher/release")
+        fi
         code=0
-        result="$(node "$ACTION_DIRECTORY/dist/release.mjs" "${args[@]}")" || code=$?
-        printf '%s\n' "$result"
-        printf 'json=%s\n' "$result" >> "$GITHUB_OUTPUT"
+        result="$("${runner[@]}" "${args[@]}"; code=$?; printf .; exit "$code")" || code=$?
+        result="${result%.}"
+        printf '%s' "$result"
+        printf 'exit-code=%s\n' "$code" >> "$GITHUB_OUTPUT"
+        [[ "$result" == *$'\n' && "${result%$'\n'}" != *$'\n'* ]]
+        printf 'json=%s\n' "${result%$'\n'}" >> "$GITHUB_OUTPUT"
         exit "$code"
 
     - name: Upload release record
-      if: always() && steps.journal.outcome == 'success'
+      if: always() && steps.release.outcome != 'skipped' && steps.journal.outcome == 'success'
       uses: actions/upload-artifact@v7
       with:
         name: release-record

@@ -1,0 +1,93 @@
+#!/bin/sh
+set -eu
+
+launcher=$(cd "$(dirname "$0")" && pwd)/release
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/estate-release-test.XXXXXXXX")
+trap 'find "$scratch" -depth -delete' 0
+cd "$scratch"
+unset RELEASE_MACHINE_REF
+export HOME="$scratch/home" ESTATE_RELEASE_TEST_ASSETS="$scratch/assets"
+export GITHUB_ACTIONS=false
+
+assets() {
+  mkdir -p "assets/$1"
+  (
+    cd "assets/$1"
+    printf 'console.log(JSON.stringify({ref: "%s", args: process.argv.slice(2)}))\n' "$1" > release.mjs
+    sha256sum release.mjs > SHA256SUMS
+  )
+}
+expect_run() {
+  result=$("$launcher" plan "two words")
+  [ "$result" = "{\"ref\":\"$1\",\"args\":[\"plan\",\"two words\"]}" ]
+  printf '%s\n' "$2"
+}
+expect_refusal() {
+  code=0
+  result=$("$launcher" plan) || code=$?
+  [ "$code" -eq 10 ]
+  node -e '
+    const assert = require("node:assert/strict");
+    const [line, reason] = process.argv.slice(1);
+    assert.equal(line.split("\n").length, 1);
+    const refusal = JSON.parse(line);
+    assert.deepEqual(refusal, {
+      release: null, project: null, commit: null, state: "refused", failedAt: null,
+      reason, retrySafe: false, toLiveMs: null, overCeiling: false, store: "file",
+      next: refusal.next
+    });
+    assert.ok(refusal.next.length);
+  ' "$result" "$1"
+  printf '%s\n' "$2"
+}
+
+printf '%s\n' '{"release":{"machine":"v1"}}' > deploy.json
+assets v1
+assets v1.2.3
+assets v1.2.4
+printf 'tampered\n' >> assets/v1.2.4/release.mjs
+expect_run v1 'Fresh fetch: fixture assets'
+mv assets/v1 assets/fetched
+expect_run v1 'Cached run: local cache'
+RELEASE_MACHINE_REF=v1.2.3 expect_run v1.2.3 'Ref override: fixture assets'
+RELEASE_MACHINE_REF=v1.2.4 expect_refusal release-hash-mismatch 'Wrong hash: fixture assets'
+ESTATE_RELEASE_TEST_ASSETS=$scratch/offline expect_run v1 'Offline with cache: local cache'
+ESTATE_RELEASE_TEST_ASSETS=$scratch/offline RELEASE_MACHINE_REF=v1.2.5 \
+  expect_refusal release-assets-unavailable 'Offline without cache: absent fixture assets'
+
+# Stand-ins exercise the public and private transport paths with no network.
+mkdir fake-bin
+cat > fake-bin/git <<'MOCK'
+#!/bin/sh
+printf '%s\t%s\n' \
+  1111111111111111111111111111111111111111 refs/tags/v1 \
+  2222222222222222222222222222222222222222 refs/tags/v1.2.3 \
+  1111111111111111111111111111111111111111 'refs/tags/v1.2.3^{}'
+MOCK
+cat > fake-bin/curl <<'MOCK'
+#!/bin/sh
+[ "$TEST_TRANSPORT" = public ] || exit 22
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    https://github.com/Automancer-Ltd/estate-release/releases/download/*)
+      asset=${1#*/releases/download/} ;;
+    -o) shift; destination=$1 ;;
+  esac
+  shift
+done
+cp "$TEST_ASSETS/$asset" "$destination"
+MOCK
+cat > fake-bin/gh <<'MOCK'
+#!/bin/sh
+[ "$TEST_TRANSPORT" = private ] && [ "$*" != "${*#release download v1.2.3 }" ] || exit 1
+while [ "$1" != --dir ]; do shift; done
+cp "$TEST_ASSETS/v1.2.3/release.mjs" "$TEST_ASSETS/v1.2.3/SHA256SUMS" "$2/"
+MOCK
+chmod +x fake-bin/git fake-bin/curl fake-bin/gh
+export PATH="$scratch/fake-bin:$PATH" TEST_ASSETS="$ESTATE_RELEASE_TEST_ASSETS" ESTATE_RELEASE_TEST_ASSETS=
+HOME="$scratch/public" TEST_TRANSPORT=public expect_run v1.2.3 'Moving tag: simulated public download'
+HOME="$scratch/private" TEST_TRANSPORT=private RELEASE_MACHINE_REF=1111111111111111111111111111111111111111 \
+  expect_run v1.2.3 'Commit pin: simulated private gh download after curl refusal'
+# A cached SHA can run with neither GitHub transport available.
+HOME="$scratch/private" TEST_TRANSPORT=offline RELEASE_MACHINE_REF=1111111111111111111111111111111111111111 \
+  expect_run v1.2.3 'Commit pin offline: local cache'

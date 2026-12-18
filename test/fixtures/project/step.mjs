@@ -43,7 +43,7 @@ if (target === "refuse") {
   writeSync(1, JSON.stringify({ reason: "fixture-refusal", fix: "release rehearse" }) + "\n")
   process.exit(10)
 }
-if (target === "failed") {
+if (target === "failed" || (target === "failed-readback" && mode === "check" && input.issued?.evidence?.deploymentId)) {
   console.error("Fixture provider explanation")
   reply({}, false)
   process.exit(1)
