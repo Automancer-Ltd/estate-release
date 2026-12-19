@@ -260,7 +260,9 @@ test("rehearsal stops before writes when the upload check lacks a variable, then
   const history = await app.history()
   assert.equal(history[before.length]?.state, "checkingRehearsalUpload")
   assert.equal(history.some(row => row.mode === "do"), false)
-  assert.deepEqual(verdict(app.run("ship"), 0, "live").rehearsalProbes, resumed.rehearsalProbes)
+  const shipped = verdict(app.run("ship"), 0, "live")
+  assert.equal(shipped.preflight, "reused")
+  assert.deepEqual(shipped.rehearsalProbes, resumed.rehearsalProbes)
   assert.ok((await app.history()).slice(history.length).every(row => !row.rehearsal))
 })
 
@@ -731,4 +733,192 @@ test("a kill after do returned preserves its ID for readback on resume", async t
   assert.deepEqual(checks.map(row => [row.mode, row.issuedInputCount, row.issuedDeployment]), [
     ["check", 1, saved.id], ["check", 1, saved.id], ["check", 1, saved.id],
   ])
+})
+
+test("ship reruns expired probes before either write and can retry the release", async t => {
+  const app = await project(t)
+  await app.configure({ rehearsal_max_age_seconds: 900 })
+  const rehearsed = verdict(app.run("rehearse"), 0, "rehearsed")
+  assert.ok(rehearsed.release)
+  const saved = await app.store.read(rehearsed.release)
+  assert.ok(saved)
+  await app.control({ behavior: { checkingRehearsalRollback: "refuse" } })
+  const before = (await app.history()).length
+
+  const expiredAt = "2000-01-01T00:00:00.000Z"
+  const expire = (probe: NonNullable<typeof rehearsed.rehearsalProbes>["migrate"]) =>
+    probe && { ...probe, checkedAt: expiredAt }
+  await app.store.write({
+    ...saved, seq: saved.seq + 1,
+    context: {
+      ...saved.context,
+      rehearsalProbes: {
+        migrate: expire(rehearsed.rehearsalProbes?.migrate),
+        upload: expire(rehearsed.rehearsalProbes?.upload),
+        rollback: expire(rehearsed.rehearsalProbes?.rollback),
+        verify: expire(rehearsed.rehearsalProbes?.verify),
+      },
+    },
+  }, saved.seq)
+  const stopped = verdict(app.run("ship"), 10, "refused")
+  assert.equal(stopped.release, saved.id)
+  assert.equal(stopped.preflight, "ran")
+  assert.equal(stopped.failedAt, "checkingRehearsalRollback")
+  assert.equal(stopped.reason, "fixture-refusal")
+  assert.equal(stopped.next, "release rehearse")
+  await assert.rejects(readFile(join(app.cwd, "provider.json")), { code: "ENOENT" })
+
+  await app.control({})
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.equal(live.release, saved.id)
+  assert.equal(live.preflight, "ran")
+  const history = await app.history()
+  const firstWrite = history.findIndex(call => call.mode === "do")
+  assert.deepEqual(history.slice(before, firstWrite).filter(call => call.rehearsal).map(call => call.step),
+    ["migrate", "upload", "rollback", "rollback", "verify"])
+})
+
+test("resume probes a pre-write checkpoint created without rehearsal evidence", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { preparingLive: "failed" } })
+  const failed = verdict(app.run("ship"), 1, "failed")
+  assert.ok(failed.release)
+  const saved = await app.store.read(failed.release)
+  assert.ok(saved)
+  await app.store.write({
+    ...saved, seq: saved.seq + 1, state: "prepared",
+    context: { ...saved.context, failure: undefined, rehearsalProbes: undefined },
+  }, saved.seq)
+  await app.control({ behavior: { readingRehearsalVerify: "invalid-json" } })
+  const stopped = verdict(app.run("resume", saved.id), 5, "rehearsalProbeCrashed")
+  assert.equal(stopped.preflight, "ran")
+  assert.equal(stopped.reason, "verify-invalid-response")
+  await assert.rejects(readFile(join(app.cwd, "provider.json")), { code: "ENOENT" })
+})
+
+test("detached ship survives the original process group and status waits for progress", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { checkingRehearsalUpload: "pause" } })
+  // Keep the original group alive after the CLI exits so it can still be killed.
+  const parent = spawn("sh", ["-c", '"$@"; exec sleep 30', "fixture", process.execPath, cli, "ship", "--detach"], {
+    cwd: app.cwd, env: app.env, stdio: ["ignore", "pipe", "pipe"], detached: true,
+  })
+  const closed = once(parent, "close")
+  assert.ok(parent.pid)
+  const lines = createInterface({ input: parent.stdout })
+  try {
+    const [line] = await once(lines, "line", { signal: AbortSignal.timeout(5000) })
+    process.kill(-parent.pid, "SIGKILL")
+    const started = output(line)
+    assert.equal(started.state, "started")
+    assert.ok(started.release)
+    assert.equal(started.next, `release status ${started.release} --wait 600`)
+    const log = join(app.cwd, ".release-records", `${started.release}.run.log`)
+    assert.equal(started.log, log)
+    assert.equal((await stat(log)).mode & 0o777, 0o600)
+    const waiting = app.run("status", started.release, "--wait", "1")
+    assert.equal(waiting.status, 75)
+    assert.equal(output(waiting.stdout).state, "checkingRehearsalUpload")
+    verdict(app.run("resume", started.release), 75, "busy")
+    await mkdir(join(app.cwd, "unpause"))
+    verdict(app.run("status", started.release, "--wait", "5"), 0, "live")
+    for (let i = 0; i < 100; i++) {
+      if ((await readFile(log, "utf8")).split("\n").some(row => row.includes('"state":"live","failedAt"'))) return
+      await delay(20)
+    }
+    assert.fail("Detached ship did not write its result to the log")
+  } finally {
+    lines.close()
+    if (parent.exitCode === null && parent.signalCode === null) process.kill(-parent.pid, "SIGKILL")
+    await closed
+  }
+})
+
+test("notify records failure without replacing the result and deduplicates when resume fails again", async t => {
+  const app = await project(t)
+  await writeFile(join(app.cwd, "notify"), '#!/bin/sh\ncat >> notifications.jsonl\nexit 1\n', { mode: 0o700 })
+  await app.configure({ notify: "notify" })
+  await app.control({ behavior: { uploading: "failed" } })
+  const failed = verdict(app.run("ship"), 1, "failed")
+  assert.ok(failed.release)
+  assert.equal(failed.notify, "failed")
+  assert.equal(failed.reason, "upload-exit-1")
+  assert.equal(verdict(app.run("resume", failed.release), 1, "failed").notify, "failed")
+  const event = {
+    ...failed, notify: undefined, event: "failed", resume: `release resume ${failed.release}`, log: null,
+  }
+  const notifications = (await readFile(join(app.cwd, "notifications.jsonl"), "utf8")).trim().split("\n")
+  assert.equal(notifications.length, 1)
+  assert.deepEqual(JSON.parse(notifications[0] ?? ""), JSON.parse(JSON.stringify(event)))
+  await app.control({})
+  verdict(app.run("resume", failed.release), 0, "live")
+})
+
+test("detached resume and rollback use the saved release and report its log to notify", async t => {
+  const app = await project(t)
+  await writeFile(join(app.cwd, "notify"), `#!/bin/sh
+cat >> notifications.jsonl
+printf '%s\\n' '{"done":true,"evidence":{}}'
+`, { mode: 0o700 })
+  await app.configure({ notify: "notify" })
+  await app.control({ behavior: { checkingRehearsalUpload: "refuse" } })
+  const stopped = verdict(app.run("ship", "--instruction-at", "2026-01-01T00:00:00Z"), 10, "refused")
+  assert.ok(stopped.release)
+  await assert.rejects(readFile(join(app.cwd, "notifications.jsonl")), { code: "ENOENT" })
+  await app.control({})
+  const resumed = verdict(app.run("resume", stopped.release, "--detach"), 0, "started")
+  assert.equal(resumed.release, stopped.release)
+  assert.ok(resumed.log)
+  verdict(app.run("status", stopped.release, "--wait", "5"), 0, "live")
+  for (let i = 0; i < 100; i++) {
+    if ((await app.store.read(stopped.release))?.context.notifications?.live === "sent") break
+    await delay(20)
+  }
+  const live = verdict(app.run("status", stopped.release), 0, "live")
+  assert.equal(live.overCeiling, true)
+  assert.equal(live.notify, "sent")
+  const payload = JSON.parse(await readFile(join(app.cwd, "notifications.jsonl"), "utf8"))
+  assert.equal(payload.event, "live")
+  assert.equal(payload.log, resumed.log)
+
+  const rollback = verdict(app.run("rollback", "--detach"), 0, "started")
+  assert.equal(rollback.release, stopped.release)
+  assert.equal(rollback.log, resumed.log)
+  verdict(app.run("status", stopped.release, "--wait", "5"), 0, "rolledBack")
+})
+
+test("notify reports a refusal after do and a held verification can resume", async t => {
+  const app = await project(t)
+  await writeFile(join(app.cwd, "notify"), `#!/bin/sh
+cat >> notifications.jsonl
+printf '%s\\n' '{"done":true,"evidence":{}}'
+`, { mode: 0o700 })
+  await app.configure({ notify: "notify" })
+  await app.control({ behavior: { uploading: "refuse" } })
+  const refused = verdict(app.run("ship"), 10, "refused")
+  assert.ok(refused.release)
+  assert.equal(refused.notify, "sent")
+  await app.control({ verify: "unknown" })
+  verdict(app.run("resume", refused.release), 0, "live")
+  assert.equal(verdict(app.run("verify", refused.release), 3, "held").notify, "sent")
+  await app.control({})
+  verdict(app.run("resume", refused.release), 0, "verified")
+  const messages = (await readFile(join(app.cwd, "notifications.jsonl"), "utf8")).trim().split("\n")
+  assert.deepEqual(messages.map(line => JSON.parse(line).event), ["refused", "held"])
+})
+
+test("a notification times out without changing a step crash or retrying its hook", async t => {
+  const app = await project(t)
+  await writeFile(join(app.cwd, "notify"), '#!/bin/sh\ncat >> notifications.jsonl\nexec sleep 60\n', { mode: 0o700 })
+  await app.configure({ notify: "notify" })
+  await app.control({ behavior: { checkingRehearsalRollback: "invalid-json" } })
+  const stopped = verdict(spawnSync(process.execPath, [cli, "ship"], {
+    cwd: app.cwd, env: app.env, encoding: "utf8", timeout: 40_000,
+  }), 5, "rehearsalProbeCrashed")
+  assert.ok(stopped.release)
+  assert.equal(stopped.notify, "failed")
+  assert.equal(stopped.reason, "rollback-invalid-response")
+  assert.equal(verdict(app.run("resume", stopped.release), 5, "rehearsalProbeCrashed").notify, "failed")
+  const messages = (await readFile(join(app.cwd, "notifications.jsonl"), "utf8")).trim().split("\n")
+  assert.deepEqual(messages.map(line => JSON.parse(line).event), ["rehearsalProbeCrashed"])
 })

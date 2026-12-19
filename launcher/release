@@ -47,6 +47,7 @@ if [ -z "$ref" ]; then
         args: process.argv.slice(1), allowPositionals: true, strict: false,
         options: {
           env: { type: "string" }, route: { type: "string" },
+          wait: { type: "string" }, detach: { type: "boolean" },
           "instruction-at": { type: "string" }, "instruction-ref": { type: "string" }
         }
       });

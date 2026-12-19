@@ -13,7 +13,7 @@ type StepEvent = {
 }
 
 type Event =
-  | { type: "advance" | "retry" | "recheck" | "verify" | "rollback" }
+  | { type: "advance" | "retry" | "recheck" | "refreshProbes" | "verify" | "rollback" }
   | StepEvent
 
 function applied({ context, event }: { context: Context; event: Event }): Context {
@@ -31,6 +31,12 @@ function work(phase: Phase, target: State) {
 }
 
 const start = (target: State) => ({ target, context: applied })
+const refreshProbes = {
+  target: "readingRehearsalLive",
+  context: ({ context }: { context: Context }) => ({
+    ...context, rehearsalProbes: undefined, failure: undefined,
+  }),
+}
 const retryPhase = ({ context }: { context: Context }) =>
   context.failure ? { target: context.failure.at, context: { failure: undefined } } : undefined
 const rollbackAfterPreparation = ({ context }: { context: Context }) =>
@@ -44,6 +50,7 @@ export const releaseMachine = setupEffect({
       advance: types<void>(),
       retry: types<void>(),
       recheck: types<void>(),
+      refreshProbes: types<void>(),
       verify: types<void>(),
       rollback: types<void>(),
       complete: types<{ patch: Partial<Context> }>(),
@@ -63,28 +70,25 @@ export const releaseMachine = setupEffect({
     planning: { on: work("planning", "readingRehearsalLive") },
     readingRehearsalLive: { on: work("readingRehearsalLive", "checkingRehearsalMigrate") },
     checkingRehearsalMigrate: { on: work("checkingRehearsalMigrate", "checkingRehearsalUpload") },
-    checkingRehearsalUpload: { on: work("checkingRehearsalUpload", "checkingRehearsalRollback") },
-    checkingRehearsalRollback: { on: work("checkingRehearsalRollback", "readingRehearsalVerify") },
-    readingRehearsalVerify: { on: work("readingRehearsalVerify", "rehearsed") },
+    checkingRehearsalUpload: { on: { ...work("checkingRehearsalUpload", "checkingRehearsalRollback"), refreshProbes } },
+    checkingRehearsalRollback: { on: { ...work("checkingRehearsalRollback", "readingRehearsalVerify"), refreshProbes } },
+    readingRehearsalVerify: { on: { ...work("readingRehearsalVerify", "rehearsed"), refreshProbes } },
     rehearsed: {
       on: {
-        recheck: {
-          target: "readingRehearsalLive",
-          context: ({ context }) => ({ ...context, rehearsalProbes: undefined }),
-        },
-        advance: {
-          target: "admitted",
-          context: ({ context }) => ({ ...context, admission: "file-only" }),
-        },
+        recheck: refreshProbes,
+        refreshProbes,
+        advance: ({ context }) => context.preflightRollback
+          ? { target: "rollingBack", context: { preflightRollback: undefined } }
+          : { target: "admitted", context: { admission: "file-only" } },
       },
     },
     admitted: { on: { advance: start("preparingPlan") } },
     preparingPlan: { on: work("preparingPlan", "preparingLive") },
     preparingLive: { on: work("preparingLive", "prepared") },
-    prepared: { on: { advance: start("migrating"), recheck: start("preparingPlan") } },
-    migrating: { on: work("migrating", "migrated") },
-    migrated: { on: { advance: start("uploading"), rollback: rollbackAfterPreparation } },
-    uploading: { on: { ...work("uploading", "uploaded"), rollback: rollbackAfterPreparation } },
+    prepared: { on: { advance: start("migrating"), refreshProbes, recheck: start("preparingPlan") } },
+    migrating: { on: { ...work("migrating", "migrated"), refreshProbes } },
+    migrated: { on: { advance: start("uploading"), refreshProbes, rollback: rollbackAfterPreparation } },
+    uploading: { on: { ...work("uploading", "uploaded"), refreshProbes, rollback: rollbackAfterPreparation } },
     uploaded: { on: { advance: start("promoting"), rollback: rollbackAfterPreparation } },
     promoting: { on: { ...work("promoting", "live"), rollback: rollbackAfterPreparation } },
     live: { on: { verify: start("verifying"), rollback: start("rollingBack") } },
@@ -97,9 +101,16 @@ export const releaseMachine = setupEffect({
       },
     },
     verified: { on: { rollback: start("rollingBack") } },
-    held: { on: { verify: start("verifying"), rollback: start("rollingBack") } },
+    held: { on: { retry: start("verifying"), verify: start("verifying"), rollback: start("rollingBack") } },
     rollingBack: {
-      on: { ...work("rollingBack", "rolledBack"), refuse: { target: "rollbackFailed", context: applied } },
+      on: {
+        ...work("rollingBack", "rolledBack"),
+        refuse: { target: "rollbackFailed", context: applied },
+        refreshProbes: {
+          ...refreshProbes,
+          context: ({ context }) => ({ ...refreshProbes.context({ context }), preflightRollback: true }),
+        },
+      },
     },
     rolledBack: {},
     failed: {
@@ -170,7 +181,7 @@ const releaseStep = (
     const complete = (patch: Partial<Context>): StepEvent => ({ type: "complete", patch })
     const probeResult = (step: WritingStep | "verify", outcome: RehearsalProbe["outcome"], started: number) => ({
       ...record.context.rehearsalProbes,
-      [step]: { outcome, durationMs: Math.round(performance.now() - started) },
+      [step]: { outcome, durationMs: Math.round(performance.now() - started), checkedAt: new Date().toISOString() },
     })
     const failure = (error: StepError, probe?: { step: WritingStep | "verify"; started: number }): StepEvent => {
       const kind = Schema.is(Refusal)(error) ? "refused" : Schema.is(ProbeCrash)(error) ? "crash"
@@ -321,17 +332,57 @@ export async function runReleaseStep(
   return { record, event }
 }
 
+const probePhases = ["checkingRehearsalMigrate", "checkingRehearsalUpload",
+  "checkingRehearsalRollback", "readingRehearsalVerify"]
+const beforeWrite = new Set(["rehearsed", "prepared", "migrating", "migrated", "uploading", "rollingBack"])
+
+export function hasIssuedWrite(record: Record) {
+  return Object.values(record.context.doIssued ?? {}).some(issue => issue !== undefined)
+}
+
 export async function driveRelease(
   cwd: string, config: typeof ReleaseConfig.Type, record: Record, goal: "plan" | "rehearsed" | "live" | "settled", save: Save,
   fallbackNext?: string,
 ): Promise<Record> {
+  const probeSteps: (WritingStep | "verify")[] = ["migrate", "upload", "rollback", "verify"]
+  const probed = new Set<WritingStep | "verify">()
+  const fresh = (step: WritingStep | "verify") => {
+    if (step === "migrate" && !config.steps.migrate) return true
+    const probe = record.context.rehearsalProbes?.[step]
+    if (!probe || (step === "verify" ? probe.outcome !== "done"
+      : !["done", "notDone", "pending"].includes(probe.outcome))) return false
+    if (probed.has(step)) return true
+    const age = probe.checkedAt ? Date.now() - Date.parse(probe.checkedAt) : -1
+    return age >= 0 && age < (config.rehearsal_max_age_seconds ?? 900) * 1000
+  }
   while (true) {
     const phase = record.state
     if (phase === goal || phase === "verifying" || (goal === "plan" && phase === "readingRehearsalLive")) {
       return record
     }
+    const index = probePhases.indexOf(phase)
+    const ship = goal === "live"
+    const guard = ship && !hasIssuedWrite(record) && beforeWrite.has(phase)
+    if ((guard && !probeSteps.every(fresh)) || (index > 0 && !probeSteps.slice(0, index).every(fresh))) {
+      const next = moveRelease(record, { type: "refreshProbes" })
+      await save(next)
+      record = next
+      probed.clear()
+      continue
+    }
+    const preflight = ship && (phase === "readingRehearsalLive" || index >= 0) ? "ran"
+      : guard ? (probed.size > 0 ? "ran" : "reused") : undefined
+    if (preflight && record.context.preflight !== preflight) {
+      record = {
+        ...record, seq: record.seq + 1, updatedAt: new Date().toISOString(),
+        context: { ...record.context, preflight },
+      }
+      await save(record)
+    }
     const step = Schema.is(Phase)(phase) ? await runReleaseStep(cwd, config, record, phase, save, fallbackNext) : undefined
     record = step?.record ?? record
+    const probedStep = probeSteps[index]
+    if (step?.event.type === "complete" && probedStep) probed.add(probedStep)
     const next = moveRelease(record, step?.event ?? { type: "advance" })
     if (next === record) return record
     await save(next)

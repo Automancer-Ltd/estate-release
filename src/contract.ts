@@ -25,6 +25,8 @@ export const ReleaseConfig = Schema.Struct({
   route: Text,
   runs_in: RunPlace,
   verify_minutes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 })),
+  rehearsal_max_age_seconds: Schema.optional(Natural),
+  notify: Schema.optional(Command),
   step_timeout_seconds: Schema.optional(Seconds),
   step_wait_seconds: Schema.optional(Schema.Struct({
     migrate: Schema.optional(Seconds),
@@ -143,6 +145,7 @@ const Failure = Schema.Struct({
 })
 const RehearsalProbe = Schema.Struct({
   durationMs: Natural,
+  checkedAt: Schema.optional(Timestamp),
   outcome: Schema.Literals(["done", "notDone", "pending", "refused", "temporary", "failed", "crash"]),
 })
 export type RehearsalProbe = typeof RehearsalProbe.Type
@@ -152,6 +155,9 @@ const RehearsalProbes = Schema.Struct({
   rollback: Schema.optional(RehearsalProbe),
   verify: Schema.optional(RehearsalProbe),
 })
+const Preflight = Schema.Literals(["ran", "reused"])
+const Notification = Schema.Literals(["sent", "failed"])
+
 export const Context = Schema.Struct({
   goal: Schema.Literals(["rehearse", "ship"]),
   instructionRef: Schema.NullOr(Text),
@@ -163,6 +169,9 @@ export const Context = Schema.Struct({
   plan: Schema.optional(PlanEvidence),
   rehearsalLive: Schema.optional(LiveEvidence),
   rehearsalProbes: Schema.optional(RehearsalProbes),
+  preflight: Schema.optional(Preflight),
+  preflightRollback: Schema.optional(Schema.Literal(true)),
+  notifications: Schema.optional(Schema.Record(Text, Notification)),
   rollbackPoint: Schema.optional(LiveEvidence),
   doIssued: Schema.optional(Schema.Struct({
     migrate: Schema.optional(Schema.Union([IssuedWrite, Positive])),
@@ -204,7 +213,7 @@ export const ReleaseOutput = Schema.Struct({
   release: Schema.NullOr(ReleaseId),
   project: Schema.NullOr(Project),
   commit: Schema.NullOr(Commit),
-  state: Schema.Union([State, Schema.Literals(["planned", "busy", "crash"])]),
+  state: Schema.Union([State, Schema.Literals(["planned", "busy", "crash", "started"])]),
   failedAt: Schema.NullOr(Phase),
   reason: Schema.NullOr(Text),
   retrySafe: Schema.Boolean,
@@ -212,7 +221,10 @@ export const ReleaseOutput = Schema.Struct({
   overCeiling: Schema.Boolean,
   store: Schema.Literals(["file", "github"]),
   next: Schema.NullOr(Text),
+  log: Schema.optional(Text),
   verifyLog: Schema.optional(Text),
+  preflight: Schema.optional(Preflight),
+  notify: Schema.optional(Notification),
   plan: Schema.optional(PlanEvidence),
   artifact: Schema.optional(Artifact),
   rehearsalProbes: Schema.optional(RehearsalProbes),

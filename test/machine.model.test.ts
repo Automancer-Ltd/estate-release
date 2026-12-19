@@ -124,3 +124,20 @@ test("beta.5 restores a serialized snapshot and restarts its interrupted invoked
   })
   await Effect.runPromise(probe.pipe(Effect.timeout("4 seconds")))
 })
+
+test("a pre-write rollback checkpoint returns to rollback after probes", () => {
+  let record = releaseRecord({ state: "rollingBack" })
+  record = moveRelease(record, { type: "refreshProbes" })
+  assert.equal(record.state, "readingRehearsalLive")
+  const states = Array.from({ length: 5 }, () => {
+    record = moveRelease(record, completed)
+    return record.state
+  })
+  assert.deepEqual(states, [
+    "checkingRehearsalMigrate", "checkingRehearsalUpload", "checkingRehearsalRollback",
+    "readingRehearsalVerify", "rehearsed",
+  ])
+  record = moveRelease(record, { type: "advance" })
+  assert.equal(record.state, "rollingBack")
+  assert.equal(record.context.preflightRollback, undefined)
+})
