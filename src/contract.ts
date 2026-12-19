@@ -218,5 +218,4 @@ export const ReleaseOutput = Schema.Struct({
   rehearsalProbes: Schema.optional(RehearsalProbes),
 })
 export type ReleaseOutput = typeof ReleaseOutput.Type
-export const MACHINE_VERSION = "1.0.0"
 export const LIVE_CEILING_MS = 600_000

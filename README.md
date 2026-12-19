@@ -57,8 +57,11 @@ the release ID from the ship step's `json` output. See
 | `release rollback [ID]` | Restores the rollback point for the most recently started deployment. It checks what was restored before reporting success. |
 | `release verify ID` | Runs post-deploy checks. Measured failure triggers rollback while this release still owns the route. An unknown result holds the release. |
 
-Every command accepts `--env NAME`. A rollback that runs out of time or
-exhausts temporary retries saves `rollbackFailed` and exits 75.
+Every command accepts `--env NAME`. When a rollback hits its wait deadline or
+exhausts temporary retries, the command running it exits 75 and saves
+`rollbackFailed`. A named failure, refusal, or readback mismatch during
+rollback saves `rollbackFailed` and the command exits 4. This applies to
+`rollback`, a resumed rollback, and `verify` when verification triggers rollback.
 Both `release rollback ID` and `release resume ID` continue the rollback
 from a fresh `check` with the saved write evidence.
 
@@ -90,7 +93,7 @@ retries) and `outcome`. The journal saves this map in `context.rehearsalProbes`.
 | 1 | A named step failed. Fix it and resume. |
 | 2 | Verification measured a failure and rollback succeeded. |
 | 3 | Verification held the release. |
-| 4 | Rollback failed or readback showed a partial rollback. |
+| 4 | Rollback had a named failure, refused, or did not match its saved rollback point. |
 | 5 | The machine or a named step crashed. |
 | 10 | The command or step refused. Read `reason` and run the command in `next`. |
 | 75 | The journal is busy or a step exhausted its temporary retries. |
@@ -250,9 +253,9 @@ on stdin, followed by a newline.
   and name the variables in `release.pass_env`. List names only.
   Steps also inherit `PATH`, `HOME`, `TMPDIR`, `LANG`, `SYSTEMROOT`, `CI`,
   and standard GitHub run metadata such as `GITHUB_RUN_ID`, `GITHUB_SHA`,
-  and `GITHUB_REPOSITORY`. Fleet steps also inherit `XDG_RUNTIME_DIR` and
-  `DBUS_SESSION_BUS_ADDRESS` when set. Use the optional `pass_env_prefixes`
-  list for fleet wrapper tools that need their own variables, for example
+  and `GITHUB_REPOSITORY`. Fleet steps also inherit `XDG_RUNTIME_DIR`,
+  `DBUS_SESSION_BUS_ADDRESS`, and `GH_CONFIG_DIR` when set. Use the optional
+  `pass_env_prefixes` list for fleet wrapper tools that need their own variables, for example
   `"pass_env_prefixes": ["FLEET_WRAPPER_"]`. Each prefix passes every environment
   variable whose name starts with it. In GitHub Actions, additional variables
   such as `GITHUB_TOKEN` require a name in `pass_env`. Keep credentials and
@@ -264,10 +267,13 @@ waiting for evidence. Exit 10 with
 change. Exit 75 when a retry is safe. Temporary command errors
 allow up to three attempts in all. Polling pending evidence
 uses the same backoff without spending those attempts. Any other nonzero exit
-with a valid response is a named failure. Missing or malformed responses, signals
-and per-command timeouts are crashes. The subprocess stdout limit is 64 KiB.
-Step diagnostics go directly to the command's stderr. The machine keeps them
-out of the journal and the command's JSON result.
+with a valid response is a named failure. A diagnostic object on stdout supplies
+`reason` and `next` for a nonzero exit. Exit 75 uses a default reason when no
+usable diagnostic is supplied. A rehearsal probe exiting 75 must still return
+an empty or valid response. Other missing or malformed responses, signals, and
+per-command timeouts are crashes. The subprocess stdout limit is 64 KiB.
+Text a step writes to stderr goes to the command's stderr and stays out of the
+journal and JSON result.
 
 | Step | Evidence fields |
 | --- | --- |
@@ -322,5 +328,10 @@ then point a local `uses: ./path/to/estate-release` step at that checkout.
 
 - `launcher/test.sh` exercises the launcher without a network. It alone uses
   `ESTATE_RELEASE_TEST_ASSETS` to supply assets from a local directory.
+
+The bundle records the version from `package.json`. The publish workflow
+requires the numbered tag to match that version with a `v` prefix. Records
+from releases through `v0.3.0` were stamped `1.0.0` and remain compatible
+with bundles on major version 1.
 
 See [AGENTS.md](AGENTS.md#publish-and-move-v1) for the release procedure.
