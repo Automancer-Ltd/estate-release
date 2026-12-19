@@ -149,7 +149,8 @@ export function moveRelease(record: Record, event: Event, now = Date.now()): Rec
   const toLiveMs = state === "live" && moved.context.instructionAt
     ? Math.max(0, now - Date.parse(moved.context.instructionAt))
     : record.toLiveMs
-  let context = moved.context
+  // A notification covers one stop. Once the release moves, the next stop notifies again.
+  let context = moved.context.notifications ? { ...moved.context, notifications: undefined } : moved.context
   if (state === "admitted") context = { ...context, admittedAt: nowIso }
   if (state === "migrating" && !context.writeStartedAt) context = { ...context, writeStartedAt: nowIso }
   return {

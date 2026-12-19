@@ -834,7 +834,7 @@ test("detached ship survives the original process group and status waits for pro
   }
 })
 
-test("notify records failure without replacing the result and deduplicates when resume fails again", async t => {
+test("notify records failure without replacing the result and notifies again when a resume fails", async t => {
   const app = await project(t)
   await writeFile(join(app.cwd, "notify"), '#!/bin/sh\ncat >> notifications.jsonl\nexit 1\n', { mode: 0o700 })
   await app.configure({ notify: "notify" })
@@ -843,13 +843,19 @@ test("notify records failure without replacing the result and deduplicates when 
   assert.ok(failed.release)
   assert.equal(failed.notify, "failed")
   assert.equal(failed.reason, "upload-exit-1")
-  assert.equal(verdict(app.run("resume", failed.release), 1, "failed").notify, "failed")
   const event = {
     ...failed, notify: undefined, event: "failed", resume: `release resume ${failed.release}`, log: null,
   }
-  const notifications = (await readFile(join(app.cwd, "notifications.jsonl"), "utf8")).trim().split("\n")
-  assert.equal(notifications.length, 1)
-  assert.deepEqual(JSON.parse(notifications[0] ?? ""), JSON.parse(JSON.stringify(event)))
+  const sent = async () => (await readFile(join(app.cwd, "notifications.jsonl"), "utf8")).trim().split("\n")
+    .map(line => JSON.parse(line))
+  assert.deepEqual(await sent(), [JSON.parse(JSON.stringify(event))])
+  // Reading or re-verifying a release that has not moved does not notify again.
+  verdict(app.run("status", failed.release), 0, "failed")
+  assert.equal((await sent()).length, 1)
+  await app.control({ behavior: { promoting: "failed" } })
+  const again = verdict(app.run("resume", failed.release), 1, "failed")
+  assert.equal(again.notify, "failed")
+  assert.deepEqual((await sent()).map(row => row.failedAt), ["uploading", "promoting"])
   await app.control({})
   verdict(app.run("resume", failed.release), 0, "live")
 })
@@ -918,7 +924,7 @@ test("a notification times out without changing a step crash or retrying its hoo
   assert.ok(stopped.release)
   assert.equal(stopped.notify, "failed")
   assert.equal(stopped.reason, "rollback-invalid-response")
-  assert.equal(verdict(app.run("resume", stopped.release), 5, "rehearsalProbeCrashed").notify, "failed")
+  assert.equal(verdict(app.run("status", stopped.release), 0, "rehearsalProbeCrashed").notify, "failed")
   const messages = (await readFile(join(app.cwd, "notifications.jsonl"), "utf8")).trim().split("\n")
   assert.deepEqual(messages.map(line => JSON.parse(line).event), ["rehearsalProbeCrashed"])
 })

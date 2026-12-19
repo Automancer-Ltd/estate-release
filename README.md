@@ -327,8 +327,9 @@ a write was issued, a crash, or a live release over the time ceiling. It uses
 the same environment as a step. Return exit 0 with
 `{"done":true,"evidence":{}}` to acknowledge it. A failure or 30-second timeout
 records `notify: "failed"` and preserves the release state and exit code.
-The machine records each attempt before running it so a rerun cannot file
-another task for the same release and state.
+The hook runs once each time a release stops. Reading the release again does
+not repeat it. A `resume` that stops again calls it again, so key the task on
+`release`, `failedAt` and `reason` if one task per fault is enough.
 
 ### Write steps so a release is hard to fail
 
