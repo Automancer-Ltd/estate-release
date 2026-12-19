@@ -4,7 +4,7 @@ import { Duration, Effect, Schedule, Schema } from "effect"
 import {
   Artifact, LiveEvidence, MigrationEvidence, PlanEvidence, RollbackEvidence,
   StepInput, StepOutput, StepRefusal, UploadEvidence, VerifyEvidence,
-  type IssuedWrite, type RehearsalProbe, type ReleaseConfig, type ReleaseRecord, type WritingStep,
+  type IssuedWrite, type RehearsalProbe, type ReleaseConfig, type ReleaseOutput, type ReleaseRecord, type WritingStep,
 } from "./contract.ts"
 
 export class Refusal extends Schema.TaggedError<Refusal>()("Refusal", {
@@ -107,17 +107,36 @@ function runCommand(
   }))
 }
 
-export function projectSteps(
-  cwd: string, config: Config, record: ReleaseRecord, saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>,
-) {
-  const context = record.context
+function stepEnvironment(config: Config) {
   const names = [...standardEnv, ...(config.pass_env ?? [])]
   if (config.runs_in === "fleet") {
     names.push("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR")
     const prefixes = config.pass_env_prefixes ?? []
     names.push(...Object.keys(process.env).filter(name => prefixes.some(prefix => name.startsWith(prefix))))
   }
-  const env = Object.fromEntries(names.map(name => [name, process.env[name]]))
+  return Object.fromEntries(names.map(name => [name, process.env[name]]))
+}
+
+export async function notifyRelease(
+  cwd: string, config: Config, command: string, result: ReleaseOutput, resume: string, log: string | null,
+) {
+  return Effect.runPromise(runCommand(cwd, command, "do", JSON.stringify({
+    ...result, event: result.state, resume, log,
+  }) + "\n", 30_000, stepEnvironment(config)).pipe(
+    Effect.map(reply => {
+      if ("timedOut" in reply || reply.code !== 0) return false
+      const line = reply.output.replace(/\r?\n$/, "")
+      return !/[\r\n]/.test(line) && decodeOutput(line).valueOrUndefined?.done === true
+    }),
+    Effect.catchCause(() => Effect.succeed(false)),
+  ))
+}
+
+export function projectSteps(
+  cwd: string, config: Config, record: ReleaseRecord, saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>,
+) {
+  const context = record.context
+  const env = stepEnvironment(config)
   const callTimeout = (config.step_timeout_seconds ?? 120) * 1000
   const backoff = Schedule.exponential(config.retry_delay_ms ?? 1000)
   const deadlineError = (step: Step) => new Temporary({ reason: `${step}-deadline-expired` })

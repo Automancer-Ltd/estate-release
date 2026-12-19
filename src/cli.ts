@@ -4,15 +4,16 @@ import { constants } from "node:fs"
 import { mkdir, open, readFile, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { setTimeout as delay } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { Schema } from "effect"
 import packageJson from "../package.json" with { type: "json" }
 import {
-  Commit, DeployConfig, Project, ReleaseId, ReleaseOutput, ReleaseRecord, Timestamp,
+  Commit, crashes, DeployConfig, Project, ReleaseId, ReleaseOutput, ReleaseRecord, Timestamp,
   type ReleaseConfig,
 } from "./contract.ts"
-import { driveRelease, moveRelease, runReleaseStep } from "./machine.ts"
-import { Refusal } from "./steps.ts"
+import { driveRelease, hasIssuedWrite, moveRelease, runReleaseStep } from "./machine.ts"
+import { notifyRelease, Refusal } from "./steps.ts"
 import { Busy, fileStore, Stale, withLocalLock, type ReleaseStore } from "./store.ts"
 
 const Commands = Schema.Literals(["plan", "rehearse", "ship", "status", "resume", "rollback", "verify"])
@@ -23,6 +24,8 @@ const Arguments = Schema.Struct({
   route: Schema.optional(Schema.NonEmptyString),
   instructionRef: Schema.optional(Schema.NonEmptyString),
   instructionAt: Schema.optional(Timestamp),
+  detach: Schema.optional(Schema.Boolean),
+  wait: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 })
 type Arguments = typeof Arguments.Type
 type Config = typeof ReleaseConfig.Type
@@ -45,14 +48,20 @@ function argumentsFrom(argv: string[]): Arguments {
         route: { type: "string" },
         "instruction-at": { type: "string" },
         "instruction-ref": { type: "string" },
+        detach: { type: "boolean" },
+        wait: { type: "string" },
       },
     })
+    if (values.wait !== undefined && !/^\d+$/.test(values.wait)) return refuse("invalid-arguments")
     const args = Schema.decodeUnknownSync(Arguments)({
       command, id, env: values.env, route: values.route,
       instructionAt: values["instruction-at"], instructionRef: values["instruction-ref"],
+      detach: values.detach, wait: values.wait === undefined ? undefined : Number(values.wait),
     })
     if (extra.length > 0 || (id && !["status", "resume", "rollback", "verify"].includes(args.command))
       || (!id && ["resume", "verify"].includes(args.command))
+      || (args.detach && !["ship", "resume", "rollback"].includes(args.command))
+      || (args.wait !== undefined && args.command !== "status")
       || (args.route && (args.command !== "status" || id))
       || ((args.instructionAt || args.instructionRef) && args.command !== "ship")) {
       return refuse("invalid-arguments")
@@ -133,6 +142,7 @@ function candidate(
 
 function output(store: ReleaseStore["name"], record?: ReleaseRecord, state?: ReleaseOutput["state"]): ReleaseOutput {
   const failure = record?.context.failure
+  const notify = record?.context.notifications?.[state ?? record.state]
   return {
     release: record?.id ?? null,
     project: record?.project ?? null,
@@ -145,6 +155,8 @@ function output(store: ReleaseStore["name"], record?: ReleaseRecord, state?: Rel
     overCeiling: record?.overCeiling ?? false,
     store,
     next: failure?.next ?? (record?.state === "live" ? `release verify ${record.id}` : null),
+    ...(notify && { notify }),
+    ...(record?.context.preflight && { preflight: record.context.preflight }),
     ...(record?.context.plan && { plan: record.context.plan }),
     ...(record?.context.artifact && { artifact: record.context.artifact }),
     ...(record?.context.rehearsalProbes && { rehearsalProbes: record.context.rehearsalProbes }),
@@ -190,29 +202,68 @@ function assertBinding(record: ReleaseRecord, project: Awaited<ReturnType<typeof
   }
 }
 
-async function verifyDetached(record: ReleaseRecord, cwd: string, directory: string) {
-  const path = resolve(directory, `${record.id}.verify.log`)
+const crashedStates = new Set<string>(Object.values(crashes))
+const settledStates = new Set(["live", "verified", "held", "failed", "refused", "rolledBack", "rollbackFailed"])
+
+function settled(record: ReleaseRecord) {
+  return settledStates.has(record.state) || crashedStates.has(record.state)
+    || (record.state === "rehearsed" && record.context.goal === "rehearse")
+}
+
+async function waitForStatus(store: ReleaseStore, record: ReleaseRecord, seconds: number) {
+  const deadline = performance.now() + seconds * 1000
+  while (!settled(record) && performance.now() < deadline) {
+    await delay(Math.min(100, Math.max(0, deadline - performance.now())))
+    record = await store.read(record.id) ?? record
+  }
+  return record
+}
+
+const WorkerReply = Schema.Struct({ result: ReleaseOutput, code: Schema.Int })
+
+async function spawnLogged(path: string, cwd: string, directory: string, argv: string[], handshake = false) {
   const log = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600)
   try {
     await log.chmod(0o600)
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...argv], {
+      cwd,
+      env: { ...process.env, RELEASE_JOURNAL_DIR: directory, ESTATE_RELEASE_CHILD_LOG: path },
+      detached: true,
+      stdio: handshake ? ["ignore", log.fd, log.fd, "ipc"] : ["ignore", log.fd, log.fd],
+    })
     await new Promise<void>((ready, reject) => {
-      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "verify", record.id], {
-        cwd,
-        env: { ...process.env, RELEASE_JOURNAL_DIR: directory },
-        detached: true,
-        stdio: ["ignore", log.fd, log.fd],
-      })
       child.once("spawn", () => { child.unref(); ready() })
       child.once("error", reject)
+    })
+    if (!handshake) return
+    return await new Promise<typeof WorkerReply.Type>((ready, reject) => {
+      child.once("disconnect", () => reject(Error("Detached release did not start")))
+      child.once("message", message => {
+        try {
+          ready(Schema.decodeUnknownSync(WorkerReply)(message))
+        } catch (error) {
+          reject(error)
+        }
+      })
     })
   } finally {
     await log.close()
   }
-  return path
+}
+
+function replyToLauncher(result: ReleaseOutput, code: number) {
+  if (process.connected && process.send) {
+    process.send({ result, code }, () => {
+      if (process.connected) process.disconnect?.()
+    })
+  }
 }
 
 async function main() {
   const invokedAt = new Date().toISOString()
+  const argv = process.argv.slice(2)
+  const worker = process.send && argv[0] === "--release-worker" ? argv.splice(0, 3) : undefined
+  const log = process.env.ESTATE_RELEASE_CHILD_LOG ?? null
   const cwd = process.cwd()
   const runtime = Schema.decodeUnknownOption(Runtime)(process.env)
   const env = runtime.valueOrUndefined
@@ -222,16 +273,50 @@ async function main() {
   let latest: ReleaseRecord | undefined
   let args: Arguments | undefined
   let code = 0
+  let activeConfig: Config | undefined
+  let started = false
   let result: ReleaseOutput
   const save = async (record: ReleaseRecord) => {
     await store.write(record, record.seq === 0 ? null : record.seq - 1)
     latest = record
   }
+  const acknowledge = (record: ReleaseRecord) => {
+    if (!worker || !log) return
+    started = true
+    replyToLauncher({
+      ...output(store.name, record, "started"), log, next: `release status ${record.id} --wait 600`,
+    }, 0)
+  }
+  const notifyFinal = async (record: ReleaseRecord, cfg: Config, final = output(store.name, record)) => {
+    const event = final.state
+    if (event === "live" && !github && (args?.command === "ship" || args?.command === "resume")) {
+      final = { ...final, verifyLog: resolve(directory, `${record.id}.verify.log`) }
+    }
+    if (!cfg.notify || record.context.notifications?.[event]
+      || !(["failed", "held", "rollbackFailed", "crash"].includes(event) || crashedStates.has(event)
+        || (event === "refused" && hasIssuedWrite(record)) || (event === "live" && record.overCeiling))) return
+    const saveNotification = async (status: "sent" | "failed") => {
+      record = {
+        ...record, seq: record.seq + 1, updatedAt: new Date().toISOString(),
+        context: { ...record.context, notifications: { ...record.context.notifications, [event]: status } },
+      }
+      await save(record)
+    }
+    // Claim before calling out so an interrupted hook cannot file another task on resume.
+    try {
+      await saveNotification("failed")
+      if (await notifyRelease(cwd, cfg, cfg.notify, final, `release resume ${record.id}`, log)) {
+        await saveNotification("sent")
+      }
+    } catch {
+      // A journal conflict or hook error must not replace the release result.
+    }
+  }
   try {
     if (!env) refuse("invalid-release-environment", "release status")
-    args = argumentsFrom(process.argv.slice(2))
+    args = argumentsFrom(argv)
     const command = args.command
-    const id = args.id
+    const id = worker?.[1] ?? args.id
     const saved = id ? (await store.read(id)) ?? refuse("release-not-found", "release status") : undefined
     if (saved) assertEnvironment(saved, args)
     const deploy = command === "status" && saved ? undefined : await deployAt(cwd)
@@ -245,6 +330,10 @@ async function main() {
       else return refuse("invalid-or-missing-deploy.json")
       if (!latest) return refuse("release-not-found", "release status")
       assertEnvironment(latest, args, selected?.env)
+      if (args.wait !== undefined) {
+        latest = await waitForStatus(store, latest, args.wait)
+        if (!settled(latest)) code = 75
+      }
       result = output(store.name, latest)
     } else {
       if (!deploy) return refuse("invalid-or-missing-deploy.json")
@@ -261,38 +350,57 @@ async function main() {
           refuse("wrong-run-place", config.runs_in === "github-actions"
             ? `gh workflow run --repo ${project.project}` : "release status")
         }
+        activeConfig = config
         const goal = command === "rehearse" ? "rehearsed" : "live"
         await mkdir(directory, { recursive: true, mode: 0o700 })
         const root = await realpath(directory)
         const routeLock = `${root}/route/${config.route}`
         const lastWriter = () => store.latest(config.route, record => record.context.writeStartedAt !== undefined, "started")
+        const detach = args.detach
         await withLocalLock(routeLock, async () => {
           if (!args) throw Error("Arguments were not parsed")
+          if (worker && (!id || String((await store.read(id))?.seq) !== worker[2])) throw new Stale()
           const writer = await lastWriter()
           if (command === "ship" && writer && hasInterruptedWrite(writer)) {
             latest = writer
             refuse("resume-interrupted-release", `release resume ${writer.id}`)
           }
           if (command === "ship" || command === "rehearse") {
-            const staged = command === "ship"
-              ? await store.latest(config.route, record =>
-                record.commit === project.commit && record.env === project.env
-                && record.state === "rehearsed" && hasRehearsalProbes(record, config))
-              : undefined
-            latest = candidate(project, args, invokedAt)
-            if (staged) {
-              assertBinding(staged, project)
-              latest = {
-                ...staged,
-                context: {
-                  ...staged.context, goal: "ship", instructionAt: latest.context.instructionAt,
-                  instructionRef: latest.context.instructionRef,
-                },
-              }
+            if (worker && saved) {
+              assertBinding(saved, project)
+              latest = saved
             } else {
+              const staged = command === "ship"
+                ? await store.latest(config.route, record =>
+                  record.commit === project.commit && record.env === project.env && (
+                    (record.state === "rehearsed" && hasRehearsalProbes(record, config))
+                    || (record.context.goal === "ship" && !hasIssuedWrite(record)
+                      && /^(checkingRehearsal|readingRehearsalVerify)/.test(record.context.failure?.at ?? ""))
+                  ))
+                : undefined
+              const fresh = candidate(project, args, invokedAt)
+              if (staged) {
+                assertBinding(staged, project)
+                latest = {
+                  ...staged,
+                  seq: staged.seq + 1,
+                  updatedAt: invokedAt,
+                  context: {
+                    ...staged.context, goal: "ship", instructionAt: fresh.context.instructionAt,
+                    instructionRef: fresh.context.instructionRef,
+                  },
+                }
+              } else {
+                latest = fresh
+              }
               await save(latest)
             }
-            latest = await driveRelease(cwd, config, latest, goal, save)
+            if (detach) return
+            const retry = moveRelease(latest, { type: "retry" })
+            if (retry !== latest) await save(retry)
+            acknowledge(retry)
+            latest = await driveRelease(cwd, config, retry, goal, save)
+            await notifyFinal(latest, config)
             return
           }
           const record = id ? await store.read(id) : writer
@@ -318,11 +426,25 @@ async function main() {
               refuse(`cannot-${command}-from-${record.state}`, `release resume ${record.id}`)
             }
           }
+          if (detach) {
+            latest = record
+            return
+          }
           if (latest !== record) await save(latest)
+          acknowledge(latest)
           const resumeGoal = record.context.goal === "rehearse" ? "rehearsed" : "live"
           latest = await driveRelease(cwd, config, latest, command === "resume" ? resumeGoal : "settled", save)
+          if (latest.state !== "verifying") await notifyFinal(latest, config)
         })
         if (!latest) throw Error("Release did not produce a record")
+        if (detach) {
+          const path = resolve(directory, `${latest.id}.run.log`)
+          const reply = await spawnLogged(path, cwd, directory, [
+            "--release-worker", latest.id, String(latest.seq), ...argv.filter(arg => arg !== "--detach"),
+          ], true)
+          if (!reply) throw Error("Missing detached release result")
+          return printResult(reply.result, reply.code)
+        }
         if (latest.state === "verifying") {
           const verifying = latest
           await withLocalLock(`${root}/verify/${verifying.id}`, async () => {
@@ -330,7 +452,9 @@ async function main() {
             if (!current || current.seq !== verifying.seq) throw new Stale()
             const { event } = await runReleaseStep(cwd, config, verifying, "verifying", save)
             if (event.type !== "verificationFailed") {
-              await save(moveRelease(verifying, event))
+              const final = moveRelease(verifying, event)
+              await save(final)
+              await notifyFinal(final, config)
               return
             }
             try {
@@ -350,6 +474,7 @@ async function main() {
                 const rollback = moveRelease(verifying, event)
                 await save(rollback)
                 latest = await driveRelease(cwd, config, rollback, "settled", save)
+                await notifyFinal(latest, config)
               })
             } catch (error) {
               if (!Schema.is(Busy)(error)) throw error
@@ -363,12 +488,16 @@ async function main() {
                 },
               }))
             }
+            if (latest?.state === "held") await notifyFinal(latest, config)
           })
         }
+        if (!latest) throw Error("Missing verification result")
         code = exitCode(latest, command)
         result = output(store.name, latest)
         if (!github && latest.state === "live" && (command === "ship" || command === "resume")) {
-          result = { ...result, verifyLog: await verifyDetached(latest, cwd, directory) }
+          const verifyLog = resolve(directory, `${latest.id}.verify.log`)
+          await spawnLogged(verifyLog, cwd, directory, ["verify", latest.id])
+          result = { ...result, verifyLog }
         }
       }
     }
@@ -386,8 +515,17 @@ async function main() {
         next: latest ? `release resume ${latest.id}` : "release status",
       }
       code = 5
+      if (latest && activeConfig) {
+        await notifyFinal(latest, activeConfig, result)
+        if (latest.context.notifications?.crash) result = { ...result, notify: latest.context.notifications.crash }
+      }
     }
   }
+  if (worker && !started) replyToLauncher(result, code)
+  printResult(result, code)
+}
+
+function printResult(result: ReleaseOutput, code: number) {
   process.stdout.write(`${Schema.encodeSync(Schema.fromJsonString(ReleaseOutput))(result)}\n`)
   process.exitCode = code
 }
