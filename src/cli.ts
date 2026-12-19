@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdir, readFile, realpath } from "node:fs/promises"
+import { constants } from "node:fs"
+import { mkdir, open, readFile, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
@@ -17,6 +18,7 @@ const Commands = Schema.Literals(["plan", "rehearse", "ship", "status", "resume"
 const Arguments = Schema.Struct({
   command: Commands,
   id: Schema.optional(ReleaseId),
+  env: Schema.optional(Schema.NonEmptyString),
   route: Schema.optional(Schema.NonEmptyString),
   instructionRef: Schema.optional(Schema.NonEmptyString),
   instructionAt: Schema.optional(Timestamp),
@@ -37,13 +39,14 @@ function argumentsFrom(argv: string[]): Arguments {
       args: argv,
       allowPositionals: true,
       options: {
+        env: { type: "string" },
         route: { type: "string" },
         "instruction-at": { type: "string" },
         "instruction-ref": { type: "string" },
       },
     })
     const args = Schema.decodeUnknownSync(Arguments)({
-      command, id, route: values.route,
+      command, id, env: values.env, route: values.route,
       instructionAt: values["instruction-at"], instructionRef: values["instruction-ref"],
     })
     if (extra.length > 0 || (id && !["status", "resume", "rollback", "verify"].includes(args.command))
@@ -62,13 +65,38 @@ function git(cwd: string, ...args: string[]) {
   return execFileSync("git", args, { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim()
 }
 
-async function projectAt(cwd: string) {
-  let deploy
+async function deployAt(cwd: string) {
   try {
-    deploy = Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(await readFile(resolve(cwd, "deploy.json"), "utf8"))
+    return Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(await readFile(resolve(cwd, "deploy.json"), "utf8"))
   } catch {
-    return refuse("invalid-or-missing-deploy.json")
+    return undefined
   }
+}
+
+const shellArg = (value: string) => /^[\w.-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'"
+
+function selectEnvironment(deploy: typeof DeployConfig.Type, command: Arguments["command"], name?: string) {
+  const environments = deploy.environments
+  if (environments) {
+    const available = Object.keys(environments).sort()
+    const next = "Choose an environment: " + available.map(env => `release ${command} --env ${shellArg(env)}`).join(" or ")
+    if (name === undefined) return refuse("environment-required", next)
+    const config = Object.hasOwn(environments, name) ? environments[name] : undefined
+    if (!config) return refuse("unknown-environment", next)
+    return { env: name, config }
+  }
+  const env = deploy.environment ?? "production"
+  if (name !== undefined && name !== env) return refuse("unknown-environment", `release ${command} --env ${shellArg(env)}`)
+  return { env, config: deploy.release ?? refuse("invalid-or-missing-deploy.json") }
+}
+
+function assertEnvironment(record: ReleaseRecord, args: Arguments, env = args.env) {
+  if (env !== undefined && env !== record.env) {
+    refuse("release-environment-mismatch", `release ${args.command} ${record.id}`)
+  }
+}
+
+function projectAt(cwd: string, deploy: typeof DeployConfig.Type, selected: ReturnType<typeof selectEnvironment>) {
   let project: string
   let commit: string
   try {
@@ -79,7 +107,7 @@ async function projectAt(cwd: string) {
   } catch {
     return refuse("cannot-identify-project-or-commit")
   }
-  return { project, commit, env: deploy.environment ?? "production", config: deploy.release }
+  return { project, commit, ...selected }
 }
 
 function candidate(
@@ -124,8 +152,8 @@ function output(store: ReleaseStore["name"], record?: ReleaseRecord, state?: Rel
 function exitCode(record: ReleaseRecord, command: Arguments["command"]) {
   if (command === "status") return 0
   if (record.context.failure?.kind === "crash") return 5
-  if (record.state === "rollbackFailed") return 4
   if (record.context.failure?.kind === "temporary") return 75
+  if (record.state === "rollbackFailed") return 4
   switch (record.state) {
     case "refused": return 10
     case "failed": return 1
@@ -160,17 +188,25 @@ function assertBinding(record: ReleaseRecord, project: Awaited<ReturnType<typeof
   }
 }
 
-function verifyDetached(record: ReleaseRecord, cwd: string, directory: string) {
-  return new Promise<void>((ready, reject) => {
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "verify", record.id], {
-      cwd,
-      env: { ...process.env, RELEASE_JOURNAL_DIR: directory },
-      detached: true,
-      stdio: "ignore",
+async function verifyDetached(record: ReleaseRecord, cwd: string, directory: string) {
+  const path = resolve(directory, `${record.id}.verify.log`)
+  const log = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600)
+  try {
+    await log.chmod(0o600)
+    await new Promise<void>((ready, reject) => {
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "verify", record.id], {
+        cwd,
+        env: { ...process.env, RELEASE_JOURNAL_DIR: directory },
+        detached: true,
+        stdio: ["ignore", log.fd, log.fd],
+      })
+      child.once("spawn", () => { child.unref(); ready() })
+      child.once("error", reject)
     })
-    child.once("spawn", () => { child.unref(); ready() })
-    child.once("error", reject)
-  })
+  } finally {
+    await log.close()
+  }
+  return path
 }
 
 async function main() {
@@ -194,18 +230,31 @@ async function main() {
     args = argumentsFrom(process.argv.slice(2))
     const command = args.command
     const id = args.id
+    const saved = id ? (await store.read(id)) ?? refuse("release-not-found", "release status") : undefined
+    if (saved) assertEnvironment(saved, args)
+    const deploy = command === "status" && saved ? undefined : await deployAt(cwd)
     if (command === "status") {
-      latest = id ? await store.read(id) : await store.latest(args.route ?? (await projectAt(cwd)).config.route)
-      if (!latest) refuse("release-not-found", "release status")
+      const selected = deploy && (!args.route || deploy.environments)
+        ? selectEnvironment(deploy, command, args.env)
+        : undefined
+      if (saved) latest = saved
+      else if (args.route) latest = await store.latest(args.route)
+      else if (deploy && selected) latest = await store.latest(projectAt(cwd, deploy, selected).config.route)
+      else return refuse("invalid-or-missing-deploy.json")
+      if (!latest) return refuse("release-not-found", "release status")
+      assertEnvironment(latest, args, selected?.env)
       result = output(store.name, latest)
     } else {
-      const project = await projectAt(cwd)
+      if (!deploy) return refuse("invalid-or-missing-deploy.json")
+      const name = saved ? (deploy.environments ? saved.env : undefined) : args.env
+      const project = projectAt(cwd, deploy, selectEnvironment(deploy, command, name))
       const config: Config = project.config
       if (command === "plan") {
         latest = await driveRelease(cwd, config, candidate(project, args, invokedAt), "plan", async () => {})
         result = latest.state === "readingRehearsalLive"
           ? { ...output(store.name, latest, "planned"), release: null }
-          : { ...output(store.name, latest), release: null, next: "release plan" }
+          : { ...output(store.name, latest), release: null,
+            next: deploy.environments ? `release plan --env ${shellArg(project.env)}` : "release plan" }
         code = exitCode(latest, command)
       } else {
         if (github !== (config.runs_in === "github-actions")) {
@@ -227,7 +276,8 @@ async function main() {
           if (command === "ship" || command === "rehearse") {
             const staged = command === "ship"
               ? await store.latest(config.route, record =>
-                record.commit === project.commit && record.state === "rehearsed" && hasRehearsalProbes(record, config))
+                record.commit === project.commit && record.env === project.env
+                && record.state === "rehearsed" && hasRehearsalProbes(record, config))
               : undefined
             latest = candidate(project, args, invokedAt)
             if (staged) {
@@ -318,7 +368,7 @@ async function main() {
         code = exitCode(latest, command)
         result = output(store.name, latest)
         if (!github && latest.state === "live" && (command === "ship" || command === "resume")) {
-          await verifyDetached(latest, cwd, directory)
+          result = { ...result, verifyLog: await verifyDetached(latest, cwd, directory) }
         }
       }
     }

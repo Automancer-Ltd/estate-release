@@ -111,7 +111,13 @@ export function projectSteps(
   cwd: string, config: Config, record: ReleaseRecord, saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>,
 ) {
   const context = record.context
-  const env = Object.fromEntries([...standardEnv, ...(config.pass_env ?? [])].map(name => [name, process.env[name]]))
+  const names = [...standardEnv, ...(config.pass_env ?? [])]
+  if (config.runs_in === "fleet") {
+    names.push("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+    const prefixes = config.pass_env_prefixes ?? []
+    names.push(...Object.keys(process.env).filter(name => prefixes.some(prefix => name.startsWith(prefix))))
+  }
+  const env = Object.fromEntries(names.map(name => [name, process.env[name]]))
   const callTimeout = (config.step_timeout_seconds ?? 120) * 1000
   const backoff = Schedule.exponential(config.retry_delay_ms ?? 1000)
   const deadlineError = (step: Step) => new Temporary({ reason: `${step}-deadline-expired` })

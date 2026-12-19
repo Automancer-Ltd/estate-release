@@ -17,6 +17,7 @@ const Command = Text.check(Schema.makeFilter(path =>
 ))
 const RunPlace = Schema.Literals(["fleet", "github-actions"])
 const Seconds = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 }))
+const EnvName = Text.check(Schema.isPattern(/^[a-zA-Z_][a-zA-Z0-9_]*$/))
 export type WritingStep = "migrate" | "upload" | "rollback"
 
 export const ReleaseConfig = Schema.Struct({
@@ -34,7 +35,8 @@ export const ReleaseConfig = Schema.Struct({
   write_settle_ms: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600_000 }))),
   write_attempt_limit: Schema.optional(Positive),
   retry_delay_ms: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 5000 }))),
-  pass_env: Schema.optional(Schema.Array(Text.check(Schema.isPattern(/^[a-zA-Z_][a-zA-Z0-9_]*$/)))),
+  pass_env: Schema.optional(Schema.Array(EnvName)),
+  pass_env_prefixes: Schema.optional(Schema.Array(EnvName)),
   steps: Schema.Struct({
     identify: Command,
     plan: Command,
@@ -49,8 +51,11 @@ export const ReleaseConfig = Schema.Struct({
 export const DeployConfig = Schema.Struct({
   project: Schema.optional(Project),
   environment: Schema.optional(Text),
-  release: ReleaseConfig,
-})
+  release: Schema.optional(ReleaseConfig),
+  environments: Schema.optional(Schema.Record(Text, ReleaseConfig)),
+}).check(Schema.makeFilter(config => config.environments !== undefined
+  ? Object.keys(config.environments).length > 0 || "Expected at least one environment"
+  : config.release !== undefined || "Expected release or environments"))
 
 export const Artifact = Schema.Struct({ commit: Commit, digest: Text, location: Text })
 export const PlanEvidence = Schema.Struct({
@@ -207,6 +212,7 @@ export const ReleaseOutput = Schema.Struct({
   overCeiling: Schema.Boolean,
   store: Schema.Literals(["file", "github"]),
   next: Schema.NullOr(Text),
+  verifyLog: Schema.optional(Text),
   plan: Schema.optional(PlanEvidence),
   artifact: Schema.optional(Artifact),
   rehearsalProbes: Schema.optional(RehearsalProbes),

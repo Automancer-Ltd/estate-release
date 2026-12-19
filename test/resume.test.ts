@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -19,6 +19,7 @@ const calls = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
   mode: Schema.Literals(["read", "check", "do"]),
   step: Schema.String,
   state: Schema.String,
+  env: Schema.String,
   attempt: Schema.Int,
   rehearsal: Schema.optional(Schema.Literal(true)),
   issued: Schema.Int,
@@ -41,6 +42,9 @@ async function project(t: TestContext, place: "github-actions" | "fleet" = "gith
     RELEASE_JOURNAL_DIR: ".release-records",
     FIXTURE_PRIVATE_MARKER: "synthetic-private-environment-value",
     FIXTURE_STEP_TOKEN: "synthetic-listed-value",
+    FIXTURE_FLEET_VALUE: "synthetic-fleet-value",
+    XDG_RUNTIME_DIR: "/fixture/runtime",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus",
     GITHUB_TOKEN: "synthetic-unlisted-token",
     GITHUB_RUN_ID: "1234",
     CI: "true",
@@ -63,6 +67,7 @@ async function project(t: TestContext, place: "github-actions" | "fleet" = "gith
     async configure(patch: Partial<typeof ReleaseConfig.Type>) {
       const path = join(cwd, "deploy.json")
       const deploy = Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(await readFile(path, "utf8"))
+      assert.ok(deploy.release)
       await writeFile(path, JSON.stringify({ ...deploy, release: { ...deploy.release, ...patch } }))
     },
     async history() {
@@ -226,6 +231,7 @@ test("rehearsal accepts pending and done checks and skips an unconfigured migrat
   const deploy = Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(
     await readFile(join(app.cwd, "deploy.json"), "utf8"),
   )
+  assert.ok(deploy.release)
   await app.configure({ steps: { ...deploy.release.steps, migrate: undefined } })
   await app.control({ rehearsalChecks: { upload: "pending", rollback: "done" }, verify: "unknown" })
   const rehearsed = verdict(app.run("rehearse"), 0, "rehearsed")
@@ -304,24 +310,84 @@ test("the clock stops at live and unknown verification holds without a rollback 
   assert.equal(rolledback.toLiveMs, live.toLiveMs)
 })
 
+test("a named environment selects its route and steps, and commands by ID use the saved environment", async t => {
+  const app = await project(t)
+  const path = join(app.cwd, "deploy.json")
+  const deploy = Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(await readFile(path, "utf8"))
+  assert.ok(deploy.release)
+  assert.ok(deploy.environment)
+  const legacy = verdict(app.run("rehearse"), 0, "rehearsed")
+  assert.ok(legacy.release)
+  const production = { ...deploy.release, route: "acme/web:production" }
+  await writeFile(path, JSON.stringify({
+    project: deploy.project,
+    environments: {
+      [deploy.environment]: deploy.release,
+      staging: { ...deploy.release, route: "acme/web:staging", steps: { ...deploy.release.steps, migrate: undefined } },
+      production,
+    },
+  }))
+  for (const command of ["plan", "rehearse", "ship", "status", "rollback"]) {
+    const refused = verdict(app.run(command), 10, "refused")
+    assert.equal(refused.reason, "environment-required")
+    assert.match(refused.next ?? "", /production.*staging/)
+  }
+  assert.equal(verdict(app.run("plan", "--env", "missing"), 10, "refused").reason, "unknown-environment")
+  verdict(app.run("plan", "--env=production"), 0, "planned")
+  const staged = verdict(app.run("rehearse", "--env", "staging"), 0, "rehearsed")
+  assert.ok(staged.release)
+  assert.equal(staged.rehearsalProbes?.migrate, undefined)
+  assert.equal((await app.store.read(staged.release))?.route, "acme/web:staging")
+  assert.equal((await app.store.read(staged.release))?.env, "staging")
+  assert.equal(verdict(app.run("status", "--env", "staging"), 0, "rehearsed").release, staged.release)
+  assert.equal(verdict(app.run("status", "--route", "acme/web:staging"), 10, "refused").reason, "environment-required")
+  assert.equal(verdict(app.run("status", legacy.release), 0, "rehearsed").release, legacy.release)
+  assert.equal(verdict(app.run("resume", legacy.release), 0, "rehearsed").release, legacy.release)
+
+  const live = verdict(app.run("ship", "--env", "staging"), 0, "live")
+  assert.equal(live.release, staged.release)
+  for (const command of ["status", "resume", "verify", "rollback"]) {
+    const refused = verdict(app.run(command, staged.release, "--env", "production"), 10, "refused")
+    assert.equal(refused.reason, "release-environment-mismatch")
+    assert.equal(refused.next, `release ${command} ${staged.release}`)
+  }
+  verdict(app.run("verify", staged.release), 0, "verified")
+  verdict(app.run("rollback", staged.release), 0, "rolledBack")
+  const history = await app.history()
+  assert.ok(history.some(row => row.env === "production" && row.state === "plan"))
+  assert.ok(history.some(row => row.env === "staging" && row.state === "rollingBack"))
+  assert.ok(history.every(row => row.env !== "staging" || row.step !== "migrate"))
+})
+
 test("fleet ship returns at live while detached verification keeps working", async t => {
   const app = await project(t, "fleet")
-  await app.control({ behavior: { verifying: "pause" } })
+  await app.configure({ pass_env_prefixes: ["FIXTURE_FLEET_"] })
+  await app.control({
+    behavior: { verifying: "pause" }, verify: "unknown", verifyDiagnostic: true, requireFleetEnv: true,
+  })
   const live = verdict(app.run("ship"), 0, "live")
   assert.ok(live.release)
-  const waitFor = async (state: "verifying" | "verified") => {
-    const id = live.release
-    assert.ok(id)
+  const log = join(app.cwd, ".release-records", `${live.release}.verify.log`)
+  assert.equal(live.verifyLog, log)
+  assert.equal((await stat(log)).mode & 0o777, 0o600)
+  const waitFor = async (finished: () => Promise<boolean>) => {
     const deadline = Date.now() + 5000
     while (Date.now() < deadline) {
-      if ((await app.store.read(id))?.state === state) return
+      if (await finished()) return
       await delay(20)
     }
-    assert.fail(`Never reached ${state}`)
+    assert.fail("Detached verification did not progress")
   }
-  await waitFor("verifying")
+  const id = live.release
+  await waitFor(async () => (await app.store.read(id))?.state === "verifying")
   await mkdir(join(app.cwd, "unpause"))
-  await waitFor("verified")
+  await waitFor(async () => (await readFile(log, "utf8")).includes('"state":"held"'))
+  const [stderr, stdout] = (await readFile(log, "utf8")).trim().split("\n")
+  assert.equal(stderr, "Fixture verification explanation")
+  assert.ok(stdout)
+  assert.equal(output(stdout).state, "held")
+  const journal = await readFile(join(app.cwd, ".release-records", `${id}.json`), "utf8")
+  assert.ok(!journal.includes(stderr))
 })
 
 test("a second command cannot start provider work while the route is owned", async t => {
@@ -407,6 +473,27 @@ test("a partial rollback reports failure and resumes from rollback readback", as
   assert.equal(history.filter(row => row.step === "rollback" && row.mode === "do").length, 1)
 })
 
+for (const command of ["rollback", "resume"]) {
+  test(`${command} continues rollback after its wait deadline without a second write`, async t => {
+    const app = await project(t)
+    await app.configure({ step_wait_seconds: { rollback: 1 } })
+    const live = verdict(app.run("ship"), 0, "live")
+    assert.ok(live.release)
+    await app.control({ pendingChecks: { rollback: 1000 } })
+    const interrupted = verdict(app.run("rollback", live.release), 75, "rollbackFailed")
+    assert.equal(interrupted.failedAt, "rollingBack")
+    assert.equal(interrupted.next, `release resume ${live.release}`)
+    assert.equal((await app.store.read(live.release))?.context.failure?.kind, "temporary")
+    const before = await app.history()
+    await app.control({})
+    verdict(app.run(command, live.release), 0, "rolledBack")
+    const history = await app.history()
+    assert.equal(history[before.length]?.mode, "check")
+    assert.equal(history[before.length]?.state, "rollingBack")
+    assert.equal(history.filter(row => row.step === "rollback" && row.mode === "do").length, 1)
+  })
+}
+
 test("an in-progress upload and live readback are polled without a second write", async t => {
   const app = await project(t)
   await app.control({ pendingChecks: { upload: 4 }, earlyLiveReads: 4 })
@@ -457,7 +544,7 @@ test("a check that confirms no write started allows a new durably recorded do", 
 
 test("listed job secrets and standard run metadata reach steps without entering the journal", async t => {
   const app = await project(t)
-  await app.configure({ pass_env: ["FIXTURE_STEP_TOKEN"] })
+  await app.configure({ pass_env: ["FIXTURE_STEP_TOKEN"], pass_env_prefixes: ["FIXTURE_FLEET_"] })
   await app.control({ requireEnv: true })
   const execution = app.run("ship")
   const live = verdict(execution, 0, "live")
