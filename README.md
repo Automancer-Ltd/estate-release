@@ -19,15 +19,24 @@ Install Node.js 24 or later. Copy [launcher/release](launcher/release) to a
 directory on your `PATH`, make it executable, and run `release plan` from the
 project checkout. A numbered tag or full commit SHA pins a published release.
 `v1` follows the current release when online and uses the last downloaded
-version when offline. The launcher checks `SHA256SUMS` before caching a bundle
-under `~/.cache/estate-release/<ref>/`. Set `RELEASE_MACHINE_REF` to override
-the project's pin. For a private repository, sign in with `gh auth login`
-or supply `GH_TOKEN` with read access.
+version when offline. Set `RELEASE_MACHINE_REF` to override the project's pin.
+
+Before it caches a new bundle under `~/.cache/estate-release/<ref>/`, the
+launcher checks `SHA256SUMS` and the bundle's signed build provenance with
+`gh attestation verify`. It runs only a bundle that this repository's publish
+workflow built from the numbered tag on a GitHub-hosted runner. A bundle
+anyone else uploaded is refused with `release-provenance-unverified`, even
+when its checksum file matches. The check needs `gh` signed in with
+`gh auth login` or a `GH_TOKEN`; it runs once per version. Releases
+`v0.1.0` to `v0.3.0` predate attestations and are pinned to their known
+hashes in the launcher instead.
 
 ### In a workflow
 
 Set `runs_in` to `github-actions` and install Node.js 24 in the job. The action
 uses the ref after `@` for its bundle. Use the same ref in `release.machine`.
+It checks the bundle's provenance with the job's own token, which the bundle
+and the project steps never receive.
 
 ```yaml
 steps:
@@ -328,6 +337,11 @@ then point a local `uses: ./path/to/estate-release` step at that checkout.
 
 - `launcher/test.sh` exercises the launcher without a network. It alone uses
   `ESTATE_RELEASE_TEST_ASSETS` to supply assets from a local directory.
+  A stand-in `gh` refuses forged bundles there, so the provenance check
+  still runs.
+- Workflows and the action pin every external action to a full commit SHA,
+  with the version in a comment. The publish job holds release and signing
+  permissions, so a moved upstream tag must not change what it runs.
 
 The bundle records the version from `package.json`. The publish workflow
 requires the numbered tag to match that version with a `v` prefix. Records

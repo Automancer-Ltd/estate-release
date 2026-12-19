@@ -51,7 +51,7 @@ runs:
 
     - name: Restore release record
       if: inputs.record-run-id != ''
-      uses: actions/download-artifact@v8
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: release-record
         path: ${{ steps.journal.outputs.directory }}
@@ -66,6 +66,7 @@ runs:
       env:
         ACTION_DIRECTORY: ${{ github.action_path }}
         ACTION_REF: ${{ github.action_ref }}
+        ESTATE_RELEASE_GH_TOKEN: ${{ github.token }}
         RELEASE_JOURNAL_DIR: ${{ steps.journal.outputs.directory }}
         COMMAND: ${{ inputs.command }}
         RELEASE_ID: ${{ inputs.release-id }}
@@ -84,6 +85,8 @@ runs:
         if [[ ! -f "$ACTION_DIRECTORY/dist/release.mjs" ]]; then
           export RELEASE_MACHINE_REF="${ACTION_REF:-${RELEASE_MACHINE_REF:-}}"
           runner=("$ACTION_DIRECTORY/launcher/release")
+        else
+          unset ESTATE_RELEASE_GH_TOKEN
         fi
         code=0
         result="$("${runner[@]}" "${args[@]}"; code=$?; printf .; exit "$code")" || code=$?
@@ -96,7 +99,7 @@ runs:
 
     - name: Upload release record
       if: always() && steps.release.outcome != 'skipped' && steps.journal.outcome == 'success'
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: release-record
         path: ${{ steps.journal.outputs.directory }}/rel_*.json
