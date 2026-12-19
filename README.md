@@ -60,10 +60,10 @@ the release ID from the ship step's `json` output. See
 | --- | --- |
 | `release plan` | Reads the artifact and plan. Prints the plan without creating a journal. |
 | `release rehearse` | Records the artifact, plan and current live versions. Checks each configured write step and reads verify without calling `do`. |
-| `release ship [--instruction-ref REF --instruction-at TIME]` | Uses the saved rehearsal or rehearses inline. Checks the saved plan and refreshes the rollback point before writes. Returns once the expected versions are live. |
-| `release status [ID \| --route ROUTE]` | Reads a saved release. Without an argument it reads the latest record for the configured route. |
-| `release resume ID` | Continues from the saved checkpoint. A writing step starts with `check` again. If the checkpoint is `prepared`, it refreshes the plan and rollback point. |
-| `release rollback [ID]` | Restores the rollback point for the most recently started deployment. It checks what was restored before reporting success. |
+| `release ship [--detach] [--instruction-ref REF --instruction-at TIME]` | Probes the route or uses a fresh rehearsal. Checks the saved plan and refreshes the rollback point before writes. Returns once the expected versions are live. |
+| `release status [ID \| --route ROUTE] [--wait SECONDS]` | Reads a saved release. Without an argument it reads the latest record for the configured route. |
+| `release resume ID [--detach]` | Continues from the saved checkpoint. A writing step starts with `check` again. If the checkpoint is `prepared`, it refreshes the plan and rollback point. |
+| `release rollback [ID] [--detach]` | Restores the rollback point for the most recently started deployment. It checks what was restored before reporting success. |
 | `release verify ID` | Runs post-deploy checks. Measured failure triggers rollback while this release still owns the route. An unknown result holds the release. |
 
 Every command accepts `--env NAME`. When a rollback hits its wait deadline or
@@ -78,7 +78,8 @@ Pass the original request timestamp as ISO 8601 with a timezone if queue time
 should count. Otherwise the clock starts when `ship` starts. `toLiveMs` stops
 when live versions are read back. Going over 600 seconds sets `overCeiling`
 and keeps the command successful. Rehearsal time before the request and
-verification after live do not count.
+verification after live do not count. Probes run by `ship` or `resume` count
+towards the time to live.
 
 #### What a rehearsal proves
 
@@ -86,6 +87,11 @@ Run rehearsal through the same launcher, on the same machine, and with the
 same environment as the real release. The probes prove that the configured
 steps can run there and reach their providers with the tools, credentials and
 network access available to the release. Run it again if that setup changes.
+Before the first `do`, `ship` and a pre-write `resume` require passing
+probes for all configured steps that rehearsal checks. They reuse recent
+probes from this release or run them inline. A failed probe stops the release
+before provider writes. Fix the reported cause and run `release resume ID`
+to continue. The record and result report `preflight: "ran"` or `"reused"`.
 If the fleet sandboxes interpreters, a project may wrap a step in a small
 shell entrypoint that starts the interpreter with the project's setup.
 
@@ -93,8 +99,17 @@ Commands print one JSON line. The result includes `state`, `release`, `commit`,
 `project`, `failedAt`, `reason`, `retrySafe`, `toLiveMs`, `overCeiling`,
 `store` and `next`. Plan and artifact evidence are included when available.
 `rehearsalProbes` lists each probe by step name with its `durationMs` (including
-retries) and `outcome`. The journal saves this map in `context.rehearsalProbes`.
-`status` exits 0 when it reads a record, regardless of the saved outcome.
+retries), `checkedAt` and `outcome`. The journal saves this map in
+`context.rehearsalProbes`. `status` exits 0 when it reads a record, regardless
+of the saved outcome. Add `--wait SECONDS` to wait for the selected release
+to stop moving. It prints the last saved state and exits 75 if the release is
+still in progress at the timeout.
+
+Run `ship`, `resume`, or `rollback` with `--detach` to let the work survive
+the caller's terminal or process group closing. The command saves the release
+ID and returns `started` with an absolute `log` path and a `status --wait`
+command. The worker appends stdout and stderr to `<id>.run.log` in the journal
+directory with mode `0600`. The usual journal locks still apply.
 
 | Exit | Meaning |
 | --- | --- |
@@ -105,7 +120,7 @@ retries) and `outcome`. The journal saves this map in `context.rehearsalProbes`.
 | 4 | Rollback had a named failure, refused, or did not match its saved rollback point. |
 | 5 | The machine or a named step crashed. |
 | 10 | The command or step refused. Read `reason` and run the command in `next`. |
-| 75 | The journal is busy or a step exhausted its temporary retries. |
+| 75 | The journal is busy, a step exhausted its temporary retries, or a status wait timed out. |
 
 A command rejected before execution leaves the journal untouched. A project step
 that refuses leaves the provider unchanged for that call. Its refusal is recorded
@@ -127,6 +142,8 @@ each target. The machine reads the commit from Git. It reads `project` from
     "route": "acme/web:production",
     "runs_in": "fleet",
     "verify_minutes": 10,
+    "rehearsal_max_age_seconds": 900,
+    "notify": "scripts/release/notify",
     "step_wait_seconds": { "upload": 300, "promoting": 300 },
     "write_settle_ms": 20000,
     "write_attempt_limit": 3,
@@ -159,6 +176,8 @@ gets a fresh wait budget. `write_settle_ms` defaults to 20,000 ms. It sets
 the minimum wait before a check can authorise another `do`.
 `write_attempt_limit` defaults to three `do` calls per writing step and
 release ID, including attempts that lost their reply.
+`rehearsal_max_age_seconds` defaults to 900. Set it to 0 to run probes again
+when starting or resuming a release that has yet to issue a write.
 
 ### Staging and production in one file
 
@@ -293,6 +312,41 @@ journal and JSON result.
 | `read_live` | `services`, a map from service name to `{commit, deployment, activatedAt}`. Activation time is a timestamp. At promotion, return `done:false` while the expected deployment is pending. The machine polls until every expected ID and commit is live or the promotion wait expires. |
 | `verify` | `checks`, a map from check name to `ok\|failed\|unknown`. Exit 0 with `failed` for measured failure. An empty map or an unknown result holds unless another check measured failure. |
 | `rollback` | `restored`, a map from service name to the restored commit. Read provider state and compare it to the rollback point before returning `done:true`. Include any required removal of newly introduced services in that check. |
+
+### Failure notifications
+
+Set `release.notify` to a repository-relative executable. Use it to file a
+repair task for an agent. The agent fixes the cause and runs
+`release resume ID`, which continues from the failed step.
+
+The machine calls the hook with `do` and the final result JSON on stdin. It
+adds `event` (the release state), `resume` (the exact resume command) and
+`log` (the absolute log path when the command has one, otherwise null).
+The hook runs for a failed or held release, a failed rollback, a refusal after
+a write was issued, a crash, or a live release over the time ceiling. It uses
+the same environment as a step. Return exit 0 with
+`{"done":true,"evidence":{}}` to acknowledge it. A failure or 30-second timeout
+records `notify: "failed"` and preserves the release state and exit code.
+The machine records each attempt before running it so a rerun cannot file
+another task for the same release and state.
+
+### Write steps so a release is hard to fail
+
+- Use the same credentials, endpoints, working directory and environment in
+  `check` and `do`. A check that reads a different path proves nothing.
+- Keep monitor silences, release notes and timing records best-effort in the
+  step or in `notify`. A bookkeeping failure should never stop a release.
+- Prepare the backup and prove it can be restored before the write pause.
+  During the pause, switch, check and reopen so users can write again sooner.
+- Prefer rolling back code on the upgraded data. A restore loses every write
+  made after its recovery point. Rehearse the code rollback before shipping.
+- Wait for database dumps to finish before changing the schema. A dump holds
+  locks that can block the change.
+- Keep the journal accessible to other sessions on the machine. Any session
+  with the checkout can run `status`, `resume` and `rollback` for the release
+  ID, even after the original session ends.
+- Use `--detach` from interruptible agent sessions so the release can finish
+  after the caller exits.
 
 ### Journals and GitHub Actions
 
