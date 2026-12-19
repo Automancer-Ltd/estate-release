@@ -25,10 +25,7 @@ function work(phase: Phase, target: State) {
   return {
     complete: { target, context: applied },
     refuse: { target: "refused", context: applied },
-    fail: ({ context, event }: { context: Context; event: { type: "fail"; patch: Partial<Context> } }) => ({
-      target: phase === "rollingBack" && event.patch.failure?.kind !== "temporary" ? "rollbackFailed" : "failed",
-      context: applied({ context, event }),
-    }),
+    fail: { target: phase === "rollingBack" ? "rollbackFailed" : "failed", context: applied },
     crash: { target: crashes[phase], context: applied },
   }
 }

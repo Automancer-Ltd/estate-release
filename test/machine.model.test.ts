@@ -62,6 +62,22 @@ for (const [state, event] of [
   })
 }
 
+test("rollback and resume repeat a temporary rollback failure from the same checkpoint", () => {
+  const record = releaseRecord({ state: "rollingBack" })
+  const now = Date.parse(record.updatedAt)
+  const failed = moveRelease(record, {
+    type: "fail",
+    patch: { failure: {
+      kind: "temporary", at: "rollingBack", reason: "rollback-deadline-expired", next: "release resume",
+    } },
+  }, now)
+  assert.equal(failed.state, "rollbackFailed")
+  const resumed = moveRelease(failed, { type: "retry" }, now)
+  assert.equal(resumed.state, "rollingBack")
+  assert.equal(resumed.context.failure, undefined)
+  assert.deepEqual(moveRelease(failed, { type: "rollback" }, now), resumed)
+})
+
 test("beta.5 restores a serialized snapshot and restarts its interrupted invoked Effect", async () => {
   const probe = Effect.gen(function* () {
     const firstStarted = yield* Deferred.make<void>()

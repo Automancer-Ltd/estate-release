@@ -10,6 +10,9 @@ inputs:
   route:
     description: Route for status
     required: false
+  environment:
+    description: Environment from deploy.json
+    required: false
   instruction-ref:
     description: Reference to the original release request
     required: false
@@ -67,12 +70,14 @@ runs:
         COMMAND: ${{ inputs.command }}
         RELEASE_ID: ${{ inputs.release-id }}
         ROUTE: ${{ inputs.route }}
+        RELEASE_ENVIRONMENT: ${{ inputs.environment }}
         INSTRUCTION_REF: ${{ inputs.instruction-ref }}
         INSTRUCTION_AT: ${{ inputs.instruction-at }}
       run: |
         args=("$COMMAND")
         if [[ -n "$RELEASE_ID" ]]; then args+=("$RELEASE_ID"); fi
         if [[ -n "$ROUTE" ]]; then args+=(--route "$ROUTE"); fi
+        if [[ -n "$RELEASE_ENVIRONMENT" ]]; then args+=(--env "$RELEASE_ENVIRONMENT"); fi
         if [[ -n "$INSTRUCTION_REF" ]]; then args+=(--instruction-ref "$INSTRUCTION_REF"); fi
         if [[ -n "$INSTRUCTION_AT" ]]; then args+=(--instruction-at "$INSTRUCTION_AT"); fi
         runner=(node "$ACTION_DIRECTORY/dist/release.mjs")

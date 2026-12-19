@@ -9,12 +9,74 @@ refuse() {
 
 node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null ||
   refuse node-24-required 'Install Node.js 24 or later and rerun release.'
-{ command -v timeout && command -v sha256sum; } >/dev/null 2>&1 ||
-  refuse gnu-tools-required 'Run release on a Linux machine, or put GNU timeout and sha256sum on PATH.'
-ref=${RELEASE_MACHINE_REF:-$(node -p 'const ref = require("./deploy.json").release?.machine; typeof ref === "string" ? ref : ""' 2>/dev/null)}
+if ! timeout 1 true >/dev/null 2>&1 ||
+  ! hash=$(printf '' | sha256sum 2>/dev/null) ||
+  [ "${hash%% *}" != e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ]; then
+  refuse required-tools-missing 'Put working timeout and sha256sum commands on PATH and rerun release.'
+fi
+
+# The selected environment can pin a different bundle.
+ref=${RELEASE_MACHINE_REF:-}
+if [ -z "$ref" ]; then
+  selector_code=0
+  ref=$(node -e '
+    const { readFileSync } = require("node:fs");
+    const { resolve } = require("node:path");
+    const { parseArgs } = require("node:util");
+    const refuse = (reason, next) => {
+      console.log(JSON.stringify({
+        release: null, project: null, commit: null, state: "refused", failedAt: null,
+        reason, retrySafe: false, toLiveMs: null, overCeiling: false,
+        store: process.env.GITHUB_ACTIONS === "true" ? "github" : "file", next
+      }));
+      process.exit(10);
+    };
+    const deploy = require("./deploy.json");
+    let config = deploy.release;
+    if (Object.hasOwn(deploy, "environments")) {
+      const environments = deploy.environments;
+      if (!environments || typeof environments !== "object" || Array.isArray(environments)
+        || Object.keys(environments).length === 0) {
+        refuse("invalid-or-missing-deploy.json", "Configure at least one named environment in deploy.json.");
+      }
+      const { positionals: [command, id], values } = parseArgs({
+        args: process.argv.slice(1), allowPositionals: true, strict: false,
+        options: {
+          env: { type: "string" }, route: { type: "string" },
+          "instruction-at": { type: "string" }, "instruction-ref": { type: "string" }
+        }
+      });
+      let name = values.env;
+      if (["resume", "verify", "status", "rollback"].includes(command) && /^rel_[0-9a-f-]{36}$/.test(id)) {
+        const path = resolve(process.env.RELEASE_JOURNAL_DIR ?? ".release-records", id + ".json");
+        let record;
+        try {
+          record = JSON.parse(readFileSync(path, "utf8"));
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+          refuse("release-not-found", "release status");
+        }
+        if (name !== undefined && name !== record.env) {
+          refuse("release-environment-mismatch", "release " + command + " " + id);
+        }
+        name = record.env;
+      }
+      const names = Object.keys(environments).sort();
+      const next = "Pass --env with one of these names: " + JSON.stringify(names);
+      if (name === undefined) refuse("environment-required", next);
+      if (!Object.hasOwn(environments, name)) refuse("unknown-environment", next);
+      config = environments[name];
+    }
+    if (typeof config?.machine === "string") process.stdout.write(config.machine);
+  ' -- "$@" 2>/dev/null) || selector_code=$?
+  if [ "$selector_code" -eq 10 ]; then
+    printf '%s\n' "$ref"
+    exit 10
+  fi
+fi
 printf '%s\n' "$ref" | grep -Eq '^(v1|v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$' &&
   [ "$(printf '%s' "$ref" | wc -l)" -eq 0 ] ||
-  refuse invalid-machine-ref 'Set release.machine to v1, a numbered release tag or a full commit SHA in deploy.json.'
+  refuse invalid-machine-ref 'Set machine to v1, a numbered release tag or a full commit SHA in the selected release config.'
 missing() {
   refuse release-assets-unavailable 'Go online, sign in with gh auth login for a private repo, and use a published release ref.'
 }

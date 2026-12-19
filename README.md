@@ -57,6 +57,11 @@ the release ID from the ship step's `json` output. See
 | `release rollback [ID]` | Restores the rollback point for the most recently started deployment. It checks what was restored before reporting success. |
 | `release verify ID` | Runs post-deploy checks. Measured failure triggers rollback while this release still owns the route. An unknown result holds the release. |
 
+Every command accepts `--env NAME`. A rollback that runs out of time or
+exhausts temporary retries saves `rollbackFailed` and exits 75.
+Both `release rollback ID` and `release resume ID` continue the rollback
+from a fresh `check` with the saved write evidence.
+
 Pass the original request timestamp as ISO 8601 with a timezone if queue time
 should count. Otherwise the clock starts when `ship` starts. `toLiveMs` stops
 when live versions are read back. Going over 600 seconds sets `overCeiling`
@@ -69,6 +74,8 @@ Run rehearsal through the same launcher, on the same machine, and with the
 same environment as the real release. The probes prove that the configured
 steps can run there and reach their providers with the tools, credentials and
 network access available to the release. Run it again if that setup changes.
+If the fleet sandboxes interpreters, a project may wrap a step in a small
+shell entrypoint that starts the interpreter with the project's setup.
 
 Commands print one JSON line. The result includes `state`, `release`, `commit`,
 `project`, `failedAt`, `reason`, `retrySafe`, `toLiveMs`, `overCeiling`,
@@ -141,6 +148,42 @@ the minimum wait before a check can authorise another `do`.
 `write_attempt_limit` defaults to three `do` calls per writing step and
 release ID, including attempts that lost their reply.
 
+### Staging and production in one file
+
+Use `environments` in place of the top-level `release` and `environment`.
+Each name maps to a full release config with its own route, steps and machine
+pin. Steps receive the selected name in `env`.
+
+```json
+{
+  "project": "acme/web",
+  "environments": {
+    "staging": {
+      "machine": "v1", "route": "acme/web:staging", "runs_in": "fleet", "verify_minutes": 5,
+      "steps": {
+        "identify": "scripts/identify", "plan": "scripts/plan", "upload": "scripts/upload",
+        "read_live": "scripts/read-live", "verify": "scripts/verify", "rollback": "scripts/rollback"
+      }
+    },
+    "production": {
+      "machine": "v1", "route": "acme/web:production", "runs_in": "fleet", "verify_minutes": 10,
+      "steps": {
+        "identify": "scripts/identify", "plan": "scripts/plan", "upload": "scripts/upload",
+        "read_live": "scripts/read-live", "verify": "scripts/verify", "rollback": "scripts/rollback"
+      }
+    }
+  }
+}
+```
+
+Run `release rehearse --env staging` and `release ship --env staging`.
+In GitHub Actions, set the action's `environment` input.
+With named environments, a command without a release ID requires a name.
+It returns `environment-required` and lists the names if the option is missing,
+or `unknown-environment` if the name is absent from the configuration.
+Commands by ID use the saved `env` and refuse a conflicting `--env` with
+`release-environment-mismatch`. The single `release` block still works.
+
 ### Step commands
 
 The argument is `read`, `check` or `do`. Every call receives one JSON object
@@ -207,9 +250,13 @@ on stdin, followed by a newline.
   and name the variables in `release.pass_env`. List names only.
   Steps also inherit `PATH`, `HOME`, `TMPDIR`, `LANG`, `SYSTEMROOT`, `CI`,
   and standard GitHub run metadata such as `GITHUB_RUN_ID`, `GITHUB_SHA`,
-  and `GITHUB_REPOSITORY`. Other variables, including `GITHUB_TOKEN`, require
-  an explicit entry. Keep credentials and private data out of step evidence
-  and refusal text.
+  and `GITHUB_REPOSITORY`. Fleet steps also inherit `XDG_RUNTIME_DIR` and
+  `DBUS_SESSION_BUS_ADDRESS` when set. Use the optional `pass_env_prefixes`
+  list for fleet wrapper tools that need their own variables, for example
+  `"pass_env_prefixes": ["FLEET_WRAPPER_"]`. Each prefix passes every environment
+  variable whose name starts with it. In GitHub Actions, additional variables
+  such as `GITHUB_TOKEN` require a name in `pass_env`. Keep credentials and
+  private data out of step evidence and refusal text.
 
 Exit 0 with a single response line. A read can return `done:false` while
 waiting for evidence. Exit 10 with
@@ -241,9 +288,11 @@ created record for that route across release IDs in the directory.
 Keep the directory on the same host for fleet resumes and use one journal
 directory for the same route. Resume from a checkout of the recorded commit.
 The file-backed stage records admission as `file-only`. Route ownership is local
-to that journal directory. Fleet `ship` starts a detached verifier and exits.
-The detached verifier discards stdout and stderr. Use `status ID` to read
-the verification or rollback result from its journal.
+to that journal directory. Fleet `ship` and `resume` start a detached verifier
+when they return `live`. Their one-line result gives the absolute `verifyLog`
+path. The verifier appends stdout and stderr to `<release-id>.verify.log` in
+the journal directory with mode `0600`. Use `status ID` to read the saved
+verification or rollback result.
 
 In GitHub Actions, use the composite action on a Linux runner with Node 24.
 The action exposes `json` and `exit-code`, logs each saved move as

@@ -27,14 +27,20 @@ const previous = {
 const issue = journal.context?.doIssued?.[step]
 const issued = issue?.count ?? 0
 appendFileSync("calls.jsonl", JSON.stringify({
-  step, mode, state, attempt: input.attempt, issued, issuedAt: issue?.at,
+  step, mode, state, env: input.env, attempt: input.attempt, issued, issuedAt: issue?.at,
   rehearsal: input.rehearsal,
   issuedInputCount: input.issued?.count, issuedDeployment: input.issued?.evidence?.deploymentId,
 }) + "\n")
 if (process.env.FIXTURE_PRIVATE_MARKER || process.env.GITHUB_TOKEN) throw Error("Inherited an unlisted variable")
 if (controls.requireEnv && (process.env.FIXTURE_STEP_TOKEN !== "synthetic-listed-value"
-  || process.env.GITHUB_RUN_ID !== "1234" || process.env.CI !== "true")) {
+  || process.env.GITHUB_RUN_ID !== "1234" || process.env.CI !== "true"
+  || process.env.XDG_RUNTIME_DIR || process.env.DBUS_SESSION_BUS_ADDRESS || process.env.FIXTURE_FLEET_VALUE)) {
   throw Error("Missing project environment or GitHub run metadata")
+}
+if (controls.requireFleetEnv && (process.env.XDG_RUNTIME_DIR !== "/fixture/runtime"
+  || process.env.DBUS_SESSION_BUS_ADDRESS !== "unix:path=/fixture/bus"
+  || process.env.FIXTURE_FLEET_VALUE !== "synthetic-fleet-value")) {
+  throw Error("Missing fleet environment")
 }
 
 const reply = (evidence, done = true, pending) => writeSync(1, JSON.stringify({ done, pending, evidence }) + "\n")
@@ -71,6 +77,7 @@ if (target === "pause") {
     await new Promise(resolve => setTimeout(resolve, 10))
   }
 }
+if (state === "verifying" && controls.verifyDiagnostic) console.error("Fixture verification explanation")
 
 const results = {
   identify: { commit: input.commit, digest: "sha256:fixture", location: "./artifact" },

@@ -55,6 +55,28 @@ ESTATE_RELEASE_TEST_ASSETS=$scratch/offline expect_run v1 'Offline with cache: l
 ESTATE_RELEASE_TEST_ASSETS=$scratch/offline RELEASE_MACHINE_REF=v1.2.5 \
   expect_refusal release-assets-unavailable 'Offline without cache: absent fixture assets'
 
+mkdir bad-tools
+printf '#!/bin/sh\nexit 1\n' > bad-tools/timeout
+printf '#!/bin/sh\nprintf "wrong hash\\n"\n' > bad-tools/sha256sum
+chmod +x bad-tools/timeout bad-tools/sha256sum
+PATH="$scratch/bad-tools:$PATH" expect_refusal required-tools-missing 'Timeout command fails its probe'
+printf '#!/bin/sh\nshift\nexec "$@"\n' > bad-tools/timeout
+PATH="$scratch/bad-tools:$PATH" expect_refusal required-tools-missing 'Hash command fails its probe'
+rm bad-tools/sha256sum
+PATH="$scratch/bad-tools:$PATH" expect_run v1 'Compatible timeout works without GNU metadata'
+
+printf '%s\n' '{"environments":{"staging":{"machine":"v1.2.3"},"production":{"machine":"v1"}}}' > deploy.json
+expect_refusal environment-required 'Multiple environments require a selection'
+result=$("$launcher" plan --env staging)
+[ "$result" = '{"ref":"v1.2.3","args":["plan","--env","staging"]}' ]
+release_id=rel_00000000-0000-4000-8000-000000000001
+mkdir journal
+printf '%s\n' '{"env":"staging"}' > "journal/$release_id.json"
+result=$(RELEASE_JOURNAL_DIR=journal "$launcher" resume "$release_id")
+[ "$result" = "{\"ref\":\"v1.2.3\",\"args\":[\"resume\",\"$release_id\"]}" ]
+printf '%s\n' 'Selected environment and saved release use the matching bundle'
+printf '%s\n' '{"release":{"machine":"v1"}}' > deploy.json
+
 # Stand-ins exercise the public and private transport paths with no network.
 mkdir fake-bin
 cat > fake-bin/git <<'MOCK'
