@@ -113,7 +113,7 @@ export function projectSteps(
   const context = record.context
   const names = [...standardEnv, ...(config.pass_env ?? [])]
   if (config.runs_in === "fleet") {
-    names.push("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+    names.push("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR")
     const prefixes = config.pass_env_prefixes ?? []
     names.push(...Object.keys(process.env).filter(name => prefixes.some(prefix => name.startsWith(prefix))))
   }
@@ -157,11 +157,12 @@ export function projectSteps(
     }
     const { code, output } = result
     const line = output.replace(/\r?\n$/, "")
+    const multiline = line.includes("\n") || line.includes("\r")
+    const diagnostic = code !== 0 && code !== null && !multiline ? decodeDiagnostic(line).valueOrUndefined : undefined
     if (rehearsal) {
       if (code === null) return yield* new ProbeCrash({ reason: `${step}-terminated-by-signal` })
       const invalid = new ProbeCrash({ reason: `${step}-invalid-response` })
-      if (line.includes("\n") || line.includes("\r")) return yield* invalid
-      const diagnostic = code === 0 ? undefined : decodeDiagnostic(line).valueOrUndefined
+      if (multiline) return yield* invalid
       const response = decodeOutput(line).valueOrUndefined
       if (code === 10) {
         if (!diagnostic) return yield* invalid
@@ -176,20 +177,22 @@ export function projectSteps(
       if (code === 0 && response) return response
       return yield* invalid
     }
-    if (code === 75) return yield* new Temporary({ reason: `${step}-temporary` })
+    if (code === 75) {
+      return yield* new Temporary({ reason: diagnostic?.reason ?? `${step}-temporary`, next: diagnostic?.fix })
+    }
 
-    if (line.includes("\n") || line.includes("\r")) {
+    if (multiline) {
       return yield* Effect.die(Error("Step wrote more than one output line"))
     }
     if (code === 10) {
-      const refusal = parseRefusal(line)
+      const refusal = diagnostic ?? parseRefusal(line)
       return yield* new Refusal({ reason: refusal.reason, next: refusal.fix })
     }
     if (code === 0) return parseOutput(line)
     // A failing process must speak the protocol. Signals and malformed output are crashes.
     if (code === null) return yield* Effect.die(Error("Step terminated by signal"))
-    parseOutput(line)
-    return yield* new StepFailure({ reason: `${step}-exit-${code}` })
+    if (!diagnostic) parseOutput(line)
+    return yield* new StepFailure({ reason: diagnostic?.reason ?? `${step}-exit-${code}`, next: diagnostic?.fix })
   })
 
   const attemptStep = <A>(

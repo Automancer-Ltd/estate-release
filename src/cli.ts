@@ -6,8 +6,9 @@ import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { Schema } from "effect"
+import packageJson from "../package.json" with { type: "json" }
 import {
-  Commit, DeployConfig, MACHINE_VERSION, Project, ReleaseId, ReleaseOutput, ReleaseRecord, Timestamp,
+  Commit, DeployConfig, Project, ReleaseId, ReleaseOutput, ReleaseRecord, Timestamp,
   type ReleaseConfig,
 } from "./contract.ts"
 import { driveRelease, moveRelease, runReleaseStep } from "./machine.ts"
@@ -30,6 +31,7 @@ const Runtime = Schema.Struct({
   GITHUB_ACTIONS: Schema.optional(Schema.Literals(["true", "false"])),
   RELEASE_JOURNAL_DIR: Schema.optional(Schema.NonEmptyString),
 })
+const MACHINE_VERSION = packageJson.version
 const usage = "release plan"
 const refuse = (reason: string, next = usage): never => { throw new Refusal({ reason, next }) }
 
@@ -250,11 +252,9 @@ async function main() {
       const project = projectAt(cwd, deploy, selectEnvironment(deploy, command, name))
       const config: Config = project.config
       if (command === "plan") {
-        latest = await driveRelease(cwd, config, candidate(project, args, invokedAt), "plan", async () => {})
-        result = latest.state === "readingRehearsalLive"
-          ? { ...output(store.name, latest, "planned"), release: null }
-          : { ...output(store.name, latest), release: null,
-            next: deploy.environments ? `release plan --env ${shellArg(project.env)}` : "release plan" }
+        const next = deploy.environments ? `release plan --env ${shellArg(project.env)}` : "release plan"
+        latest = await driveRelease(cwd, config, candidate(project, args, invokedAt), "plan", async () => {}, next)
+        result = { ...output(store.name, latest, latest.state === "readingRehearsalLive" ? "planned" : undefined), release: null }
         code = exitCode(latest, command)
       } else {
         if (github !== (config.runs_in === "github-actions")) {

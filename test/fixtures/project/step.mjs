@@ -54,9 +54,14 @@ if (step === "upload" && mode === "check" && controls.requireUploadEnv && !proce
 if (input.rehearsal && (!input.evidence.read_live?.services.web || input.issued || mode === "do")) {
   throw Error("Invalid rehearsal input")
 }
-const target = controls.behavior?.[state]
+if (controls.ghConfigDir !== undefined && controls.ghConfigDir !== (process.env.GH_CONFIG_DIR ?? null)) {
+  throw Error("Unexpected GitHub CLI configuration directory")
+}
+const phase = state === "plan" ? { identify: "identifying", plan: "planning" }[step] : state
+const target = controls.behavior?.[phase]
 if (target === "temporary") process.exit(75)
 if (target === "temporary-diagnostic") diagnose(75, "provider-unavailable", "release rehearse")
+if (target === "failed-diagnostic") diagnose(1, "provider-error", "release rehearse")
 if (target === "refuse") diagnose(10, "fixture-refusal", "release rehearse")
 if (target === "invalid-json") {
   writeSync(1, "{not-json}\n")

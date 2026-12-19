@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
+import { build } from "esbuild"
 import { DeployConfig, Phase, phases, ReleaseOutput, type ReleaseConfig } from "../src/contract.ts"
 import { fileStore } from "../src/store.ts"
 
@@ -28,7 +29,7 @@ const calls = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
   issuedDeployment: Schema.optional(Schema.String),
 })))
 
-async function project(t: TestContext, place: "github-actions" | "fleet" = "github-actions") {
+async function project(t: TestContext, place: "github-actions" | "fleet" = "github-actions", entry = cli) {
   const cwd = await mkdtemp(join(tmpdir(), "release-project-"))
   t.after(async () => { await rm(cwd, { recursive: true, force: true }) })
   await cp(fixture, cwd, { recursive: true, verbatimSymlinks: true })
@@ -47,6 +48,7 @@ async function project(t: TestContext, place: "github-actions" | "fleet" = "gith
     DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus",
     GITHUB_TOKEN: "synthetic-unlisted-token",
     GITHUB_RUN_ID: "1234",
+    GH_CONFIG_DIR: "/fixture/gh-config",
     CI: "true",
   }
   const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" })
@@ -59,7 +61,7 @@ async function project(t: TestContext, place: "github-actions" | "fleet" = "gith
     env,
     store,
     run(...args: string[]) {
-      return spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: "utf8", timeout: 15_000 })
+      return spawnSync(process.execPath, [entry, ...args], { cwd, env, encoding: "utf8", timeout: 15_000 })
     },
     control(value: object) {
       return writeFile(join(cwd, "controls.json"), JSON.stringify(value))
@@ -180,6 +182,42 @@ for (const [behavior, code, state] of [
   })
 }
 
+for (const [step, phase, command] of [
+  ["identify", "identifying", "plan"], ["plan", "planning", "plan"],
+  ["read_live", "readingRehearsalLive", "rehearse"],
+] as const) {
+  test(`${step} keeps its exit 75 diagnostic after three attempts`, async t => {
+    const app = await project(t)
+    await app.control({ behavior: { [phase]: "temporary-diagnostic" } })
+    const failed = verdict(app.run(command), 75, "failed")
+    assert.equal(failed.reason, "provider-unavailable")
+    assert.equal(failed.next, "release rehearse")
+    assert.deepEqual((await app.history()).filter(row => row.step === step).map(row => row.attempt), [1, 2, 3])
+  })
+}
+
+test("plan keeps a diagnostic on a named failure and falls back to plan without one", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { identifying: "failed-diagnostic" } })
+  const failed = verdict(app.run("plan"), 1, "failed")
+  assert.equal(failed.reason, "provider-error")
+  assert.equal(failed.next, "release rehearse")
+  await app.control({ behavior: { identifying: "temporary" } })
+  const temporary = verdict(app.run("plan"), 75, "failed")
+  assert.equal(temporary.reason, "identify-temporary")
+  assert.equal(temporary.next, "release plan")
+})
+
+test("verification keeps a failed step's diagnostic while holding the release", async t => {
+  const app = await project(t)
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.ok(live.release)
+  await app.control({ behavior: { verifying: "temporary-diagnostic" } })
+  const held = verdict(app.run("verify", live.release), 3, "held")
+  assert.equal(held.reason, "provider-unavailable")
+  assert.equal(held.next, "release rehearse")
+})
+
 test("a changed plan refuses before provider writes; plan and CLI refusals are read-only", async t => {
   const app = await project(t)
   verdict(app.run("plan"), 0, "planned")
@@ -297,6 +335,40 @@ test("a rehearsal saved by an older bundle can resume and must be probed before 
   assert.equal(resumed.rehearsalProbes?.verify?.outcome, "done")
 })
 
+test("the bundle writes its package version and accepts v0.3.0 journals stamped 1.0.0", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "release-bundle-"))
+  t.after(async () => { await rm(directory, { recursive: true, force: true }) })
+  const bundle = join(directory, "release.mjs")
+  const version = "1.0.1"
+  const packagePath = fileURLToPath(new URL("../package.json", import.meta.url))
+  await build({
+    entryPoints: [cli], bundle: true, platform: "node", target: "node24", format: "esm", outfile: bundle,
+    plugins: [{
+      name: "fixture-package-version",
+      setup(build) {
+        build.onLoad({ filter: /package\.json$/ }, ({ path }) => path === packagePath
+          ? { contents: JSON.stringify({ version }), loader: "json" }
+          : undefined)
+      },
+    }],
+  })
+  const app = await project(t, "github-actions", bundle)
+  await app.configure({ machine: "v0.3.0" })
+  await app.control({ behavior: { uploading: "failed-readback" } })
+  const failed = verdict(app.run("ship"), 1, "failed")
+  assert.ok(failed.release)
+  const saved = await app.store.read(failed.release)
+  assert.ok(saved)
+  assert.equal(saved.machineVersion, version)
+  assert.equal(saved.machineRef, "v0.3.0")
+  await app.store.write({ ...saved, machineVersion: "1.0.0", seq: saved.seq + 1 }, saved.seq)
+
+  await app.control({})
+  verdict(app.run("resume", saved.id), 0, "live")
+  verdict(app.run("verify", saved.id), 0, "verified")
+  verdict(app.run("rollback", saved.id), 0, "rolledBack")
+})
+
 test("the clock stops at live and unknown verification holds without a rollback write", async t => {
   const app = await project(t)
   await app.control({ verify: "unknown" })
@@ -310,7 +382,7 @@ test("the clock stops at live and unknown verification holds without a rollback 
   assert.equal(rolledback.toLiveMs, live.toLiveMs)
 })
 
-test("a named environment selects its route and steps, and commands by ID use the saved environment", async t => {
+test("named environments preserve plan refusal fixes and use the saved route for commands by ID", async t => {
   const app = await project(t)
   const path = join(app.cwd, "deploy.json")
   const deploy = Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(await readFile(path, "utf8"))
@@ -334,6 +406,14 @@ test("a named environment selects its route and steps, and commands by ID use th
   }
   assert.equal(verdict(app.run("plan", "--env", "missing"), 10, "refused").reason, "unknown-environment")
   verdict(app.run("plan", "--env=production"), 0, "planned")
+  await app.control({ behavior: { planning: "refuse" } })
+  const refusedPlan = verdict(app.run("plan", "--env=production"), 10, "refused")
+  assert.equal(refusedPlan.reason, "fixture-refusal")
+  assert.equal(refusedPlan.next, "release rehearse")
+  await app.control({ behavior: { planning: "temporary" } })
+  const temporaryPlan = verdict(app.run("plan", "--env=production"), 75, "failed")
+  assert.equal(temporaryPlan.next, "release plan --env production")
+  await app.control({})
   const staged = verdict(app.run("rehearse", "--env", "staging"), 0, "rehearsed")
   assert.ok(staged.release)
   assert.equal(staged.rehearsalProbes?.migrate, undefined)
@@ -357,6 +437,19 @@ test("a named environment selects its route and steps, and commands by ID use th
   assert.ok(history.some(row => row.env === "production" && row.state === "plan"))
   assert.ok(history.some(row => row.env === "staging" && row.state === "rollingBack"))
   assert.ok(history.every(row => row.env !== "staging" || row.step !== "migrate"))
+})
+
+test("GH_CONFIG_DIR reaches fleet steps only when set", async t => {
+  const fleet = await project(t, "fleet")
+  await fleet.control({ ghConfigDir: fleet.env.GH_CONFIG_DIR })
+  verdict(fleet.run("plan"), 0, "planned")
+  delete (fleet.env as NodeJS.ProcessEnv).GH_CONFIG_DIR
+  await fleet.control({ ghConfigDir: null })
+  verdict(fleet.run("plan"), 0, "planned")
+
+  const actions = await project(t)
+  await actions.control({ ghConfigDir: null })
+  verdict(actions.run("plan"), 0, "planned")
 })
 
 test("fleet ship returns at live while detached verification keeps working", async t => {
@@ -471,6 +564,17 @@ test("a partial rollback reports failure and resumes from rollback readback", as
   const history = await app.history()
   assert.ok(history.slice(before.length).every(row => row.step === "rollback" && row.mode === "check"))
   assert.equal(history.filter(row => row.step === "rollback" && row.mode === "do").length, 1)
+})
+
+test("verification returns 75 for temporary rollback failure and a refused retry returns 4", async t => {
+  const app = await project(t)
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.ok(live.release)
+  await app.control({ verify: "failed", behavior: { rollingBack: "temporary" } })
+  verdict(app.run("verify", live.release), 75, "rollbackFailed")
+  verdict(app.run("status", live.release), 0, "rollbackFailed")
+  await app.control({ behavior: { rollingBack: "refuse" } })
+  verdict(app.run("resume", live.release), 4, "rollbackFailed")
 })
 
 for (const command of ["rollback", "resume"]) {

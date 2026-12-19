@@ -160,13 +160,14 @@ export function moveRelease(record: Record, event: Event, now = Date.now()): Rec
 
 const ActorInput = Schema.Struct({ cwd: Schema.NonEmptyString, config: ReleaseConfig, record: ReleaseRecord, phase: Phase })
 
-const releaseStep = (saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>) => createEffectLogic({
+const releaseStep = (
+  saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>, fallbackNext: string,
+) => createEffectLogic({
   id: "releaseStep",
   schemas: { input: ActorInput },
   effect: ({ input: { cwd, config, record, phase } }) => {
     const steps = projectSteps(cwd, config, record, saveIssue)
     const complete = (patch: Partial<Context>): StepEvent => ({ type: "complete", patch })
-    const resume = `release resume ${record.id}`
     const probeResult = (step: WritingStep | "verify", outcome: RehearsalProbe["outcome"], started: number) => ({
       ...record.context.rehearsalProbes,
       [step]: { outcome, durationMs: Math.round(performance.now() - started) },
@@ -174,7 +175,7 @@ const releaseStep = (saveIssue: (step: WritingStep, issue: IssuedWrite) => Promi
     const failure = (error: StepError, probe?: { step: WritingStep | "verify"; started: number }): StepEvent => {
       const kind = Schema.is(Refusal)(error) ? "refused" : Schema.is(ProbeCrash)(error) ? "crash"
         : Schema.is(Temporary)(error) ? "temporary" : "failed"
-      const next = ("next" in error ? error.next : undefined) ?? resume
+      const next = ("next" in error ? error.next : undefined) ?? fallbackNext
       return {
         type: kind === "refused" ? "refuse" : kind === "crash" ? "crash" : "fail",
         patch: {
@@ -275,10 +276,8 @@ const releaseStep = (saveIssue: (step: WritingStep, issue: IssuedWrite) => Promi
       onSuccess: event => event,
       onFailure: (error): Event => {
         if (phase === "verifying" && !Schema.is(Refusal)(error)) {
-          return {
-            type: "hold",
-            patch: { failure: { kind: "held", at: phase, reason: error.reason, next: `release verify ${record.id}` } },
-          }
+          const next = ("next" in error ? error.next : undefined) ?? `release verify ${record.id}`
+          return { type: "hold", patch: { failure: { kind: "held", at: phase, reason: error.reason, next } } }
         }
         return failure(error)
       },
@@ -290,6 +289,7 @@ export type Save = (record: Record) => Promise<void>
 
 export async function runReleaseStep(
   cwd: string, config: typeof ReleaseConfig.Type, record: Record, phase: Phase, save: Save,
+  fallbackNext = `release resume ${record.id}`,
 ) {
   const actor = releaseStep(async (step, issue) => {
     const checkpoint: Record = {
@@ -303,7 +303,7 @@ export async function runReleaseStep(
     }
     await save(checkpoint)
     record = checkpoint
-  })
+  }, fallbackNext)
   const event = await Effect.runPromise(
     createEffectActor(actor, { input: { cwd, config, record, phase } }).pipe(
       Effect.flatMap(join),
@@ -311,7 +311,7 @@ export async function runReleaseStep(
         type: "crash",
         patch: {
           failure: {
-            kind: "crash", at: phase, reason: `${phase}-crashed`, next: `release resume ${record.id}`,
+            kind: "crash", at: phase, reason: `${phase}-crashed`, next: fallbackNext,
           },
         },
       })),
@@ -323,13 +323,14 @@ export async function runReleaseStep(
 
 export async function driveRelease(
   cwd: string, config: typeof ReleaseConfig.Type, record: Record, goal: "plan" | "rehearsed" | "live" | "settled", save: Save,
+  fallbackNext?: string,
 ): Promise<Record> {
   while (true) {
     const phase = record.state
     if (phase === goal || phase === "verifying" || (goal === "plan" && phase === "readingRehearsalLive")) {
       return record
     }
-    const step = Schema.is(Phase)(phase) ? await runReleaseStep(cwd, config, record, phase, save) : undefined
+    const step = Schema.is(Phase)(phase) ? await runReleaseStep(cwd, config, record, phase, save, fallbackNext) : undefined
     record = step?.record ?? record
     const next = moveRelease(record, step?.event ?? { type: "advance" })
     if (next === record) return record
