@@ -50,7 +50,9 @@ runs:
         printf 'directory=%s\n' "$journal" >> "$GITHUB_OUTPUT"
 
     - name: Restore release record
+      id: restore
       if: inputs.record-run-id != ''
+      continue-on-error: ${{ inputs.record-run-id == github.run_id }}
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: release-record
@@ -58,6 +60,16 @@ runs:
         run-id: ${{ inputs.record-run-id }}
         # The current run can see uploads before they appear in the REST list.
         github-token: ${{ inputs.record-run-id != github.run_id && github.token || '' }}
+
+    # A newly listed artifact can fail to download through the current run's service.
+    - name: Retry restoring the current run's record by run ID
+      if: inputs.record-run-id == github.run_id && steps.restore.outcome == 'failure'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: release-record
+        path: ${{ steps.journal.outputs.directory }}
+        run-id: ${{ inputs.record-run-id }}
+        github-token: ${{ github.token }}
 
     - name: Run release command
       id: release

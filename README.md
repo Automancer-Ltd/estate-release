@@ -336,8 +336,8 @@ another task for the same release and state.
   `check` and `do`. A check that reads a different path proves nothing.
 - Keep monitor silences, release notes and timing records best-effort in the
   step or in `notify`. A bookkeeping failure should never stop a release.
-- Prepare the backup and prove it can be restored before the write pause.
-  During the pause, switch, check and reopen so users can write again sooner.
+- Prepare the backup and prove it can be restored before the release window.
+  During the write pause, switch, check and reopen so users can write again sooner.
 - Prefer rolling back code on the upgraded data. A restore loses every write
   made after its recovery point. Rehearse the code rollback before shipping.
 - Wait for database dumps to finish before changing the schema. A dump holds
