@@ -324,3 +324,19 @@ export function projectSteps(
 
   return { read, probe, write }
 }
+
+// Read-only: ask the project's own read_live step what each service serves now.
+export async function readLiveNow(cwd: string, config: Config, record: ReleaseRecord) {
+  const input = Schema.encodeSync(Schema.fromJsonString(StepInput))({
+    release: record.id, project: record.project, env: record.env, commit: record.commit,
+    artifact: record.context.artifact ?? null, evidence: {}, attempt: 1,
+  })
+  const result = await Effect.runPromise(
+    runCommand(cwd, config.steps.read_live, "read", `${input}\n`, (config.step_timeout_seconds ?? 120) * 1000,
+      stepEnvironment(config)).pipe(Effect.scoped),
+  )
+  if ("timedOut" in result || result.code !== 0) return undefined
+  const output = decodeOutput(result.output.trim())
+  if (output._tag === "None" || !output.value.done) return undefined
+  return Schema.decodeUnknownOption(LiveEvidence)(output.value.evidence).valueOrUndefined
+}

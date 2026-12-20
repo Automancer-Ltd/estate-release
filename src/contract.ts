@@ -186,6 +186,12 @@ export const Context = Schema.Struct({
   rollback: Schema.optional(RollbackEvidence),
   verificationFailed: Schema.Boolean,
   failure: Schema.optional(Failure),
+  // A failed write that a later, proven-live descendant release has overtaken.
+  // The record stays as it was; this only stops it blocking new releases.
+  supersededBy: Schema.optional(Schema.Struct({
+    at: Timestamp,
+    services: Schema.Record(Schema.String, Commit),
+  })),
 })
 export type Context = typeof Context.Type
 
