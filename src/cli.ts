@@ -14,10 +14,10 @@ import {
   type ReleaseConfig,
 } from "./contract.ts"
 import { driveRelease, hasIssuedWrite, moveRelease, runReleaseStep } from "./machine.ts"
-import { notifyRelease, Refusal } from "./steps.ts"
+import { notifyRelease, readLiveNow, Refusal } from "./steps.ts"
 import { Busy, fileStore, Stale, withLocalLock, type ReleaseStore } from "./store.ts"
 
-const Commands = Schema.Literals(["plan", "rehearse", "ship", "status", "resume", "rollback", "verify"])
+const Commands = Schema.Literals(["plan", "rehearse", "ship", "status", "resume", "rollback", "verify", "supersede"])
 const Arguments = Schema.Struct({
   command: Commands,
   id: Schema.optional(ReleaseId),
@@ -59,8 +59,8 @@ function argumentsFrom(argv: string[]): Arguments {
       instructionAt: values["instruction-at"], instructionRef: values["instruction-ref"],
       detach: values.detach, wait: values.wait === undefined ? undefined : Number(values.wait),
     })
-    if (extra.length > 0 || (id && !["status", "resume", "rollback", "verify"].includes(args.command))
-      || (!id && ["resume", "verify"].includes(args.command))
+    if (extra.length > 0 || (id && !["status", "resume", "rollback", "verify", "supersede"].includes(args.command))
+      || (!id && ["resume", "verify", "supersede"].includes(args.command))
       || (args.detach && !["ship", "resume", "rollback"].includes(args.command))
       || (args.wait !== undefined && args.command !== "status")
       || (args.route && (args.command !== "status" || id))
@@ -182,6 +182,7 @@ const interruptedWrites = new Set([
   "migrating", "migrated", "uploading", "uploaded", "promoting", "rollingBack",
 ])
 function hasInterruptedWrite(record: ReleaseRecord) {
+  if (record.context.supersededBy) return false
   return interruptedWrites.has(record.state)
     || (record.context.failure !== undefined && interruptedWrites.has(record.context.failure.at))
 }
@@ -192,13 +193,13 @@ function hasRehearsalProbes(record: ReleaseRecord, config: Config) {
     && (!config.steps.migrate || probes.migrate !== undefined)
 }
 
-function assertBinding(record: ReleaseRecord, project: Awaited<ReturnType<typeof projectAt>>) {
+function assertBinding(record: ReleaseRecord, project: Awaited<ReturnType<typeof projectAt>>, anyCommit = false) {
   if (record.route !== project.config.route || record.project !== project.project || record.env !== project.env
     || record.runPlace !== project.config.runs_in) refuse("release-route-mismatch", "release status")
   if (record.machineVersion.split(".")[0] !== MACHINE_VERSION.split(".")[0]) {
     refuse("incompatible-machine-version", `release@${record.machineVersion} resume ${record.id}`)
   }
-  if (record.commit !== project.commit) {
+  if (!anyCommit && record.commit !== project.commit) {
     refuse("release-commit-mismatch", `git switch --detach ${record.commit}`)
   }
 }
@@ -397,6 +398,38 @@ async function main() {
             latest = writer
             refuse("resume-interrupted-release", `release resume ${writer.id}`)
           }
+          if (command === "supersede") {
+            const record = saved ?? refuse("release-not-found", "release status")
+            latest = record
+            // The checkout has moved on to the newer commit; that is the point.
+            assertBinding(record, project, true)
+            if (record.context.supersededBy) return
+            // Only a conclusive failure at a write phase. A write that is still
+            // running, crashed, held or whose dispatch is uncertain stays blocking.
+            if (record.state !== "failed" || record.context.failure?.kind !== "failed"
+              || !interruptedWrites.has(record.context.failure.at)) {
+              refuse("not-a-conclusive-write-failure", `release status ${record.id}`)
+            }
+            if (writer?.id !== record.id) refuse("not-the-latest-writer", "release status")
+            const live = (await readLiveNow(cwd, config, record)) ?? refuse("live-state-unreadable", `release status ${record.id}`)
+            if (Object.keys(live.services).length === 0) refuse("live-state-unreadable", `release status ${record.id}`)
+            const services: Record<string, string> = {}
+            for (const [name, service] of Object.entries(live.services)) {
+              let ancestor = false
+              try {
+                git(cwd, "merge-base", "--is-ancestor", record.commit, service.commit)
+                ancestor = true
+              } catch { /* not an ancestor, or commit unknown here */ }
+              if (!ancestor || service.commit === record.commit) refuse("live-not-a-descendant", `release status ${record.id}`)
+              services[name] = service.commit
+            }
+            latest = {
+              ...record, seq: record.seq + 1, updatedAt: new Date().toISOString(),
+              context: { ...record.context, supersededBy: { at: new Date().toISOString(), services } },
+            }
+            await save(latest)
+            return
+          }
           if (command === "ship" || command === "rehearse") {
             if (worker && saved) {
               assertBinding(saved, project)
@@ -438,6 +471,7 @@ async function main() {
           const record = id ? await store.read(id) : writer
           if (!record) return refuse("release-not-found", "release status")
           latest = record
+          if (record.context.supersededBy) refuse("release-superseded", "release status")
           assertBinding(record, project)
           if (record.context.writeStartedAt && writer?.id !== record.id) {
             refuse("release-superseded", "release status")
@@ -526,6 +560,11 @@ async function main() {
         if (!latest) throw Error("Missing verification result")
         code = exitCode(latest, command)
         result = output(store.name, latest)
+        if (command === "supersede" && latest.context.supersededBy) {
+          // The record keeps its failed state; the command itself succeeded.
+          code = 0
+          result = { ...result, reason: "superseded", retrySafe: false, next: "release ship" }
+        }
         if (!github && latest.state === "live" && (command === "ship" || command === "resume")) {
           const verifyLog = resolve(directory, `${latest.id}.verify.log`)
           await spawnLogged(verifyLog, cwd, directory, ["verify", latest.id], activeConfig?.detach)

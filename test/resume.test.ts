@@ -1054,3 +1054,62 @@ test("notify locates the release on its host for a failed rehearsal and a failed
   await app.control({})
   verdict(resumeFrom(shipNotice.resume), 0, "live")
 })
+
+// A failed write blocks every later ship until a newer release has overtaken it.
+async function descendant(app: Awaited<ReturnType<typeof project>>) {
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: app.cwd, encoding: "utf8" }).trim()
+  git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.com", "commit", "--quiet",
+    "--allow-empty", "-m", "Later commit")
+  return git("rev-parse", "HEAD")
+}
+const served = (commit: string) => JSON.stringify({
+  live: { commit, deployment: "later", activatedAt: "2026-02-01T00:00:00.000Z" },
+})
+
+test("supersede frees a conclusive write failure that a later live commit has overtaken", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { uploading: "failed" } })
+  const failed = verdict(app.run("ship"), 1, "failed")
+  assert.ok(failed.release)
+  const later = await descendant(app)
+  await writeFile(join(app.cwd, "provider.json"), served(later))
+  await app.control({})
+  assert.equal(verdict(app.run("ship"), 10, "refused").reason, "resume-interrupted-release")
+  verdict(app.run("supersede", failed.release), 0, "failed")
+  const kept = await app.store.read(failed.release)
+  assert.equal(kept?.state, "failed")
+  assert.deepEqual(kept?.context.supersededBy?.services, { web: later })
+  assert.equal(verdict(app.run("resume", failed.release), 10, "refused").reason, "release-superseded")
+  const next = verdict(app.run("ship"), 0, "live")
+  assert.notEqual(next.release, failed.release)
+  assert.equal((await app.store.read(failed.release))?.state, "failed")
+})
+
+test("supersede refuses when live is not a descendant of the failed commit", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { uploading: "failed" } })
+  const failed = verdict(app.run("ship"), 1, "failed")
+  assert.ok(failed.release)
+  assert.equal(verdict(app.run("supersede", failed.release), 10, "refused").reason, "live-not-a-descendant")
+  await descendant(app)
+  assert.equal(verdict(app.run("supersede", failed.release), 10, "refused").reason, "live-not-a-descendant")
+  assert.equal((await app.store.read(failed.release))?.context.supersededBy, undefined)
+  await app.control({})
+  assert.equal(verdict(app.run("ship"), 10, "refused").reason, "resume-interrupted-release")
+})
+
+test("supersede refuses a write whose outcome is uncertain or still pending", async t => {
+  for (const behavior of ["lost-reply", "crash", "temporary"]) {
+    const app = await project(t)
+    await app.control({ behavior: { uploading: behavior } })
+    const first = app.run("ship")
+    const outcome = output(first.stdout)
+    assert.ok(outcome.release, first.stdout)
+    const later = await descendant(app)
+    await writeFile(join(app.cwd, "provider.json"), served(later))
+    await app.control({})
+    const refused = verdict(app.run("supersede", outcome.release), 10, "refused")
+    assert.equal(refused.reason, "not-a-conclusive-write-failure", behavior)
+    assert.equal((await app.store.read(outcome.release))?.context.supersededBy, undefined)
+  }
+})
