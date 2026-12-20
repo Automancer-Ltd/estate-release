@@ -12,12 +12,15 @@ See [README.md](README.md) for the step protocol and release procedure.
 
 ## Publish and move v1
 
-1. Confirm CI passed for the candidate commit. Pin that commit in a disposable
-   consumer workflow and prove plan, ship, verify and resume using its local
-   build. See [the consumer setup](README.md#journals-and-github-actions).
+1. As soon as the candidate commit exists, run the disposable consumer in
+   parallel with candidate CI: `gh workflow run ci.yml --ref main -f
+   candidate=<full-candidate-sha>`. The dispatched self-test checks out that
+   exact SHA, builds it locally and proves plan, ship, verify and resume on a
+   separate fake project. Confirm both the candidate's CI and the dispatched
+   self-test pass before moving `v1`. See [the consumer setup](README.md#journals-and-github-actions).
 2. Record the current `v1` SHA with `git ls-remote --tags origin refs/tags/v1`.
    An empty result before the first release means there is no previous version.
-3. Create a lightweight numbered tag such as `v1.0.0` at the candidate and push
+3. Once candidate CI passes, create a lightweight numbered tag such as `v1.0.0` at the candidate and push
    it. The publish workflow checks, tests and builds the tag, then publishes
    `release.mjs` and `SHA256SUMS` and attests the bundle. Read back both
    assets with `gh release view <tag>`, verify the downloaded bundle with
