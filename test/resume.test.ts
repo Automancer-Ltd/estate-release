@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
+import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
@@ -915,8 +915,13 @@ test("notify records failure without replacing the result and notifies again whe
   assert.ok(failed.release)
   assert.equal(failed.notify, "failed")
   assert.equal(failed.reason, "upload-exit-1")
+  const checkout = await realpath(app.cwd)
+  const journal = await realpath(join(app.cwd, ".release-records"))
   const event = {
-    ...failed, notify: undefined, event: "failed", resume: `release resume ${failed.release}`, log: null,
+    ...failed, notify: undefined, event: "failed", command: "ship",
+    origin: { host: hostname(), checkout, journal },
+    resume: `cd '${checkout}' && RELEASE_JOURNAL_DIR='${journal}' release resume ${failed.release}`,
+    log: null,
   }
   const sent = async () => (await readFile(join(app.cwd, "notifications.jsonl"), "utf8")).trim().split("\n")
     .map(line => JSON.parse(line))
@@ -999,4 +1004,53 @@ test("a notification times out without changing a step crash or retrying its hoo
   assert.equal(verdict(app.run("status", stopped.release), 0, "rehearsalProbeCrashed").notify, "failed")
   const messages = (await readFile(join(app.cwd, "notifications.jsonl"), "utf8")).trim().split("\n")
   assert.deepEqual(messages.map(line => JSON.parse(line).event), ["rehearsalProbeCrashed"])
+})
+
+test("notify locates the release on its host for a failed rehearsal and a failed ship", async t => {
+  const app = await project(t)
+  await writeFile(join(app.cwd, "notify"), '#!/bin/sh\ncat >> notifications.jsonl\n', { mode: 0o700 })
+  await app.configure({ notify: "notify" })
+  const bin = join(app.cwd, "bin")
+  await mkdir(bin)
+  await writeFile(join(bin, "release"), `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`, { mode: 0o700 })
+
+  const checkout = await realpath(app.cwd)
+  const notices = async () => (await readFile(join(app.cwd, "notifications.jsonl"), "utf8"))
+    .trim().split("\n").map(line => JSON.parse(line))
+  const elsewhere = await mkdtemp(join(tmpdir(), "release-elsewhere-"))
+  t.after(async () => { await rm(elsewhere, { recursive: true, force: true }) })
+  const resumeFrom = (command: string) => spawnSync("sh", ["-c", command], {
+    cwd: elsewhere,
+    env: { ...app.env, PATH: `${bin}:${process.env.PATH}` },
+    encoding: "utf8",
+    timeout: 15_000,
+  })
+
+  await app.control({ behavior: { checkingRehearsalUpload: "failed" } })
+  const rehearsal = verdict(app.run("rehearse"), 1, "failed")
+  assert.ok(rehearsal.release)
+  const journal = await realpath(join(app.cwd, ".release-records"))
+  const [rehearsalNotice] = await notices()
+  assert.equal(rehearsalNotice.command, "rehearse")
+  assert.equal(rehearsalNotice.event, "failed")
+  assert.equal(rehearsalNotice.origin.host, hostname())
+  assert.equal(rehearsalNotice.origin.checkout, checkout)
+  assert.equal(rehearsalNotice.origin.journal, journal)
+  assert.equal(rehearsalNotice.resume,
+    `cd '${checkout}' && RELEASE_JOURNAL_DIR='${journal}' release resume ${rehearsal.release}`)
+  await app.control({})
+  verdict(resumeFrom(rehearsalNotice.resume), 0, "rehearsed")
+
+  await app.control({ behavior: { uploading: "failed" } })
+  const ship = verdict(app.run("ship"), 1, "failed")
+  assert.ok(ship.release)
+  const sent = await notices()
+  assert.equal(sent.length, 2)
+  const shipNotice = sent.at(-1)
+  assert.equal(shipNotice.command, "ship")
+  assert.equal(shipNotice.origin.host, hostname())
+  assert.equal(shipNotice.origin.checkout, checkout)
+  assert.equal(shipNotice.origin.journal, journal)
+  await app.control({})
+  verdict(resumeFrom(shipNotice.resume), 0, "live")
 })

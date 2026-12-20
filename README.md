@@ -349,8 +349,14 @@ repair task for an agent. The agent fixes the cause and runs
 `release resume ID`, which continues from the failed step.
 
 The machine calls the hook with `do` and the final result JSON on stdin. It
-adds `event` (the release state), `resume` (the exact resume command) and
-`log` (the absolute log path when the command has one, otherwise null).
+adds `event` (the release state), `command` (the command that stopped:
+`rehearse`, `ship`, `resume`, `rollback` or `verify`), `origin`, `resume`
+(the exact resume command) and `log` (the absolute log path when the command
+has one, otherwise null). `origin` carries `host` (the machine's hostname),
+`checkout` (the absolute project checkout) and `journal` (the absolute
+journal directory). `resume` is
+`cd <checkout> && RELEASE_JOURNAL_DIR=<journal> release resume <id>`, so it
+works from any directory on `origin.host`, not only inside the checkout.
 The hook runs for a failed or held release, a failed rollback, a refusal after
 a write was issued, a crash, or a live release over the time ceiling. It uses
 the same environment as a step. Return exit 0 with
@@ -359,6 +365,11 @@ records `notify: "failed"` and preserves the release state and exit code.
 The hook runs once each time a release stops. Reading the release again does
 not repeat it. A `resume` that stops again calls it again, so key the task on
 `release`, `failedAt` and `reason` if one task per fault is enough.
+
+Pin the repair task to `origin.host`: the journal is local to that host and
+checkout, so a repair dispatched to another machine cannot read it. A failed
+`rehearse` is lower priority than a failed `ship`: a rehearsal only proves
+the steps run, while a ship stop can leave a live target mid-release.
 
 ### Write steps so a release is hard to fail
 

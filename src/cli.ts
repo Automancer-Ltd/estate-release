@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { mkdir, open, readFile, realpath } from "node:fs/promises"
+import { hostname } from "node:os"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
@@ -297,6 +298,7 @@ async function main() {
   const github = env?.GITHUB_ACTIONS === "true"
   const directory = resolve(cwd, env?.RELEASE_JOURNAL_DIR ?? ".release-records")
   const store = fileStore(directory, github ? line => { process.stderr.write(`${line}\n`) } : undefined)
+  const checkout = await realpath(cwd).catch(() => cwd)
   let latest: ReleaseRecord | undefined
   let args: Arguments | undefined
   let code = 0
@@ -332,7 +334,10 @@ async function main() {
     // Claim before calling out so an interrupted hook cannot file another task on resume.
     try {
       await saveNotification("failed")
-      if (await notifyRelease(cwd, cfg, cfg.notify, final, `release resume ${record.id}`, log)) {
+      const journal = await realpath(directory).catch(() => directory)
+      const resume = `cd ${shellArg(checkout)} && RELEASE_JOURNAL_DIR=${shellArg(journal)} release resume ${record.id}`
+      const origin = { host: hostname(), checkout, journal }
+      if (await notifyRelease(cwd, cfg, cfg.notify, final, resume, log, origin, args?.command ?? "unknown")) {
         await saveNotification("sent")
       }
     } catch {
