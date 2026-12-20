@@ -834,6 +834,40 @@ test("detached ship survives the original process group and status waits for pro
   }
 })
 
+test("a configured launcher starts the after-live checks and the detached worker", async t => {
+  const app = await project(t, "fleet")
+  await writeFile(join(app.cwd, "detach"), '#!/bin/sh\necho "$3" >> launched.log\nexec "$@"\n', { mode: 0o700 })
+  await app.configure({ detach: "detach" })
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.ok(live.release)
+  for (let i = 0; i < 200; i++) {
+    if ((await app.store.read(live.release))?.state === "verified") break
+    await delay(20)
+  }
+  verdict(app.run("status", live.release), 0, "verified")
+  verdict(app.run("rollback", "--detach"), 0, "started")
+  verdict(app.run("status", live.release, "--wait", "5"), 0, "rolledBack")
+  assert.deepEqual((await readFile(join(app.cwd, "launched.log"), "utf8")).trim().split("\n"), ["verify", "--release-worker"])
+})
+
+test("a launcher that fails still starts the after-live checks", async t => {
+  const app = await project(t, "fleet")
+  await writeFile(join(app.cwd, "detach"), "#!/bin/sh\nexit 1\n", { mode: 0o700 })
+  await app.configure({ detach: "detach" })
+  const shipped = app.run("ship")
+  const live = verdict(shipped, 0, "live")
+  assert.ok(live.release)
+  assert.match(shipped.stderr, /detach did not start the child/)
+  for (let i = 0; i < 200; i++) {
+    if ((await app.store.read(live.release))?.state === "verified") break
+    await delay(20)
+  }
+  verdict(app.run("status", live.release), 0, "verified")
+  // A release worker is never started twice: a failed launcher stops a detached command.
+  assert.notEqual(app.run("rollback", "--detach").status, 0)
+  verdict(app.run("status", live.release), 0, "verified")
+})
+
 test("notify records failure without replacing the result and notifies again when a resume fails", async t => {
   const app = await project(t)
   await writeFile(join(app.cwd, "notify"), '#!/bin/sh\ncat >> notifications.jsonl\nexit 1\n', { mode: 0o700 })

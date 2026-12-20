@@ -144,6 +144,7 @@ each target. The machine reads the commit from Git. It reads `project` from
     "verify_minutes": 10,
     "rehearsal_max_age_seconds": 900,
     "notify": "scripts/release/notify",
+    "detach": "scripts/release/detach",
     "step_wait_seconds": { "upload": 300, "promoting": 300 },
     "write_settle_ms": 20000,
     "write_attempt_limit": 3,
@@ -313,6 +314,26 @@ journal and JSON result.
 | `verify` | `checks`, a map from check name to `ok\|failed\|unknown`. Exit 0 with `failed` for measured failure. An empty map or an unknown result holds unless another check measured failure. |
 | `rollback` | `restored`, a map from service name to the restored commit. Read provider state and compare it to the rollback point before returning `done:true`. Include any required removal of newly introduced services in that check. |
 
+### Starting work that outlives the caller
+
+The checks after live and every `--detach` worker run as a separate process.
+By default the machine starts that process in its own session. Some fleets
+wrap each command in a scope and stop everything in it when the command
+returns. Set `release.detach` to a repository-relative executable for those.
+The machine runs it with the full child command as its arguments and the same
+environment, log and working directory. It must `exec` that command in a
+place that outlives the caller, keeping the inherited file descriptors:
+
+```sh
+#!/bin/sh
+exec systemd-run --user --scope --collect --quiet -- "$@"
+```
+
+Keep whatever limits the fleet's own wrapper applies in that new scope. If
+the launcher does not start the checks after live, the machine starts them
+itself and says so on stderr. A `--detach` command stops with an error, since
+a release worker is never started twice.
+
 ### Failure notifications
 
 Set `release.notify` to a repository-relative executable. Use it to file a
@@ -348,6 +369,9 @@ not repeat it. A `resume` that stops again calls it again, so key the task on
   ID, even after the original session ends.
 - Use `--detach` from interruptible agent sessions so the release can finish
   after the caller exits.
+- If the fleet runs commands inside a job scope that is torn down when the
+  command returns, set `release.detach`. Without it the checks after live, and
+  a `--detach` worker, die with that scope and the release stays at `live`.
 
 ### Journals and GitHub Actions
 

@@ -221,31 +221,55 @@ async function waitForStatus(store: ReleaseStore, record: ReleaseRecord, seconds
 
 const WorkerReply = Schema.Struct({ result: ReleaseOutput, code: Schema.Int })
 
-async function spawnLogged(path: string, cwd: string, directory: string, argv: string[], handshake = false) {
+const ChildStarted = Schema.Struct({ started: Schema.Literal(true) })
+
+// The child runs apart from this process. `launcher` is the project's own way to
+// start it somewhere that outlives the caller; it must exec the command it is given.
+async function spawnLogged(
+  path: string, cwd: string, directory: string, argv: string[], launcher?: string, expect: "reply" | "started" = "started",
+): Promise<typeof WorkerReply.Type | undefined> {
   const log = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600)
   try {
     await log.chmod(0o600)
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...argv], {
-      cwd,
-      env: { ...process.env, RELEASE_JOURNAL_DIR: directory, ESTATE_RELEASE_CHILD_LOG: path },
-      detached: true,
-      stdio: handshake ? ["ignore", log.fd, log.fd, "ipc"] : ["ignore", log.fd, log.fd],
-    })
-    await new Promise<void>((ready, reject) => {
-      child.once("spawn", () => { child.unref(); ready() })
-      child.once("error", reject)
-    })
-    if (!handshake) return
-    return await new Promise<typeof WorkerReply.Type>((ready, reject) => {
-      child.once("disconnect", () => reject(Error("Detached release did not start")))
-      child.once("message", message => {
-        try {
-          ready(Schema.decodeUnknownSync(WorkerReply)(message))
-        } catch (error) {
-          reject(error)
-        }
+    const command = [process.execPath, fileURLToPath(import.meta.url), ...argv]
+    const start = async (via?: string) => {
+      const [file, ...rest] = via ? [resolve(cwd, via), ...command] : command
+      const child = spawn(file ?? process.execPath, rest, {
+        cwd,
+        env: {
+          ...process.env, RELEASE_JOURNAL_DIR: directory, ESTATE_RELEASE_CHILD_LOG: path,
+          ESTATE_RELEASE_CHILD_ACK: expect,
+        },
+        detached: true,
+        stdio: ["ignore", log.fd, log.fd, "ipc"],
       })
-    })
+      await new Promise<void>((ready, reject) => {
+        child.once("spawn", () => { child.unref(); ready() })
+        child.once("error", reject)
+      })
+      return await new Promise<typeof WorkerReply.Type | undefined>((ready, reject) => {
+        child.once("disconnect", () => reject(Error("Detached release did not start")))
+        child.once("message", message => {
+          try {
+            if (expect === "reply") return ready(Schema.decodeUnknownSync(WorkerReply)(message))
+            Schema.decodeUnknownSync(ChildStarted)(message)
+            child.disconnect()
+            ready(undefined)
+          } catch (error) {
+            reject(error)
+          }
+        })
+      })
+    }
+    if (!launcher) return await start()
+    try {
+      return await start(launcher)
+    } catch (error) {
+      // A release worker may already hold the release, so only a read-only child starts again.
+      if (expect === "reply") throw error
+      process.stderr.write(`release: ${launcher} did not start the child; starting it here\n`)
+      return await start()
+    }
   } finally {
     await log.close()
   }
@@ -264,6 +288,9 @@ async function main() {
   const argv = process.argv.slice(2)
   const worker = process.send && argv[0] === "--release-worker" ? argv.splice(0, 3) : undefined
   const log = process.env.ESTATE_RELEASE_CHILD_LOG ?? null
+  if (process.send && process.env.ESTATE_RELEASE_CHILD_ACK === "started") {
+    process.send({ started: true }, () => { if (process.connected) process.disconnect?.() })
+  }
   const cwd = process.cwd()
   const runtime = Schema.decodeUnknownOption(Runtime)(process.env)
   const env = runtime.valueOrUndefined
@@ -441,7 +468,7 @@ async function main() {
           const path = resolve(directory, `${latest.id}.run.log`)
           const reply = await spawnLogged(path, cwd, directory, [
             "--release-worker", latest.id, String(latest.seq), ...argv.filter(arg => arg !== "--detach"),
-          ], true)
+          ], activeConfig?.detach, "reply")
           if (!reply) throw Error("Missing detached release result")
           return printResult(reply.result, reply.code)
         }
@@ -496,7 +523,7 @@ async function main() {
         result = output(store.name, latest)
         if (!github && latest.state === "live" && (command === "ship" || command === "resume")) {
           const verifyLog = resolve(directory, `${latest.id}.verify.log`)
-          await spawnLogged(verifyLog, cwd, directory, ["verify", latest.id])
+          await spawnLogged(verifyLog, cwd, directory, ["verify", latest.id], activeConfig?.detach)
           result = { ...result, verifyLog }
         }
       }
