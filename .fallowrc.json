@@ -1,0 +1,3 @@
+{
+  "entry": ["oxlint.config.mjs", "test/fixtures/project/step.mjs"]
+}
