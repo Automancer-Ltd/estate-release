@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
 import { build } from "esbuild"
 import { DeployConfig, Phase, phases, ReleaseOutput, type ReleaseConfig } from "../src/contract.ts"
+import { lineRedactor, secretsFrom } from "../src/redact.ts"
 import { fileStore } from "../src/store.ts"
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url))
@@ -661,6 +662,43 @@ test("listed job secrets and standard run metadata reach steps without entering 
     assert.ok(!execution.stderr.includes(value))
     assert.ok(!journal.includes(value))
   }
+})
+
+test("a step that echoes a listed credential cannot leak it to the journal, result, logs or notify", async t => {
+  for (const place of ["github-actions", "fleet"] as const) {
+    for (const behavior of [{}, { uploading: "refuse-secret" }]) {
+      const app = await project(t, place)
+      await writeFile(join(app.cwd, "notify"), "#!/bin/sh\ncat >> notifications.jsonl\n", { mode: 0o700 })
+      await app.configure({ pass_env: ["FIXTURE_STEP_TOKEN"], notify: "notify" })
+      await app.control({ leakSecret: true, behavior })
+      const refusing = "uploading" in behavior
+      const execution = app.run("ship")
+      const result = verdict(execution, refusing ? 10 : 0, refusing ? "refused" : "live")
+      assert.ok(result.release)
+      const journal = await readFile(join(app.cwd, ".release-records", `${result.release}.json`), "utf8")
+      const notices = await readFile(join(app.cwd, "notifications.jsonl"), "utf8").catch(() => "")
+      for (const text of [execution.stdout, execution.stderr, journal, notices]) {
+        assert.ok(!text.includes(app.env.FIXTURE_STEP_TOKEN), text)
+      }
+      assert.match(execution.stderr, /provider accepted token=\[redacted\]/)
+      assert.match(execution.stderr, /removed the value of FIXTURE_STEP_TOKEN from the (identify|upload) step's output/)
+      if (refusing) {
+        assert.equal(result.reason, "token-[redacted]-rejected")
+        assert.ok(notices.includes("token-[redacted]-rejected"))
+      } else {
+        assert.equal(result.artifact?.location, "https://artifacts.example/web.tgz?token=[redacted]")
+      }
+    }
+  }
+})
+
+test("a credential split across two stderr writes is still removed", () => {
+  const secrets = secretsFrom({ TOKEN: "abc/def+ghi=" }, ["TOKEN"])
+  let written = ""
+  const lines = lineRedactor(secrets, text => { written += text })
+  for (const chunk of ["one abc/d", "ef+ghi= two\nthree abc%2Fdef", "%2Bghi%3D", " four"]) lines.push(chunk)
+  lines.flush()
+  assert.equal(written, "one [redacted] two\nthree [redacted] four")
 })
 
 async function readUploadIssue(app: Awaited<ReturnType<typeof project>>, id: string) {

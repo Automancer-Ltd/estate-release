@@ -288,7 +288,15 @@ on stdin, followed by a newline.
   `"pass_env_prefixes": ["FLEET_WRAPPER_"]`. Each prefix passes every environment
   variable whose name starts with it. In GitHub Actions, additional variables
   such as `GITHUB_TOKEN` require a name in `pass_env`. Keep credentials and
-  private data out of step evidence and refusal text.
+  private data out of step evidence and refusal text. As a backstop, the
+  machine removes the value of every `pass_env` and `pass_env_prefixes`
+  variable from everything a step writes before it reaches the journal, the
+  workflow artifact, the JSON result, the notify payload or the logs. It
+  replaces the value, and its URL-encoded and JSON-escaped forms, with
+  `[redacted]` and prints a line naming the variable. Values shorter than
+  8 characters and the standard variables above are left alone. Later steps
+  receive the redacted evidence, so read a credential from the environment,
+  never from saved evidence.
 
 Exit 0 with a single response line. A read can return `done:false` while
 waiting for evidence. Exit 10 with
@@ -301,8 +309,8 @@ with a valid response is a named failure. A diagnostic object on stdout supplies
 usable diagnostic is supplied. A rehearsal probe exiting 75 must still return
 an empty or valid response. Other missing or malformed responses, signals, and
 per-command timeouts are crashes. The subprocess stdout limit is 64 KiB.
-Text a step writes to stderr goes to the command's stderr and stays out of the
-journal and JSON result.
+Text a step writes to stderr goes to the command's stderr, with listed
+credentials redacted, and stays out of the journal and JSON result.
 
 | Step | Evidence fields |
 | --- | --- |

@@ -43,6 +43,10 @@ if (controls.requireFleetEnv && (process.env.XDG_RUNTIME_DIR !== "/fixture/runti
   throw Error("Missing fleet environment")
 }
 
+// leakSecret makes a careless step echo its listed credential everywhere it can.
+const secret = controls.leakSecret ? process.env.FIXTURE_STEP_TOKEN : undefined
+if (secret) console.error(`provider accepted token=${secret}`)
+
 const reply = (evidence, done = true, pending) => writeSync(1, JSON.stringify({ done, pending, evidence }) + "\n")
 const diagnose = (code, reason, fix) => {
   writeSync(1, JSON.stringify({ reason, fix }) + "\n")
@@ -63,6 +67,7 @@ if (target === "temporary") process.exit(75)
 if (target === "temporary-diagnostic") diagnose(75, "provider-unavailable", "release rehearse")
 if (target === "failed-diagnostic") diagnose(1, "provider-error", "release rehearse")
 if (target === "refuse") diagnose(10, "fixture-refusal", "release rehearse")
+if (target === "refuse-secret") diagnose(10, `token-${secret}-rejected`, `rotate ${secret} and resume`)
 if (target === "invalid-json") {
   writeSync(1, "{not-json}\n")
   process.exit(0)
@@ -85,7 +90,8 @@ if (target === "pause") {
 if (state === "verifying" && controls.verifyDiagnostic) console.error("Fixture verification explanation")
 
 const results = {
-  identify: { commit: input.commit, digest: "sha256:fixture", location: "./artifact" },
+  identify: { commit: input.commit, digest: "sha256:fixture",
+    location: secret ? `https://artifacts.example/web.tgz?token=${encodeURIComponent(secret)}` : "./artifact" },
   plan: { hash: controls.planHash ?? "same-plan", change: "update", schema: "additive" },
   migrate: { migrations: ["add_example_column"] },
   upload: { deployments: { web: input.release } },
@@ -132,5 +138,7 @@ if ((mode === "check" && provider[flag] && (provider[poll] ?? 0) < pendingChecks
 if (input.rehearsal && mode === "check" && controls.rehearsalChecks?.[step] === "pending") reply({}, false, true)
 else if (input.rehearsal && mode === "check" && controls.rehearsalChecks?.[step] === "done") reply({})
 else if (mode === "check" && step === "upload" && controls.hideWrite) reply({}, false)
-else if (mode === "do" && step === "upload") reply({ deploymentId: input.release })
+else if (mode === "do" && step === "upload") {
+  reply({ deploymentId: input.release, ...(secret && { request: { headers: { authorization: `Bearer ${secret}` } } }) })
+}
 else reply(results[step], mode !== "check" || Boolean(provider[flag]))
