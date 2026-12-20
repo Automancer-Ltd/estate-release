@@ -27,6 +27,7 @@ export const ReleaseConfig = Schema.Struct({
   verify_minutes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 })),
   rehearsal_max_age_seconds: Schema.optional(Natural),
   notify: Schema.optional(Command),
+  detach: Schema.optional(Command),
   step_timeout_seconds: Schema.optional(Seconds),
   step_wait_seconds: Schema.optional(Schema.Struct({
     migrate: Schema.optional(Seconds),
