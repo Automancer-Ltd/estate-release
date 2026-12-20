@@ -4,16 +4,23 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Full candidate commit SHA for the disposable consumer
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -55,12 +62,27 @@ jobs:
       contents: read
       actions: read
     env:
-      FIXTURE: test/fixtures/project
-      JOURNAL: test/fixtures/project/.release-records
+      FIXTURE: fixture
+      JOURNAL: fixture/.release-records
     steps:
+      - name: Validate dispatch candidate
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+        run: '[[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate || github.sha }}
+          path: candidate
           persist-credentials: false
+      - name: Create disposable project
+        run: |
+          cp -R candidate/test/fixtures/project "$FIXTURE"
+          git -C "$FIXTURE" init -q
+          git -C "$FIXTURE" config user.name "Release fixture"
+          git -C "$FIXTURE" config user.email "fixture@example.invalid"
+          git -C "$FIXTURE" add .
+          git -C "$FIXTURE" commit -qm "Create disposable fixture"
 
       - name: Find a retained record on reruns
         if: github.run_attempt > 1
@@ -103,17 +125,20 @@ jobs:
           node-version: 24
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
+        working-directory: candidate
         timeout-minutes: 3
       - run: pnpm build
+        working-directory: candidate
       - run: launcher/test.sh
+        working-directory: candidate
 
-      - uses: ./
+      - uses: ./candidate
         id: plan
         with:
           command: plan
           project-directory: ${{ env.FIXTURE }}
           record-directory: ${{ env.JOURNAL }}
-      - uses: ./
+      - uses: ./candidate
         id: ship
         with:
           command: ship
@@ -121,7 +146,7 @@ jobs:
           record-directory: ${{ env.JOURNAL }}
       - name: Remove the workspace copy before verify
         run: mv "$JOURNAL" "$RUNNER_TEMP/shipped"
-      - uses: ./
+      - uses: ./candidate
         id: verify
         with:
           command: verify
@@ -134,7 +159,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ fromJSON(steps.ship.outputs.json || '{}').release }}
-        run: bash test/fixtures/download-release-record.sh "$RELEASE_ID" verified
+        run: bash candidate/test/fixtures/download-release-record.sh "$RELEASE_ID" verified
       - name: Check command results and the verified artifact
         env:
           PLAN: ${{ steps.plan.outputs.json }}
@@ -156,7 +181,7 @@ jobs:
         run: |
           printf '%s\n' '{"behavior":{"uploading":"failed-readback"}}' > "$FIXTURE/controls.json"
           : > "$FIXTURE/calls.jsonl"
-      - uses: ./
+      - uses: ./candidate
         id: failed
         continue-on-error: true
         with:
@@ -173,7 +198,7 @@ jobs:
           jq -e '.state == "failed" and .failedAt == "uploading" and .release != null' <<< "$FAILED"
           printf '%s\n' '{}' > "$FIXTURE/controls.json"
           mv "$JOURNAL" "$RUNNER_TEMP/interrupted"
-      - uses: ./
+      - uses: ./candidate
         id: resume
         with:
           command: resume
@@ -185,7 +210,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ fromJSON(steps.failed.outputs.json || '{}').release }}
-        run: bash test/fixtures/download-release-record.sh "$RELEASE_ID" live
+        run: bash candidate/test/fixtures/download-release-record.sh "$RELEASE_ID" live
       - name: Check resume adopted the write and uploaded the live record
         env:
           RESUME: ${{ steps.resume.outputs.json }}

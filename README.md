@@ -412,6 +412,12 @@ You can also restore a journal yourself and pass its `record-directory`.
 To test a candidate before it has published assets, check out its commit
 into the disposable consumer's workspace, build `dist/release.mjs` there,
 then point a local `uses: ./path/to/estate-release` step at that checkout.
+For this repository's release, `gh workflow run ci.yml --ref main -f
+candidate=<full-candidate-sha>` runs the maintained disposable consumer. It
+checks out that exact candidate, builds it, and exercises plan, ship, verify
+and recovery against a separate fake project. Start it as soon as the candidate
+exists, in parallel with candidate CI. Both must pass before `v1` moves. The
+tagged release still runs its own tests and publishes an attested bundle.
 
 ## Develop and publish
 
