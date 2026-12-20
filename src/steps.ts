@@ -133,10 +133,11 @@ function stepEnvironment(config: Config): StepEnvironment {
 }
 
 export async function notifyRelease(
-  cwd: string, config: Config, command: string, result: ReleaseOutput, resume: string, log: string | null,
+  cwd: string, config: Config, hook: string, result: ReleaseOutput, resume: string, log: string | null,
+  origin: { host: string; checkout: string; journal: string }, command: string,
 ) {
-  return Effect.runPromise(runCommand(cwd, command, "do", JSON.stringify({
-    ...result, event: result.state, resume, log,
+  return Effect.runPromise(runCommand(cwd, hook, "do", JSON.stringify({
+    ...result, event: result.state, resume, log, origin, command,
   }) + "\n", 30_000, stepEnvironment(config)).pipe(
     Effect.map(reply => {
       if ("timedOut" in reply || reply.code !== 0) return false
