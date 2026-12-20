@@ -6,6 +6,7 @@ import {
   StepInput, StepOutput, StepRefusal, UploadEvidence, VerifyEvidence,
   type IssuedWrite, type RehearsalProbe, type ReleaseConfig, type ReleaseOutput, type ReleaseRecord, type WritingStep,
 } from "./contract.ts"
+import { lineRedactor, redactText, secretsFrom, type Secret } from "./redact.ts"
 
 export class Refusal extends Schema.TaggedError<Refusal>()("Refusal", {
   reason: Schema.NonEmptyString,
@@ -52,18 +53,21 @@ const standardEnv = [
   "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA", "GITHUB_WORKSPACE",
 ]
 
-type CommandResult = { code: number | null; output: string } | { timedOut: true }
+type CommandResult = { code: number | null; output: string; redacted: string[] } | { timedOut: true }
+type StepEnvironment = { env: NodeJS.ProcessEnv; secrets: Secret[] }
 
+// Step output reaches the journal, the result and the logs only after listed credentials are removed.
 function runCommand(
-  cwd: string, command: string, mode: Mode, input: string, timeoutMs: number, env: NodeJS.ProcessEnv,
+  cwd: string, command: string, mode: Mode, input: string, timeoutMs: number, { env, secrets }: StepEnvironment,
 ) {
   return Effect.promise(signal => new Promise<CommandResult>((resolveResult, reject) => {
     const child = spawn(resolve(cwd, command), [mode], {
       cwd,
       detached: true,
       env,
-      stdio: ["pipe", "pipe", "inherit"],
+      stdio: ["pipe", "pipe", "pipe"],
     })
+    const diagnostics = lineRedactor(secrets, text => { process.stderr.write(text) })
     let bytes = 0
     let output = ""
     let problem: Error | undefined
@@ -84,6 +88,8 @@ function runCommand(
       stop(Error("Step timed out"))
     }, timeoutMs)
     signal.addEventListener("abort", onAbort, { once: true })
+    child.stderr.setEncoding("utf8")
+    child.stderr.on("data", (chunk: string) => { diagnostics.push(chunk) })
     child.stdout.setEncoding("utf8")
     child.stdout.on("data", (chunk: string) => {
       bytes += Buffer.byteLength(chunk)
@@ -99,22 +105,31 @@ function runCommand(
     child.on("close", code => {
       clearTimeout(timer)
       signal.removeEventListener("abort", onAbort)
+      diagnostics.flush()
       if (timedOut) resolveResult({ timedOut: true })
       else if (problem) reject(problem)
-      else resolveResult({ code, output })
+      else {
+        const { text, found } = redactText(output, secrets)
+        resolveResult({ code, output: text, redacted: found })
+      }
     })
     child.stdin.end(input)
   }))
 }
 
-function stepEnvironment(config: Config) {
-  const names = [...standardEnv, ...(config.pass_env ?? [])]
+const fleetEnv = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR"]
+
+function stepEnvironment(config: Config): StepEnvironment {
+  // Project-listed variables carry credentials; the standard ones are run metadata.
+  const listed = [...(config.pass_env ?? [])]
+  const names = [...standardEnv]
   if (config.runs_in === "fleet") {
-    names.push("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR")
+    names.push(...fleetEnv)
     const prefixes = config.pass_env_prefixes ?? []
-    names.push(...Object.keys(process.env).filter(name => prefixes.some(prefix => name.startsWith(prefix))))
+    listed.push(...Object.keys(process.env).filter(name => prefixes.some(prefix => name.startsWith(prefix))))
   }
-  return Object.fromEntries(names.map(name => [name, process.env[name]]))
+  const env = Object.fromEntries([...names, ...listed].map(name => [name, process.env[name]]))
+  return { env, secrets: secretsFrom(env, listed.filter(name => !names.includes(name))) }
 }
 
 export async function notifyRelease(
@@ -169,6 +184,10 @@ export function projectSteps(
     if (remaining <= 0) return yield* deadlineError(step)
     const invocationTimeout = step === "verify" && !rehearsal ? remaining : Math.min(callTimeout, remaining)
     const result = yield* runCommand(cwd, command, mode, `${input}\n`, invocationTimeout, env)
+    if (!("timedOut" in result) && result.redacted.length > 0) {
+      process.stderr.write(`release: removed the value of ${result.redacted.join(", ")} from the ${step} step's output. `
+        + "Keep credentials out of step output.\n")
+    }
     if ("timedOut" in result) {
       if (rehearsal) return yield* new ProbeCrash({ reason: `${step}-timed-out` })
       if (invocationTimeout < callTimeout || step === "verify") return yield* deadlineError(step)
