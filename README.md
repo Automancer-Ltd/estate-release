@@ -31,6 +31,15 @@ when its checksum file matches. The check needs `gh` signed in with
 `v0.1.0` to `v0.3.0` predate attestations and are pinned to their known
 hashes in the launcher instead.
 
+After the check passes, the launcher records the bundle's digest beside it.
+It runs a cached bundle only while the bundle still matches that digest. A
+copy cached by an older launcher has no record, so the launcher fetches and
+checks it again before running it. Offline, such a copy is refused with
+`release-assets-unavailable`; run once online to record it. A bundle started
+by an older launcher from the cache adds `"launcher": "outdated"` to its
+result and says on stderr where to get the current launcher. Replace that
+launcher with [launcher/release](launcher/release).
+
 ### In a workflow
 
 Set `runs_in` to `github-actions` and install Node.js 24 in the job. The action

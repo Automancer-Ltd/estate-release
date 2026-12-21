@@ -106,12 +106,15 @@ TEST_GH_SIGNED_IN=no RELEASE_MACHINE_REF=v1.2.7 \
   expect_refusal release-provenance-unverified 'Unverifiable release without a GitHub sign-in'
 mkdir -p assets/v1.2.8
 cat > assets/v1.2.8/release.mjs <<'BUNDLE'
-console.log(JSON.stringify({ launcherToken: process.env.ESTATE_RELEASE_GH_TOKEN ?? null, gh: process.env.GH_TOKEN ?? null }))
+console.log(JSON.stringify({
+  launcherToken: process.env.ESTATE_RELEASE_GH_TOKEN ?? null, gh: process.env.GH_TOKEN ?? null,
+  launcher: process.env.ESTATE_RELEASE_LAUNCHER ?? null,
+}))
 BUNDLE
 (cd assets/v1.2.8 && sha256sum release.mjs > SHA256SUMS)
 : > verify.log
 result=$(ESTATE_RELEASE_GH_TOKEN=dummy-token RELEASE_MACHINE_REF=v1.2.8 "$launcher" plan)
-[ "$result" = '{"launcherToken":null,"gh":null}' ]
+[ "$result" = '{"launcherToken":null,"gh":null,"launcher":"2"}' ]
 [ "$(cut -d'|' -f1 verify.log)" = dummy-token ]
 printf '%s\n' 'Action token reaches the provenance check and not the bundle'
 assets v0.3.0
@@ -121,6 +124,23 @@ RELEASE_MACHINE_REF=v0.3.0 expect_refusal release-provenance-unverified 'Legacy 
 ESTATE_RELEASE_TEST_ASSETS=$scratch/offline expect_run v1 'Offline with cache: local cache'
 ESTATE_RELEASE_TEST_ASSETS=$scratch/offline RELEASE_MACHINE_REF=v1.2.5 \
   expect_refusal release-assets-unavailable 'Offline without cache: absent fixture assets'
+# A bundle cached by an older launcher carries no record that its provenance was checked.
+cached=home/.cache/estate-release
+mkdir -p "$cached/v1.3.0"
+printf 'console.log(JSON.stringify({ref: "unchecked"}))\n' > "$cached/v1.3.0/release.mjs"
+ESTATE_RELEASE_TEST_ASSETS=$scratch/offline RELEASE_MACHINE_REF=v1.3.0 \
+  expect_refusal release-assets-unavailable 'Unchecked cached bundle from an older launcher is not run'
+assets v1.3.0
+: > verify.log
+RELEASE_MACHINE_REF=v1.3.0 expect_run v1.3.0 'Unchecked cached bundle is fetched and checked again'
+grep -q 'refs/tags/v1.3.0' verify.log
+# A checked bundle that changes in the cache is not run.
+printf '// changed\n' >> "$cached/v1.3.0/release.mjs"
+ESTATE_RELEASE_TEST_ASSETS=$scratch/offline RELEASE_MACHINE_REF=v1.3.0 \
+  expect_refusal release-assets-unavailable 'Changed cached bundle is not run'
+RELEASE_MACHINE_REF=v1.3.0 expect_run v1.3.0 'Changed cached bundle is fetched and checked again'
+ESTATE_RELEASE_TEST_ASSETS=$scratch/offline RELEASE_MACHINE_REF=v1.3.0 \
+  expect_run v1.3.0 'Checked cached bundle runs offline'
 
 mkdir bad-tools
 printf '#!/bin/sh\nexit 1\n' > bad-tools/timeout
