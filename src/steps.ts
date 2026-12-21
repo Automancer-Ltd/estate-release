@@ -117,7 +117,7 @@ function runCommand(
   }))
 }
 
-const fleetEnv = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR"]
+const fleetEnv = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR", "LANE_MACHINE_HOME"]
 
 function stepEnvironment(config: Config): StepEnvironment {
   // Project-listed variables carry credentials; the standard ones are run metadata.
