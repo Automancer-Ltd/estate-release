@@ -42,7 +42,7 @@ const decodeOutput = Schema.decodeUnknownOption(Schema.fromJsonString(StepOutput
 const decodeDiagnostic = Schema.decodeUnknownOption(Schema.fromJsonString(StepRefusal))
 
 const standardEnv = [
-  "PATH", "HOME", "TMPDIR", "LANG", "SYSTEMROOT", "CI",
+  "PATH", "HOME", "LANE_MACHINE_HOME", "TMPDIR", "LANG", "SYSTEMROOT", "CI",
   "GITHUB_ACTION", "GITHUB_ACTIONS", "GITHUB_ACTION_PATH", "GITHUB_ACTION_REPOSITORY",
   "GITHUB_ACTOR", "GITHUB_ACTOR_ID", "GITHUB_API_URL", "GITHUB_BASE_REF", "GITHUB_EVENT_NAME",
   "GITHUB_EVENT_PATH", "GITHUB_GRAPHQL_URL", "GITHUB_HEAD_REF", "GITHUB_JOB", "GITHUB_REF",

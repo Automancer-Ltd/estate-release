@@ -51,6 +51,11 @@ async function project(t: TestContext, place: "github-actions" | "fleet" = "gith
     GITHUB_RUN_ID: "1234",
     GH_CONFIG_DIR: "/fixture/gh-config",
     CI: "true",
+  } as NodeJS.ProcessEnv & {
+    FIXTURE_PRIVATE_MARKER: string
+    FIXTURE_STEP_TOKEN: string
+    FIXTURE_FLEET_VALUE: string
+    GITHUB_TOKEN: string
   }
   const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" })
   git("init", "--quiet", "--template=")
@@ -207,6 +212,24 @@ test("plan keeps a diagnostic on a named failure and falls back to plan without 
   const temporary = verdict(app.run("plan"), 75, "failed")
   assert.equal(temporary.reason, "identify-temporary")
   assert.equal(temporary.next, "release plan")
+})
+
+test("steps read a test vault from LANE_MACHINE_HOME when HOME points elsewhere", async t => {
+  const app = await project(t)
+  const machineHome = join(app.cwd, "agy-lane-home")
+  const otherHome = join(app.cwd, "other-home")
+  const wrapperPath = fileURLToPath(new URL("./fixtures/bwrun", import.meta.url))
+  await mkdir(machineHome, { recursive: true })
+  await mkdir(otherHome, { recursive: true })
+  await writeFile(join(machineHome, ".fixture-vault.json"), JSON.stringify({
+    FACTORY_TEST_ESTATE_RELEASE_SECRET: "fixture-only-dummy-value",
+  }))
+  app.env.LANE_MACHINE_HOME = machineHome
+  app.env.HOME = otherHome
+  app.env.PATH = `${join(wrapperPath, "..")}:${app.env.PATH}`
+  await app.control({ requireMachineHomeVault: true })
+
+  verdict(app.run("plan"), 0, "planned")
 })
 
 test("verification keeps a failed step's diagnostic while holding the release", async t => {
