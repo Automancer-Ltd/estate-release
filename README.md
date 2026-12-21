@@ -440,6 +440,20 @@ and recovery against a separate fake project. Start it as soon as the candidate
 exists, in parallel with candidate CI. Both must pass before `v1` moves. The
 tagged release still runs its own tests and publishes an attested bundle.
 
+To check a published pin, dispatch the same workflow with `published=<ref>`
+instead of `candidate`, where the ref is `v1`, a numbered tag such as
+`v1.3.0`, or the full commit SHA of a published release. A `uses:` step
+cannot take an expression for its ref, so the job cannot point the action at
+a dispatch input. Instead it checks out that ref and runs its own
+`launcher/release` against a disposable fake project pinned to the same ref,
+the same fallback the action takes when its checkout has no
+`dist/release.mjs`. It exercises plan, ship, verify, a refused ship and
+resume, then compares the cached bundle's digest with the published attested
+`release.mjs` and `SHA256SUMS` and proves a tampered cache entry is replaced.
+Pins whose launcher predates the verified-cache digest (before `v1.3.0`) run
+the same release flow but skip the tamper check with a notice. Use this
+dispatch instead of a throwaway `consumer/*` branch.
+
 ## Develop and publish
 
 - `pnpm install --frozen-lockfile` installs pinned dependencies.

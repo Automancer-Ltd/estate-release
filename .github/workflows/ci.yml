@@ -8,7 +8,11 @@ on:
     inputs:
       candidate:
         description: Full candidate commit SHA for the disposable consumer
-        required: true
+        required: false
+        type: string
+      published:
+        description: Published release ref for the pin consumer check (v1, a numbered tag, or a full commit SHA)
+        required: false
         type: string
 
 permissions:
@@ -56,6 +60,7 @@ jobs:
           "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=HEAD
 
   self-test:
+    if: github.event_name != 'workflow_dispatch' || inputs.candidate != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -224,3 +229,134 @@ jobs:
           jq -e --arg id "$RELEASE_ID" '.state == "live" and .release == $id' <<< "$RESUME"
           jq -e --arg id "$RELEASE_ID" '.state == "live" and .id == $id and .context.doIssued.upload.count == 1' "$RUNNER_TEMP/live/$RELEASE_ID.json"
           jq -es '[.[] | select(.step == "upload" and .rehearsal != true) | .mode] == ["check", "do", "check", "check"]' "$FIXTURE/calls.jsonl"
+
+  published-pin:
+    if: github.event_name == 'workflow_dispatch' && inputs.published != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      PUBLISHED: ${{ inputs.published }}
+      FIXTURE: fixture
+      LAUNCHER: ${{ github.workspace }}/published/launcher/release
+      ESTATE_RELEASE_GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Validate published ref
+        run: '[[ "$PUBLISHED" =~ ^(v1|v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]]'
+      # uses: does not accept expressions, so the job cannot point the action at
+      # a dispatch input. It checks out the published ref and runs that ref's
+      # own launcher, the same fallback the action takes when the checkout has
+      # no dist/release.mjs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.published }}
+          path: published
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+      - name: Create disposable project pinned to the published ref
+        run: |
+          cp -R published/test/fixtures/project "$FIXTURE"
+          git -C "$FIXTURE" init -q
+          git -C "$FIXTURE" config user.name "Release fixture"
+          git -C "$FIXTURE" config user.email "fixture@example.invalid"
+          node -e '
+            const { readFileSync, writeFileSync } = require("node:fs");
+            const path = "fixture/deploy.json";
+            const deploy = JSON.parse(readFileSync(path, "utf8"));
+            deploy.release.machine = process.env.PUBLISHED;
+            writeFileSync(path, JSON.stringify(deploy, null, 2) + "\n");
+          '
+          git -C "$FIXTURE" add .
+          git -C "$FIXTURE" commit -qm "Create disposable fixture"
+      - name: Exercise the launcher against the published bundle
+        working-directory: ${{ env.FIXTURE }}
+        run: |
+          set -euo pipefail
+
+          plan=$("$LAUNCHER" plan)
+          jq -e '.state == "planned" and .release == null' <<< "$plan"
+
+          ship=$("$LAUNCHER" ship)
+          jq -e '.state == "live" and .release != null' <<< "$ship"
+          ok_id=$(jq -er .release <<< "$ship")
+          verify=$("$LAUNCHER" verify "$ok_id")
+          jq -e --arg id "$ok_id" '.state == "verified" and .release == $id' <<< "$verify"
+
+          # A write that loses its readback fails the ship; the route then
+          # refuses a second ship until the interrupted release is resumed.
+          printf '%s\n' '{"behavior":{"uploading":"failed-readback"}}' > controls.json
+          : > calls.jsonl
+          code=0
+          failed=$("$LAUNCHER" ship) || code=$?
+          [ "$code" -eq 1 ]
+          jq -e '.state == "failed" and .failedAt == "uploading" and .release != null' <<< "$failed"
+          fail_id=$(jq -er .release <<< "$failed")
+
+          code=0
+          refused=$("$LAUNCHER" ship) || code=$?
+          [ "$code" -eq 10 ]
+          jq -e --arg id "$fail_id" '.state == "refused" and .reason == "resume-interrupted-release" and .release == $id' <<< "$refused"
+
+          printf '%s\n' '{}' > controls.json
+          resume=$("$LAUNCHER" resume "$fail_id")
+          jq -e --arg id "$fail_id" '.state == "live" and .release == $id' <<< "$resume"
+          verify_again=$("$LAUNCHER" verify "$fail_id")
+          jq -e --arg id "$fail_id" '.state == "verified" and .release == $id' <<< "$verify_again"
+          # Resume adopted the accepted write instead of issuing another do.
+          jq -es '[.[] | select(.step == "upload" and .rehearsal != true) | .mode] == ["check", "do", "check", "check"]' calls.jsonl
+      - name: Check the cached bundle digest against the published attested release
+        run: |
+          set -euo pipefail
+          entry="$HOME/.cache/estate-release/$PUBLISHED"
+          # v1 and commit pins are symlinks to the resolved numbered tag.
+          tag=$(readlink "$entry" 2>/dev/null || printf '%s' "$PUBLISHED")
+          bundle="$HOME/.cache/estate-release/$tag"
+          [ -f "$bundle/release.mjs" ]
+          cached=$(sha256sum "$bundle/release.mjs" | awk '{print $1}')
+          assets="$RUNNER_TEMP/published-assets"
+          mkdir -p "$assets"
+          base="https://github.com/Automancer-Ltd/estate-release/releases/download/$tag"
+          curl -fsSL --connect-timeout 5 --max-time 30 "$base/release.mjs" -o "$assets/release.mjs"
+          curl -fsSL --connect-timeout 5 --max-time 30 "$base/SHA256SUMS" -o "$assets/SHA256SUMS"
+          published=$(sha256sum "$assets/release.mjs" | awk '{print $1}')
+          [ "$cached" = "$published" ]
+          (cd "$assets" && sha256sum --check SHA256SUMS)
+          if [ -f "$bundle/verified" ]; then
+            [ "$cached" = "$(cat "$bundle/verified")" ]
+          else
+            echo "Pin $PUBLISHED uses a launcher from before the verified-cache digest; skipping that check."
+          fi
+          echo "Cached bundle for $tag matches the published attested release.mjs ($cached)"
+      - name: Replace a tampered cached bundle
+        working-directory: ${{ env.FIXTURE }}
+        run: |
+          set -euo pipefail
+          entry="$HOME/.cache/estate-release/$PUBLISHED"
+          tag=$(readlink "$entry" 2>/dev/null || printf '%s' "$PUBLISHED")
+          bundle="$HOME/.cache/estate-release/$tag"
+          if [ ! -f "$bundle/verified" ]; then
+            echo "Pin $PUBLISHED uses a launcher from before the verified-cache digest; tamper check skipped."
+            exit 0
+          fi
+          cp "$bundle/release.mjs" "$RUNNER_TEMP/genuine.mjs"
+          printf 'console.log("TAMPERED-CACHE-BUNDLE"); process.exit(42)\n' > "$bundle/release.mjs"
+          # The launcher must not run the tampered copy: it fetches, checks and
+          # replaces it before the bundle sees the command.
+          result=$("$LAUNCHER" plan)
+          jq -e '.state == "planned" and .release == null' <<< "$result"
+          cmp -s "$bundle/release.mjs" "$RUNNER_TEMP/genuine.mjs"
+          [ "$(sha256sum "$bundle/release.mjs" | awk '{print $1}')" = "$(cat "$bundle/verified")" ]
+          echo "Tampered cache entry was replaced by the checked published bundle."
+
+  dispatch-input:
+    if: github.event_name == 'workflow_dispatch' && inputs.candidate == '' && inputs.published == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: |
+          echo "Pass candidate=<full commit SHA> or published=<release ref, such as v1 or v1.3.0>"
+          exit 1
