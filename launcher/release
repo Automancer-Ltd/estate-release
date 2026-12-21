@@ -118,13 +118,24 @@ verify_provenance() {
   refuse release-provenance-unverified 'Sign in with gh auth login or set GH_TOKEN and rerun release. If it still refuses, the bundle was not built by the estate-release publish workflow: do not run it.'
 }
 
+# A cached bundle runs only while it matches the digest this launcher recorded
+# after the bundle passed the provenance check. Copies cached by older launchers,
+# or changed since, are fetched and checked again.
+verified() {
+  [ -f "$1/release.mjs" ] && [ -f "$1/verified" ] || return 1
+  sum=$(sha256sum "$1/release.mjs") || return 1
+  [ "${sum%% *}" = "$(cat "$1/verified")" ]
+}
+
 umask 077
+# Tells the bundle that it was started by a launcher that checks its cache.
+export ESTATE_RELEASE_LAUNCHER=2
 repo=Automancer-Ltd/estate-release
 root=$HOME/.cache/estate-release
 cache=$root/$ref
 test_assets=${ESTATE_RELEASE_TEST_ASSETS:-}
 tag=$ref
-if [ "$ref" != v1 ] && [ -f "$cache/release.mjs" ]; then
+if [ "$ref" != v1 ] && verified "$cache"; then
   exec node "$cache/release.mjs" "$@"
 fi
 if [ -z "$test_assets" ]; then
@@ -139,7 +150,7 @@ if [ -z "$test_assets" ]; then
             for (name in sha) if (name ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && sha[name] == commit) print name }
         ' | sort -Vr | sed -n '1p')
         [ -n "$tag" ] || missing
-      elif [ -f "$cache/release.mjs" ]; then
+      elif verified "$cache"; then
         exec node "$cache/release.mjs" "$@"
       else
         missing
@@ -149,13 +160,13 @@ if [ -z "$test_assets" ]; then
 fi
 
 dest=$root/$tag
-if [ ! -f "$dest/release.mjs" ] || { [ "$tag" != "$ref" ] && [ "$(readlink "$cache")" != "$tag" ]; }; then
+if ! verified "$dest" || { [ "$tag" != "$ref" ] && [ "$(readlink "$cache")" != "$tag" ]; }; then
   mkdir -p "$dest" || cache_error
   tmp=$(mktemp -d "$root/.download.XXXXXXXX") || cache_error
-  cleanup() { (cd "$tmp" && rm -f release.mjs SHA256SUMS link); rmdir "$tmp"; }
+  cleanup() { (cd "$tmp" && rm -f release.mjs SHA256SUMS verified link); rmdir "$tmp"; }
   trap cleanup 0
   trap 'exit 1' HUP INT TERM
-  if [ ! -f "$dest/release.mjs" ]; then
+  if ! verified "$dest"; then
     if [ -n "$test_assets" ]; then
       cp "$test_assets/$tag/release.mjs" "$test_assets/$tag/SHA256SUMS" "$tmp/" 2>/dev/null || missing
     else
@@ -171,7 +182,8 @@ if [ ! -f "$dest/release.mjs" ] || { [ "$tag" != "$ref" ] && [ "$(readlink "$cac
       [ "$actual" = "$expected" ] ||
       refuse release-hash-mismatch 'Use a published release ref with matching release.mjs and SHA256SUMS assets.'
     verify_provenance "${actual%% *}"
-    mv -f "$tmp/release.mjs" "$dest/release.mjs" || cache_error
+    printf '%s\n' "${actual%% *}" > "$tmp/verified" || cache_error
+    mv -f "$tmp/release.mjs" "$dest/release.mjs" && mv -f "$tmp/verified" "$dest/verified" || cache_error
   fi
   if [ "$tag" != "$ref" ]; then
     ln -s "$tag" "$tmp/link" || cache_error

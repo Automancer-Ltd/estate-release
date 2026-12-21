@@ -36,6 +36,11 @@ const Runtime = Schema.Struct({
   RELEASE_JOURNAL_DIR: Schema.optional(Schema.NonEmptyString),
 })
 const MACHINE_VERSION = packageJson.version
+// Only the launcher caches bundles here. One that does not say it checks its cache
+// may have started a copy whose build provenance was never checked.
+const outdatedLauncher = fileURLToPath(import.meta.url).includes("/.cache/estate-release/")
+  && !(Number(process.env.ESTATE_RELEASE_LAUNCHER) >= 2)
+const LAUNCHER_URL = "https://github.com/Automancer-Ltd/estate-release/blob/v1/launcher/release"
 const usage = "release plan"
 const refuse = (reason: string, next = usage): never => { throw new Refusal({ reason, next }) }
 
@@ -162,6 +167,7 @@ function output(store: ReleaseStore["name"], record?: ReleaseRecord, state?: Rel
     ...(record?.context.plan && { plan: record.context.plan }),
     ...(record?.context.artifact && { artifact: record.context.artifact }),
     ...(record?.context.rehearsalProbes && { rehearsalProbes: record.context.rehearsalProbes }),
+    ...(outdatedLauncher && { launcher: "outdated" as const }),
   }
 }
 
@@ -598,6 +604,10 @@ async function main() {
 }
 
 function printResult(result: ReleaseOutput, code: number) {
+  if (outdatedLauncher) {
+    process.stderr.write("release: this machine's release launcher runs cached bundles without checking "
+      + `their build provenance. Replace it with ${LAUNCHER_URL}\n`)
+  }
   process.stdout.write(`${Schema.encodeSync(Schema.fromJsonString(ReleaseOutput))(result)}\n`)
   process.exitCode = code
 }

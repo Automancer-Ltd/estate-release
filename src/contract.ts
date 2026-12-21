@@ -235,6 +235,7 @@ export const ReleaseOutput = Schema.Struct({
   plan: Schema.optional(PlanEvidence),
   artifact: Schema.optional(Artifact),
   rehearsalProbes: Schema.optional(RehearsalProbes),
+  launcher: Schema.optional(Schema.Literal("outdated")),
 })
 export type ReleaseOutput = typeof ReleaseOutput.Type
 export const LIVE_CEILING_MS = 600_000
