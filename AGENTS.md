@@ -28,7 +28,11 @@ See [README.md](README.md) for the step protocol and release procedure.
    --source-ref refs/tags/<tag>`, and use the numbered pin in the disposable
    consumer.
 4. Move `v1` with `git push --force origin <candidate-sha>:refs/tags/v1`. Read
-   the tag back and run the disposable consumer with `v1`. Keep the numbered
+   the tag back and run the published-pin consumer:
+   `gh workflow run ci.yml --ref main -f published=v1`. It checks out the
+   published ref, runs its launcher against a disposable fake project, and
+   verifies the cached bundle against the attested release assets. Do not
+   create a throwaway `consumer/*` branch for this. Keep the numbered
    tag and its release fixed. `deploy.json` points to the live `v1` revision.
 
 To roll back, use the same push with the previous SHA and read `v1` back.
