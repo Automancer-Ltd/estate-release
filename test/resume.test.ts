@@ -216,7 +216,7 @@ test("plan keeps a diagnostic on a named failure and falls back to plan without 
 })
 
 test("steps read a test vault from LANE_MACHINE_HOME when HOME points elsewhere", async t => {
-  const app = await project(t)
+  const app = await project(t, "fleet")
   const machineHome = join(app.cwd, "agy-lane-home")
   const otherHome = join(app.cwd, "other-home")
   const wrapperPath = fileURLToPath(new URL("./fixtures/bwrun", import.meta.url))
