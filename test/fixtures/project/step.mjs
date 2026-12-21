@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs"
 import { basename } from "node:path"
 
@@ -43,6 +44,16 @@ if (controls.requireFleetEnv && (process.env.XDG_RUNTIME_DIR !== "/fixture/runti
   || process.env.LANE_MACHINE_HOME !== "/fixture/machine-home"
   || process.env.FIXTURE_FLEET_VALUE !== "synthetic-fleet-value")) {
   throw Error("Missing fleet environment")
+}
+if (controls.requireMachineHomeVault) {
+  if (!process.env.LANE_MACHINE_HOME || process.env.HOME === process.env.LANE_MACHINE_HOME) {
+    throw Error("Missing separate lane machine home")
+  }
+  const result = execFileSync("bwrun", [
+    "FACTORY_TEST_SECRET=FACTORY_TEST_ESTATE_RELEASE_SECRET", "--", process.execPath, "-e",
+    "if (process.env.FACTORY_TEST_SECRET !== 'fixture-only-dummy-value') process.exit(1)",
+  ], { encoding: "utf8" })
+  if (result !== "") throw Error("Unexpected bwrun output")
 }
 
 // leakSecret makes a careless step echo its listed credential everywhere it can.
