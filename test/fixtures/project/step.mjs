@@ -35,11 +35,13 @@ appendFileSync("calls.jsonl", JSON.stringify({
 if (process.env.FIXTURE_PRIVATE_MARKER || process.env.GITHUB_TOKEN) throw Error("Inherited an unlisted variable")
 if (controls.requireEnv && (process.env.FIXTURE_STEP_TOKEN !== "synthetic-listed-value"
   || process.env.GITHUB_RUN_ID !== "1234" || process.env.CI !== "true"
-  || process.env.XDG_RUNTIME_DIR || process.env.DBUS_SESSION_BUS_ADDRESS || process.env.FIXTURE_FLEET_VALUE)) {
+  || process.env.XDG_RUNTIME_DIR || process.env.DBUS_SESSION_BUS_ADDRESS
+  || process.env.LANE_MACHINE_HOME || process.env.FIXTURE_FLEET_VALUE)) {
   throw Error("Missing project environment or GitHub run metadata")
 }
 if (controls.requireFleetEnv && (process.env.XDG_RUNTIME_DIR !== "/fixture/runtime"
   || process.env.DBUS_SESSION_BUS_ADDRESS !== "unix:path=/fixture/bus"
+  || process.env.LANE_MACHINE_HOME !== "/fixture/machine-home"
   || process.env.FIXTURE_FLEET_VALUE !== "synthetic-fleet-value")) {
   throw Error("Missing fleet environment")
 }
@@ -72,6 +74,12 @@ if (input.rehearsal && (!input.evidence.read_live?.services.web || input.issued 
 if (controls.ghConfigDir !== undefined && controls.ghConfigDir !== (process.env.GH_CONFIG_DIR ?? null)) {
   throw Error("Unexpected GitHub CLI configuration directory")
 }
+if (controls.laneMachineHome !== undefined && controls.laneMachineHome !== (process.env.LANE_MACHINE_HOME ?? null)) {
+  throw Error("Unexpected lane machine home")
+}
+if (step === "identify" && controls.echoLaneMachineHome) {
+  console.error(`lane-home=${process.env.LANE_MACHINE_HOME}`)
+}
 const phase = state === "plan" ? { identify: "identifying", plan: "planning" }[step] : state
 const target = controls.behavior?.[phase]
 if (target === "temporary") process.exit(75)
@@ -102,7 +110,8 @@ if (state === "verifying" && controls.verifyDiagnostic) console.error("Fixture v
 
 const results = {
   identify: { commit: input.commit, digest: "sha256:fixture",
-    location: secret ? `https://artifacts.example/web.tgz?token=${encodeURIComponent(secret)}` : "./artifact" },
+    location: secret ? `https://artifacts.example/web.tgz?token=${encodeURIComponent(secret)}`
+      : controls.echoLaneMachineHome ? process.env.LANE_MACHINE_HOME : "./artifact" },
   plan: { hash: controls.planHash ?? "same-plan", change: "update", schema: "additive" },
   migrate: { migrations: ["add_example_column"] },
   upload: { deployments: { web: input.release } },

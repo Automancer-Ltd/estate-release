@@ -47,6 +47,7 @@ async function project(t: TestContext, place: "github-actions" | "fleet" = "gith
     FIXTURE_FLEET_VALUE: "synthetic-fleet-value",
     XDG_RUNTIME_DIR: "/fixture/runtime",
     DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus",
+    LANE_MACHINE_HOME: "/fixture/machine-home",
     GITHUB_TOKEN: "synthetic-unlisted-token",
     GITHUB_RUN_ID: "1234",
     GH_CONFIG_DIR: "/fixture/gh-config",
@@ -475,6 +476,24 @@ test("GH_CONFIG_DIR reaches fleet steps only when set", async t => {
 
   const actions = await project(t)
   await actions.control({ ghConfigDir: null })
+  verdict(actions.run("plan"), 0, "planned")
+})
+
+test("LANE_MACHINE_HOME reaches fleet steps unredacted only when set", async t => {
+  const fleet = await project(t, "fleet")
+  await fleet.control({ laneMachineHome: fleet.env.LANE_MACHINE_HOME, echoLaneMachineHome: true })
+  const execution = fleet.run("plan")
+  const result = verdict(execution, 0, "planned")
+  assert.equal(result.artifact?.location, fleet.env.LANE_MACHINE_HOME)
+  assert.match(execution.stderr, /lane-home=\/fixture\/machine-home/)
+  assert.doesNotMatch(execution.stderr, /removed the value of LANE_MACHINE_HOME/)
+
+  delete (fleet.env as NodeJS.ProcessEnv).LANE_MACHINE_HOME
+  await fleet.control({ laneMachineHome: null })
+  verdict(fleet.run("plan"), 0, "planned")
+
+  const actions = await project(t)
+  await actions.control({ laneMachineHome: null })
   verdict(actions.run("plan"), 0, "planned")
 })
 
