@@ -293,7 +293,7 @@ on stdin, followed by a newline.
   Steps also inherit `PATH`, `HOME`, `TMPDIR`, `LANG`, `SYSTEMROOT`, `CI`,
   and standard GitHub run metadata such as `GITHUB_RUN_ID`, `GITHUB_SHA`,
   and `GITHUB_REPOSITORY`. Fleet steps also inherit `XDG_RUNTIME_DIR`,
-  `DBUS_SESSION_BUS_ADDRESS`, and `GH_CONFIG_DIR` when set. Use the optional
+  `DBUS_SESSION_BUS_ADDRESS`, `GH_CONFIG_DIR`, and `LANE_MACHINE_HOME` when set. Use the optional
   `pass_env_prefixes` list for fleet wrapper tools that need their own variables, for example
   `"pass_env_prefixes": ["FLEET_WRAPPER_"]`. Each prefix passes every environment
   variable whose name starts with it. In GitHub Actions, additional variables
