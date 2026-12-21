@@ -143,6 +143,7 @@ function candidate(
 
 function output(store: ReleaseStore["name"], record?: ReleaseRecord, state?: ReleaseOutput["state"]): ReleaseOutput {
   const failure = record?.context.failure
+  const superseded = record?.context.supersededBy !== undefined
   const notify = record?.context.notifications?.[state ?? record.state]
   return {
     release: record?.id ?? null,
@@ -150,12 +151,12 @@ function output(store: ReleaseStore["name"], record?: ReleaseRecord, state?: Rel
     commit: record?.commit ?? null,
     state: state ?? record?.state ?? "refused",
     failedAt: failure?.at ?? null,
-    reason: failure?.reason ?? null,
-    retrySafe: Boolean(failure && failure.kind !== "refused"),
+    reason: superseded ? "superseded" : failure?.reason ?? null,
+    retrySafe: superseded ? false : Boolean(failure && failure.kind !== "refused"),
     toLiveMs: record?.toLiveMs ?? null,
     overCeiling: record?.overCeiling ?? false,
     store,
-    next: failure?.next ?? (record?.state === "live" ? `release verify ${record.id}` : null),
+    next: superseded ? "release ship" : failure?.next ?? (record?.state === "live" ? `release verify ${record.id}` : null),
     ...(notify && { notify }),
     ...(record?.context.preflight && { preflight: record.context.preflight }),
     ...(record?.context.plan && { plan: record.context.plan }),
