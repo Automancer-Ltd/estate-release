@@ -36,10 +36,27 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 3
-      # A tag can point at a commit main CI never ran, so the publish job
-      # re-proves the tagged tree before it builds and attests the bundle.
-      - run: pnpm check
-      - run: pnpm test
+      # Reuse a green CI check on the exact tagged SHA instead of running
+      # pnpm check/test twice; if the tag points at an untested SHA, prove it here.
+      - name: Check whether exact-SHA CI already passed
+        id: ci-proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          passed="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&status=completed&per_page=20" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success" and (.event == "push" or .event == "pull_request"))] | length' 2>/dev/null || echo 0)"
+          if [[ "${passed:-0}" -gt 0 ]]; then
+            echo "reuse=true" >> "$GITHUB_OUTPUT"
+            echo "Reusing green exact-SHA CI proof for $SHA ($passed matching run(s))."
+          else
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.ci-proof.outputs.reuse != 'true'
+        run: pnpm check
+      - if: steps.ci-proof.outputs.reuse != 'true'
+        run: pnpm test
       - run: pnpm build
       - run: launcher/test.sh
       - name: Attest the bundle's build provenance
