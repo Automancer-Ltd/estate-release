@@ -303,8 +303,12 @@ on stdin, followed by a newline.
   machine removes the value of every `pass_env` and `pass_env_prefixes`
   variable from everything a step writes before it reaches the journal, the
   workflow artifact, the JSON result, the notify payload or the logs. It
-  replaces the value, and its URL-encoded and JSON-escaped forms, with
-  `[redacted]` and prints a line naming the variable. Values shorter than
+  replaces the value and its URL-encoded, form-encoded, JSON-escaped and
+  Base64 forms with `[redacted]`. Both standard and URL-safe Base64 work,
+  with or without padding. If an HTTP Basic credential contains a listed
+  value, the machine masks the whole encoded username and password. It
+  also checks these forms inside URL query parameters. When it removes
+  a value from stdout it names the variable on stderr. Values shorter than
   8 characters and the standard variables above are left alone. Later steps
   receive the redacted evidence, so read a credential from the environment,
   never from saved evidence.

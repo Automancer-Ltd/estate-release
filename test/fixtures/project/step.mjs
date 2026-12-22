@@ -57,7 +57,18 @@ if (controls.requireMachineHomeVault) {
 }
 
 // leakSecret makes a careless step echo its listed credential everywhere it can.
-const secret = controls.leakSecret ? process.env.FIXTURE_STEP_TOKEN : undefined
+const credential = controls.leakSecret ? process.env.FIXTURE_STEP_TOKEN : undefined
+function encodedCredentials(value) {
+  const bytes = Buffer.from(value)
+  const base64 = bytes.toString("base64")
+  const url = bytes.toString("base64url")
+  return [
+    new URLSearchParams({ token: value }).toString().slice("token=".length),
+    base64, base64.replace(/=+$/, ""), url, url.padEnd(base64.length, "="),
+    "Basic " + Buffer.from("test-user:" + value).toString("base64"),
+  ].join(" | ")
+}
+const secret = controls.leakSecret === "encoded" ? encodedCredentials(credential) : credential
 if (secret) console.error(`provider accepted token=${secret}`)
 
 const reply = (evidence, done = true, pending) => writeSync(1, JSON.stringify({ done, pending, evidence }) + "\n")
