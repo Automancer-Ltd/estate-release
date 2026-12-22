@@ -760,6 +760,26 @@ test("a step that echoes a listed credential cannot leak it to the journal, resu
   }
 })
 
+test("encoded credentials stay out of refusal details, workflow records, logs and notifications", async t => {
+  const app = await project(t)
+  app.env.FIXTURE_STEP_TOKEN = "fake >>>? dummy!!"
+  await writeFile(join(app.cwd, "notify"), "#!/bin/sh\ncat > notice.json\n", { mode: 0o700 })
+  await app.configure({ pass_env: ["FIXTURE_STEP_TOKEN"], notify: "notify" })
+  await app.control({ leakSecret: "encoded", behavior: { uploading: "refuse-secret" } })
+  const execution = app.run("ship")
+  const result = verdict(execution, 10, "refused")
+  const masked = "[redacted] | [redacted] | [redacted] | [redacted] | [redacted] | Basic [redacted]"
+  assert.equal(result.reason, `token-${masked}-rejected`)
+  const records = execution.stderr.split("\n").filter(line => line.startsWith("RELEASE_RECORD_JSON="))
+  const diagnostics = execution.stderr.split("\n").filter(line => line.startsWith("provider accepted"))
+  const journal = await readFile(join(app.cwd, ".release-records", `${result.release}.json`), "utf8")
+  const notice = await readFile(join(app.cwd, "notice.json"), "utf8")
+  for (const text of [execution.stdout, journal, records.join("\n"), diagnostics.join("\n"), notice]) {
+    assert.ok(text.includes(masked))
+    assert.doesNotMatch(text, /ZmFrZSA|dGVzdC11c2Vy|fake\+/)
+  }
+})
+
 test("a credential split across two stderr writes is still removed", () => {
   const secrets = secretsFrom({ TOKEN: "abc/def+ghi=" }, ["TOKEN"])
   let written = ""
@@ -767,6 +787,23 @@ test("a credential split across two stderr writes is still removed", () => {
   for (const chunk of ["one abc/d", "ef+ghi= two\nthree abc%2Fdef", "%2Bghi%3D", " four"]) lines.push(chunk)
   lines.flush()
   assert.equal(written, "one [redacted] two\nthree [redacted] four")
+})
+
+test("stderr masks split Basic credentials and padding without hiding unrelated messages", () => {
+  const value = "dummy\r\ncredential"
+  const secrets = secretsFrom({ TOKEN: value }, ["TOKEN"])
+  const unrelated = "Basic YXBwOm90aGVy"
+  const header = "bAsIc " + Buffer.from("app:" + value).toString("base64")
+  const encoded = Buffer.from(value).toString("base64")
+  const message = `${header}\n${encoded}\n${value}\n${unrelated}\nBasic %invalid`
+  for (let split = 1; split < message.length; split++) {
+    let written = ""
+    const lines = lineRedactor(secrets, text => { written += text })
+    lines.push(message.slice(0, split))
+    lines.push(message.slice(split))
+    lines.flush()
+    assert.equal(written, `bAsIc [redacted]\n[redacted]\n[redacted]\n${unrelated}\nBasic %invalid`)
+  }
 })
 
 async function readUploadIssue(app: Awaited<ReturnType<typeof project>>, id: string) {
