@@ -120,12 +120,18 @@ function runCommand(
 const fleetEnv = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR", "LANE_MACHINE_HOME",
   "LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS", "LANE_MACHINE_XDG_RUNTIME_DIR"]
 
+// A lane points git at its own credential helper through this variable. Without it, git
+// falls back to the machine's keyring and a release step's `git fetch` can hang. Its value
+// can name a helper, so it is redacted like a listed value rather than passed as run metadata.
+const fleetListedEnv = ["GIT_CONFIG_PARAMETERS"]
+
 function stepEnvironment(config: Config): StepEnvironment {
   // Project-listed variables carry credentials; the standard ones are run metadata.
   const listed = [...(config.pass_env ?? [])]
   const names = [...standardEnv]
   if (config.runs_in === "fleet") {
     names.push(...fleetEnv)
+    listed.push(...fleetListedEnv)
     const prefixes = config.pass_env_prefixes ?? []
     listed.push(...Object.keys(process.env).filter(name => prefixes.some(prefix => name.startsWith(prefix))))
   }

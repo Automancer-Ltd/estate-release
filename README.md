@@ -294,8 +294,9 @@ on stdin, followed by a newline.
   and standard GitHub run metadata such as `GITHUB_RUN_ID`, `GITHUB_SHA`,
   and `GITHUB_REPOSITORY`. Fleet steps also inherit `XDG_RUNTIME_DIR`,
   `DBUS_SESSION_BUS_ADDRESS`, `GH_CONFIG_DIR`, `LANE_MACHINE_HOME`,
-  `LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS`, and `LANE_MACHINE_XDG_RUNTIME_DIR` when set. Use the optional
-  `pass_env_prefixes` list for fleet wrapper tools that need their own variables, for example
+  `LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS`, and `LANE_MACHINE_XDG_RUNTIME_DIR` when set. Fleet steps also
+  inherit `GIT_CONFIG_PARAMETERS` when set, which a lane uses to point git at its own credential helper. Its
+  value is redacted like a listed value. Use the optional `pass_env_prefixes` list for fleet wrapper tools that need their own variables, for example
   `"pass_env_prefixes": ["FLEET_WRAPPER_"]`. Each prefix passes every environment
   variable whose name starts with it. In GitHub Actions, additional variables
   such as `GITHUB_TOKEN` require a name in `pass_env`. Keep credentials and
