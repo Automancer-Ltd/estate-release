@@ -63,7 +63,9 @@ for delay in "${delays[@]}"; do
   fi
 
   zip_file="$tmp_dir/artifact.zip"
-  if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts/$best_id/zip" > "$zip_file" 2>/dev/null \
+  # The zip endpoint is keyed by artifact ID alone, not by run:
+  # GET /repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip
+  if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$best_id/zip" > "$zip_file" 2>/dev/null \
     && [[ -s "$zip_file" ]] \
     && unzip -o -q "$zip_file" -d "$out_dir" \
     && compgen -G "$out_dir/rel_*.json" >/dev/null; then

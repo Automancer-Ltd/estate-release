@@ -59,6 +59,12 @@ for arg in "$@"; do
   esac
 done
 if [[ "$url" == *"/zip" ]]; then
+  # The real zip endpoint is actions/artifacts/<id>/zip, not
+  # actions/runs/<run>/artifacts/<id>/zip; reject the run-scoped form.
+  if [[ ! "$url" =~ /actions/artifacts/[0-9]+/zip$ ]]; then
+    printf 'gh: Not Found (HTTP 404)\n' >&2
+    exit 1
+  fi
   id="\${url%%/zip}"
   id="\${id##*/}"
   cat "$GH_STUB_STATE/zips/$id.zip"
