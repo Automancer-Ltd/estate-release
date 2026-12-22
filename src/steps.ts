@@ -157,14 +157,12 @@ export function projectSteps(
   const callTimeout = (config.step_timeout_seconds ?? 120) * 1000
   const backoff = Schedule.exponential(config.retry_delay_ms ?? 1000)
   const deadlineError = (step: Step) => new Temporary({ reason: `${step}-deadline-expired` })
-  const call = Effect.fn("release.step")(function* (
-    step: Step, mode: Mode, attempt: number, deadline: number,
-    { issued, rehearsal }: { issued?: IssuedWrite; rehearsal?: true } = {},
+
+  function stepInput(
+    step: Step, attempt: number, { issued, rehearsal }: { issued?: IssuedWrite; rehearsal?: true } = {},
   ) {
-    const command = config.steps[step]
-    if (!command) return yield* Effect.die(Error("Step command is absent"))
     const live = step === "verify" && !rehearsal ? context.live : context.rollbackPoint ?? context.rehearsalLive
-    const input = yield* Schema.encodeEffect(Schema.fromJsonString(StepInput))({
+    return Schema.encodeEffect(Schema.fromJsonString(StepInput))({
       release: record.id,
       project: record.project,
       env: record.env,
@@ -182,6 +180,77 @@ export function projectSteps(
       issued,
       rehearsal,
     }).pipe(Effect.orDie)
+  }
+
+  function timedOutResult(step: Step, rehearsal: true | undefined, invocationTimeout: number) {
+    return Effect.gen(function* () {
+      if (rehearsal) return yield* new ProbeCrash({ reason: `${step}-timed-out` })
+      if (invocationTimeout < callTimeout || step === "verify") return yield* deadlineError(step)
+      return yield* Effect.die(Error("Step timed out"))
+    })
+  }
+
+  type StepResponse = { code: number | null; output: string }
+
+  function responseParts({ code, output }: StepResponse) {
+    const line = output.replace(/\r?\n$/, "")
+    const multiline = line.includes("\n") || line.includes("\r")
+    const diagnostic = code !== 0 && code !== null && !multiline ? decodeDiagnostic(line).valueOrUndefined : undefined
+    return { line, multiline, diagnostic }
+  }
+
+  function interpretRehearsal(step: Step, response: StepResponse) {
+    return Effect.gen(function* () {
+      const { code } = response
+      if (code === null) return yield* new ProbeCrash({ reason: `${step}-terminated-by-signal` })
+      const invalid = new ProbeCrash({ reason: `${step}-invalid-response` })
+      const { line, multiline, diagnostic } = responseParts(response)
+      if (multiline) return yield* invalid
+      const decoded = decodeOutput(line).valueOrUndefined
+      if (code === 10) {
+        if (!diagnostic) return yield* invalid
+        return yield* new Refusal({ reason: diagnostic.reason, next: diagnostic.fix })
+      }
+      if (code === 75 && (line === "" || diagnostic || decoded)) {
+        return yield* new Temporary({ reason: diagnostic?.reason ?? `${step}-temporary`, next: diagnostic?.fix })
+      }
+      if (code !== 0 && (diagnostic || decoded)) {
+        return yield* new StepFailure({ reason: diagnostic?.reason ?? `${step}-exit-${code}`, next: diagnostic?.fix })
+      }
+      if (code === 0 && decoded) return decoded
+      return yield* invalid
+    })
+  }
+
+  function interpretLive(step: Step, response: StepResponse) {
+    return Effect.gen(function* () {
+      const { code } = response
+      const { line, multiline, diagnostic } = responseParts(response)
+      if (code === 75) {
+        return yield* new Temporary({ reason: diagnostic?.reason ?? `${step}-temporary`, next: diagnostic?.fix })
+      }
+      if (multiline) {
+        return yield* Effect.die(Error("Step wrote more than one output line"))
+      }
+      if (code === 10) {
+        const refusal = diagnostic ?? parseRefusal(line)
+        return yield* new Refusal({ reason: refusal.reason, next: refusal.fix })
+      }
+      if (code === 0) return parseOutput(line)
+      // A failing process must speak the protocol. Signals and malformed output are crashes.
+      if (code === null) return yield* Effect.die(Error("Step terminated by signal"))
+      if (!diagnostic) parseOutput(line)
+      return yield* new StepFailure({ reason: diagnostic?.reason ?? `${step}-exit-${code}`, next: diagnostic?.fix })
+    })
+  }
+
+  const call = Effect.fn("release.step")(function* (
+    step: Step, mode: Mode, attempt: number, deadline: number,
+    { issued, rehearsal }: { issued?: IssuedWrite; rehearsal?: true } = {},
+  ) {
+    const command = config.steps[step]
+    if (!command) return yield* Effect.die(Error("Step command is absent"))
+    const input = yield* stepInput(step, attempt, { issued, rehearsal })
     const remaining = deadline - performance.now()
     if (remaining <= 0) return yield* deadlineError(step)
     const invocationTimeout = step === "verify" && !rehearsal ? remaining : Math.min(callTimeout, remaining)
@@ -190,49 +259,9 @@ export function projectSteps(
       process.stderr.write(`release: removed the value of ${result.redacted.join(", ")} from the ${step} step's output. `
         + "Keep credentials out of step output.\n")
     }
-    if ("timedOut" in result) {
-      if (rehearsal) return yield* new ProbeCrash({ reason: `${step}-timed-out` })
-      if (invocationTimeout < callTimeout || step === "verify") return yield* deadlineError(step)
-      return yield* Effect.die(Error("Step timed out"))
-    }
-    const { code, output } = result
-    const line = output.replace(/\r?\n$/, "")
-    const multiline = line.includes("\n") || line.includes("\r")
-    const diagnostic = code !== 0 && code !== null && !multiline ? decodeDiagnostic(line).valueOrUndefined : undefined
-    if (rehearsal) {
-      if (code === null) return yield* new ProbeCrash({ reason: `${step}-terminated-by-signal` })
-      const invalid = new ProbeCrash({ reason: `${step}-invalid-response` })
-      if (multiline) return yield* invalid
-      const response = decodeOutput(line).valueOrUndefined
-      if (code === 10) {
-        if (!diagnostic) return yield* invalid
-        return yield* new Refusal({ reason: diagnostic.reason, next: diagnostic.fix })
-      }
-      if (code === 75 && (line === "" || diagnostic || response)) {
-        return yield* new Temporary({ reason: diagnostic?.reason ?? `${step}-temporary`, next: diagnostic?.fix })
-      }
-      if (code !== 0 && (diagnostic || response)) {
-        return yield* new StepFailure({ reason: diagnostic?.reason ?? `${step}-exit-${code}`, next: diagnostic?.fix })
-      }
-      if (code === 0 && response) return response
-      return yield* invalid
-    }
-    if (code === 75) {
-      return yield* new Temporary({ reason: diagnostic?.reason ?? `${step}-temporary`, next: diagnostic?.fix })
-    }
-
-    if (multiline) {
-      return yield* Effect.die(Error("Step wrote more than one output line"))
-    }
-    if (code === 10) {
-      const refusal = diagnostic ?? parseRefusal(line)
-      return yield* new Refusal({ reason: refusal.reason, next: refusal.fix })
-    }
-    if (code === 0) return parseOutput(line)
-    // A failing process must speak the protocol. Signals and malformed output are crashes.
-    if (code === null) return yield* Effect.die(Error("Step terminated by signal"))
-    if (!diagnostic) parseOutput(line)
-    return yield* new StepFailure({ reason: diagnostic?.reason ?? `${step}-exit-${code}`, next: diagnostic?.fix })
+    if ("timedOut" in result) return yield* timedOutResult(step, rehearsal, invocationTimeout)
+    if (rehearsal) return yield* interpretRehearsal(step, result)
+    return yield* interpretLive(step, result)
   })
 
   const attemptStep = <A>(
