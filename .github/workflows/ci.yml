@@ -90,41 +90,27 @@ jobs:
           git -C "$FIXTURE" add .
           git -C "$FIXTURE" commit -qm "Create disposable fixture"
 
+      # Uploads are uniquely named per invocation, so the retained record
+      # is found by listing the run's artifacts and downloading the newest
+      # release-record* artifact with the same restore helper the action uses.
       - name: Find a retained record on reruns
         if: github.run_attempt > 1
         id: prior
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          retained=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=release-record" \
-            --jq '.artifacts | any(.expired == false)')
+          retained=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false and (.name | startswith("release-record")))] | length > 0')
           echo "retained=$retained" >> "$GITHUB_OUTPUT"
-      - name: Probe the default artifact lookup on a rerun
-        if: steps.prior.outputs.retained == 'true'
-        id: prior_default
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-record
-          path: ${{ runner.temp }}/prior-default
       - name: Read the previous attempt by run ID
         if: steps.prior.outputs.retained == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-record
-          path: ${{ runner.temp }}/prior-by-id
-          run-id: ${{ github.run_id }}
-          github-token: ${{ github.token }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash candidate/scripts/restore-record.sh "$GITHUB_RUN_ID" "" "$RUNNER_TEMP/prior-by-id"
       - name: Check previous attempt readback
         if: steps.prior.outputs.retained == 'true'
-        env:
-          DEFAULT_OUTCOME: ${{ steps.prior_default.outcome }}
         run: |
-          echo "Previous attempt via default lookup $DEFAULT_OUTCOME"
           jq -es 'length > 0 and all(.[]; has("id") and has("state"))' "$RUNNER_TEMP"/prior-by-id/rel_*.json
-          if [[ "$DEFAULT_OUTCOME" == success ]]; then
-            diff -r "$RUNNER_TEMP/prior-default" "$RUNNER_TEMP/prior-by-id"
-          fi
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:

@@ -141,6 +141,29 @@ test("restore-record retries when the artifact is not listed yet", async (t) => 
   assert.equal(restored.state, "live")
 })
 
+test("download-release-record.sh restores the newest matching artifact by release id", async (t) => {
+  const { dir, state, zips } = await makeGhStub(t)
+  const helper = join(root, "test/fixtures/download-release-record.sh")
+  await makeZip(join(zips, "500.zip"), `${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" }))
+  await makeZip(join(zips, "501.zip"), `${releaseId}.json`, JSON.stringify({ id: releaseId, state: "verified" }))
+  await writeFile(join(state, "list.json"), JSON.stringify({
+    artifacts: [
+      artifact(500, `release-record-${releaseId}-ship-1`, "2026-12-22T14:00:00Z"),
+      artifact(501, `release-record-${releaseId}-verify-2`, "2026-12-22T14:01:00Z"),
+    ],
+  }))
+  const runnerTemp = join(dir, "runner-temp")
+  const { mkdir } = await import("node:fs/promises")
+  await mkdir(runnerTemp, { recursive: true })
+  const result = spawnSync("bash", [helper, releaseId, "verified"], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "Automancer-Ltd/estate-release", GH_TOKEN: "synthetic-token", GH_STUB_STATE: state, GITHUB_RUN_ID: "999", RUNNER_TEMP: runnerTemp },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const restored = JSON.parse(await readFile(join(runnerTemp, "verified", `${releaseId}.json`), "utf8"))
+  assert.equal(restored.state, "verified")
+})
+
 test("restore-record fails after bounded retries when nothing matches", async (t) => {
   const { dir, state, stub } = await makeGhStub(t)
   await writeFile(join(state, "list.json"), JSON.stringify({

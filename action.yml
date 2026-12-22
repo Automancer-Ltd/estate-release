@@ -49,27 +49,21 @@ runs:
         [[ "$journal" != *$'\n'* && "$journal" != *$'\r'* ]]
         printf 'directory=%s\n' "$journal" >> "$GITHUB_OUTPUT"
 
+    # Uploads are uniquely named per invocation (scripts/record-name.sh), so
+    # restore lists the run's artifacts and downloads the newest match for
+    # this release ID, with bounded backoff for the REST list catching up.
+    # The legacy `release-record` name is accepted for older runs.
     - name: Restore release record
       id: restore
       if: inputs.record-run-id != ''
       continue-on-error: ${{ inputs.record-run-id == github.run_id }}
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: release-record
-        path: ${{ steps.journal.outputs.directory }}
-        run-id: ${{ inputs.record-run-id }}
-        # The current run can see uploads before they appear in the REST list.
-        github-token: ${{ inputs.record-run-id != github.run_id && github.token || '' }}
-
-    # A newly listed artifact can fail to download through the current run's service.
-    - name: Retry restoring the current run's record by run ID
-      if: inputs.record-run-id == github.run_id && steps.restore.outcome == 'failure'
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: release-record
-        path: ${{ steps.journal.outputs.directory }}
-        run-id: ${{ inputs.record-run-id }}
-        github-token: ${{ github.token }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RECORD_RUN_ID: ${{ inputs.record-run-id }}
+        RELEASE_ID: ${{ inputs.release-id }}
+      run: |
+        bash "${{ github.action_path }}/scripts/restore-record.sh" "$RECORD_RUN_ID" "$RELEASE_ID" "${{ steps.journal.outputs.directory }}"
 
     - name: Run release command
       id: release
@@ -109,11 +103,56 @@ runs:
         printf 'json=%s\n' "${result%$'\n'}" >> "$GITHUB_OUTPUT"
         exit "$code"
 
-    - name: Upload release record
+    - name: Name the release-record artifact
+      id: record-name
       if: always() && steps.release.outcome != 'skipped' && steps.journal.outcome == 'success'
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        INPUT_RELEASE_ID: ${{ inputs.release-id }}
+        RELEASE_JSON: ${{ steps.release.outputs.json }}
+      run: |
+        name=$(bash "${{ github.action_path }}/scripts/record-name.sh" "$COMMAND" "$INPUT_RELEASE_ID" "$RELEASE_JSON")
+        printf 'name=%s\n' "$name" >> "$GITHUB_OUTPUT"
+
+    # A unique name per upload avoids the 409 that a shared `release-record`
+    # name hit when a previous upload was still visible. A failed upload is
+    # retried with the same name and overwrite, with backoff, so a transient
+    # 409 or upload failure does not fail the job.
+    - name: Upload release record
+      id: upload1
+      if: always() && steps.release.outcome != 'skipped' && steps.journal.outcome == 'success' && steps.record-name.outcome == 'success'
+      continue-on-error: true
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: release-record
+        name: ${{ steps.record-name.outputs.name }}
+        path: ${{ steps.journal.outputs.directory }}/rel_*.json
+        if-no-files-found: ignore
+        include-hidden-files: true
+        overwrite: true
+    - name: Wait before retrying the release-record upload
+      if: always() && steps.upload1.outcome == 'failure'
+      run: sleep 2
+    - name: Retry uploading release record
+      id: upload2
+      if: always() && steps.upload1.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.record-name.outputs.name }}
+        path: ${{ steps.journal.outputs.directory }}/rel_*.json
+        if-no-files-found: ignore
+        include-hidden-files: true
+        overwrite: true
+    - name: Wait before the second retry of the release-record upload
+      if: always() && steps.upload2.outcome == 'failure'
+      run: sleep 5
+    - name: Retry uploading release record again
+      id: upload3
+      if: always() && steps.upload2.outcome == 'failure'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.record-name.outputs.name }}
         path: ${{ steps.journal.outputs.directory }}/rel_*.json
         if-no-files-found: ignore
         include-hidden-files: true
