@@ -497,6 +497,32 @@ test("LANE_MACHINE_HOME reaches fleet steps unredacted only when set", async t =
   verdict(actions.run("plan"), 0, "planned")
 })
 
+test("LANE_MACHINE session variables reach fleet steps when the session bus points elsewhere", async t => {
+  const fleet = await project(t, "fleet")
+  // The private audio bus replaces the real session bus on the machine, so
+  // the LANE_MACHINE_* values must survive distinct from DBUS/XDG_RUNTIME_DIR.
+  fleet.env.DBUS_SESSION_BUS_ADDRESS = "unix:path=/fixture/audio-bus"
+  fleet.env.XDG_RUNTIME_DIR = "/fixture/audio-runtime"
+  fleet.env.LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS = "unix:path=/fixture/real-bus"
+  fleet.env.LANE_MACHINE_XDG_RUNTIME_DIR = "/fixture/real-runtime"
+  await fleet.control({
+    laneMachineDbusSessionBusAddress: fleet.env.LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS,
+    laneMachineXdgRuntimeDir: fleet.env.LANE_MACHINE_XDG_RUNTIME_DIR,
+  })
+  verdict(fleet.run("plan"), 0, "planned")
+
+  delete (fleet.env as NodeJS.ProcessEnv).LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS
+  delete (fleet.env as NodeJS.ProcessEnv).LANE_MACHINE_XDG_RUNTIME_DIR
+  await fleet.control({ laneMachineDbusSessionBusAddress: null, laneMachineXdgRuntimeDir: null })
+  verdict(fleet.run("plan"), 0, "planned")
+
+  const actions = await project(t)
+  actions.env.LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS = "unix:path=/fixture/real-bus"
+  actions.env.LANE_MACHINE_XDG_RUNTIME_DIR = "/fixture/real-runtime"
+  await actions.control({ laneMachineDbusSessionBusAddress: null, laneMachineXdgRuntimeDir: null })
+  verdict(actions.run("plan"), 0, "planned")
+})
+
 test("fleet ship returns at live while detached verification keeps working", async t => {
   const app = await project(t, "fleet")
   await app.configure({ pass_env_prefixes: ["FIXTURE_FLEET_"] })
