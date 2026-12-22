@@ -523,6 +523,22 @@ test("LANE_MACHINE session variables reach fleet steps when the session bus poin
   verdict(actions.run("plan"), 0, "planned")
 })
 
+test("GIT_CONFIG_PARAMETERS reaches fleet steps, stays out of their logs and not into github-actions steps", async t => {
+  const fleet = await project(t, "fleet")
+  const value = "'credential.https://github.com.helper=!synthetic-lane-helper'"
+  fleet.env.GIT_CONFIG_PARAMETERS = value
+  await fleet.control({ gitConfigParameters: value, echoGitConfigParameters: true })
+  const execution = fleet.run("plan")
+  verdict(execution, 0, "planned")
+  assert.match(execution.stderr, /git-config=\[redacted\]/)
+  assert.doesNotMatch(execution.stderr, /synthetic-lane-helper/)
+
+  const actions = await project(t)
+  actions.env.GIT_CONFIG_PARAMETERS = value
+  await actions.control({ gitConfigParameters: null })
+  verdict(actions.run("plan"), 0, "planned")
+})
+
 test("fleet ship returns at live while detached verification keeps working", async t => {
   const app = await project(t, "fleet")
   await app.configure({ pass_env_prefixes: ["FIXTURE_FLEET_"] })

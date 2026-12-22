@@ -96,6 +96,12 @@ if (controls.laneMachineXdgRuntimeDir !== undefined
   && controls.laneMachineXdgRuntimeDir !== (process.env.LANE_MACHINE_XDG_RUNTIME_DIR ?? null)) {
   throw Error("Unexpected lane machine runtime directory")
 }
+if (controls.gitConfigParameters !== undefined && controls.gitConfigParameters !== (process.env.GIT_CONFIG_PARAMETERS ?? null)) {
+  throw Error("Unexpected git configuration parameters")
+}
+if (step === "identify" && controls.echoGitConfigParameters) {
+  console.error(`git-config=${process.env.GIT_CONFIG_PARAMETERS}`)
+}
 if (step === "identify" && controls.echoLaneMachineHome) {
   console.error(`lane-home=${process.env.LANE_MACHINE_HOME}`)
 }
