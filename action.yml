@@ -52,7 +52,10 @@ runs:
     # Uploads are uniquely named per invocation (scripts/record-name.sh), so
     # restore lists the run's artifacts and downloads the newest match for
     # this release ID, with bounded backoff for the REST list catching up.
-    # The legacy `release-record` name is accepted for older runs.
+    # The list can briefly miss the newest upload while an earlier record for
+    # the same release is already visible, so the restore waits until the
+    # record is in the state this command continues from. The legacy
+    # `release-record` name is accepted for older runs.
     - name: Restore release record
       id: restore
       if: inputs.record-run-id != ''
@@ -62,8 +65,20 @@ runs:
         GH_TOKEN: ${{ github.token }}
         RECORD_RUN_ID: ${{ inputs.record-run-id }}
         RELEASE_ID: ${{ inputs.release-id }}
+        COMMAND: ${{ inputs.command }}
       run: |
-        bash "${{ github.action_path }}/scripts/restore-record.sh" "$RECORD_RUN_ID" "$RELEASE_ID" "${{ steps.journal.outputs.directory }}"
+        # Same-run handoffs race the upload of the record being restored, so
+        # any record is the one wanted. A later run's verify continues a live
+        # record and its resume continues a failed one; waiting for that state
+        # stops a lagged list handing back the earlier ship record.
+        args=("$RECORD_RUN_ID" "$RELEASE_ID" "${{ steps.journal.outputs.directory }}")
+        if [[ "$RECORD_RUN_ID" != "$GITHUB_RUN_ID" ]]; then
+          case "$COMMAND" in
+            verify) args+=(live) ;;
+            resume | rollback) args+=(failed) ;;
+          esac
+        fi
+        bash "${{ github.action_path }}/scripts/restore-record.sh" "${args[@]}"
 
     - name: Run release command
       id: release

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Restore the newest release-record artifact for a run into a journal directory.
 #
-# Usage: restore-record.sh <run-id> <release-id-or-empty> <output-directory>
+# Usage: restore-record.sh <run-id> <release-id-or-empty> <output-directory> [expected-state]
 #
 # Uploads are uniquely named (see record-name.sh), so a restore lists the
 # run's artifacts and picks the newest one that matches the release ID.
@@ -9,6 +9,9 @@
 # uploaded by an older version of the action. Listing and downloading are
 # retried with bounded backoff (0, 1, 2, 4, 8, 16 seconds) because a fresh
 # upload can be missing from the REST list briefly after the upload returns.
+# The list can also miss the newest upload while an earlier one for the same
+# release is already visible, so a restore would hand back a stale record.
+# An expected state keeps retrying until the restored record is in that state.
 #
 # Requires GH_TOKEN (with actions: read) and GITHUB_REPOSITORY in the
 # environment, plus gh, jq and unzip on PATH.
@@ -17,6 +20,7 @@ set -euo pipefail
 run_id=${1:?run id required}
 release_id=${2:-}
 out_dir=${3:?output directory required}
+expected_state=${4:-}
 
 mkdir -p "$out_dir"
 tmp_dir=$(mktemp -d)
@@ -63,17 +67,34 @@ for delay in "${delays[@]}"; do
   fi
 
   zip_file="$tmp_dir/artifact.zip"
+  rm -f -- "$zip_file"
+  rm -f -- "$out_dir"/rel_*.json
   # The zip endpoint is keyed by artifact ID alone, not by run:
   # GET /repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip
-  if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$best_id/zip" > "$zip_file" 2>/dev/null \
-    && [[ -s "$zip_file" ]] \
-    && unzip -o -q "$zip_file" -d "$out_dir" \
-    && compgen -G "$out_dir/rel_*.json" >/dev/null; then
+  if ! gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$best_id/zip" > "$zip_file" 2>/dev/null \
+    || [[ ! -s "$zip_file" ]] \
+    || ! unzip -o -q "$zip_file" -d "$out_dir" \
+    || ! compgen -G "$out_dir/rel_*.json" >/dev/null; then
+    printf 'Download of release-record artifact %s did not yield a journal; retrying.\n' "$best_id" >&2
+    continue
+  fi
+
+  # An earlier record for this release can be listed while the newest upload
+  # is still missing. Keep this one only when no state was asked for, or it
+  # is the one asked for; otherwise wait for the list to catch up.
+  if [[ -z "$expected_state" ]] || jq -se --arg state "$expected_state" \
+    'length > 0 and all(.[]; .state == $state)' "$out_dir"/rel_*.json >/dev/null; then
     printf 'Restored release-record artifact %s into %s.\n' "$best_id" "$out_dir" >&2
     exit 0
   fi
-  printf 'Download of release-record artifact %s did not yield a journal; retrying.\n' "$best_id" >&2
+  printf 'Release-record artifact %s is not in state %s yet; retrying.\n' "$best_id" "$expected_state" >&2
+  rm -f -- "$out_dir"/rel_*.json
 done
 
-printf 'No release-record artifact for run %s (release %s) after bounded retries.\n' "$run_id" "${release_id:-any}" >&2
+detail=""
+if [[ -n "$expected_state" ]]; then
+  detail=" in state $expected_state"
+fi
+printf 'No release-record artifact for run %s (release %s)%s after bounded retries.\n' \
+  "$run_id" "${release_id:-any}" "$detail" >&2
 exit 1
