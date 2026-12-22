@@ -77,6 +77,14 @@ if (controls.ghConfigDir !== undefined && controls.ghConfigDir !== (process.env.
 if (controls.laneMachineHome !== undefined && controls.laneMachineHome !== (process.env.LANE_MACHINE_HOME ?? null)) {
   throw Error("Unexpected lane machine home")
 }
+if (controls.laneMachineDbusSessionBusAddress !== undefined
+  && controls.laneMachineDbusSessionBusAddress !== (process.env.LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS ?? null)) {
+  throw Error("Unexpected lane machine session bus address")
+}
+if (controls.laneMachineXdgRuntimeDir !== undefined
+  && controls.laneMachineXdgRuntimeDir !== (process.env.LANE_MACHINE_XDG_RUNTIME_DIR ?? null)) {
+  throw Error("Unexpected lane machine runtime directory")
+}
 if (step === "identify" && controls.echoLaneMachineHome) {
   console.error(`lane-home=${process.env.LANE_MACHINE_HOME}`)
 }
