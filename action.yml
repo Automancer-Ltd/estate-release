@@ -132,6 +132,7 @@ runs:
         overwrite: true
     - name: Wait before retrying the release-record upload
       if: always() && steps.upload1.outcome == 'failure'
+      shell: bash
       run: sleep 2
     - name: Retry uploading release record
       id: upload2
@@ -146,6 +147,7 @@ runs:
         overwrite: true
     - name: Wait before the second retry of the release-record upload
       if: always() && steps.upload2.outcome == 'failure'
+      shell: bash
       run: sleep 5
     - name: Retry uploading release record again
       id: upload3
