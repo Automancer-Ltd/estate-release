@@ -344,7 +344,7 @@ jobs:
   # a required check on main. Uses the estate-checks v1 tag, which includes fallow/.
   fallow:
     name: fallow (warning only)
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: true
