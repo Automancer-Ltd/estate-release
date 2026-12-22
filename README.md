@@ -424,8 +424,9 @@ verification or rollback result.
 
 In GitHub Actions, use the composite action on a Linux runner with Node 24.
 The action exposes `json` and `exit-code`, logs each saved move as
-`RELEASE_RECORD_JSON=`, and uploads the journal as `release-record` even when
-the command fails. Set a workflow concurrency group for each route.
+`RELEASE_RECORD_JSON=`, and uploads the journal as a uniquely named
+`release-record-*` artifact even when the command fails. Set a workflow
+concurrency group for each route.
 
 For `verify` or `resume`, check out the recorded project commit and pass the
 `release-id` and `record-run-id` of the run that uploaded the journal. Use

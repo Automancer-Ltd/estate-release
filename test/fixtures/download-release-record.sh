@@ -6,18 +6,18 @@ state=$2
 scratch=$(mktemp -d "$RUNNER_TEMP/release-record.XXXXXX")
 trap 'rm -r -- "$scratch"' EXIT
 
-# The named artifact can be missing or out of date immediately after an overwrite.
-for delay in 0 1 2 4; do
-  sleep "$delay"
-  attempt="$scratch/$delay"
-  if timeout 4s gh run download "$GITHUB_RUN_ID" --name release-record --dir "$attempt" \
-    && [[ -f "$attempt/$release_id.json" ]] \
-    && jq -e --arg id "$release_id" --arg state "$state" \
-      '.id == $id and .state == $state' "$attempt/$release_id.json" >/dev/null; then
-    mv -- "$attempt" "$RUNNER_TEMP/$state"
-    exit 0
-  fi
-done
+# Uploads are uniquely named per invocation, so restore by listing the
+# run's artifacts and downloading the newest match for this release ID.
+# The restore helper retries with bounded backoff, since a fresh upload
+# can be missing from the REST list briefly after the upload returns.
+script_dir=$(dirname -- "$(readlink -f -- "$0")")
+bash "$script_dir/../../scripts/restore-record.sh" "$GITHUB_RUN_ID" "$release_id" "$scratch/restored"
 
-printf 'Artifact did not contain release %s in state %s\n' "$release_id" "$state" >&2
-exit 1
+if [[ ! -f "$scratch/restored/$release_id.json" ]] \
+  || ! jq -e --arg id "$release_id" --arg state "$state" \
+    '.id == $id and .state == $state' "$scratch/restored/$release_id.json" >/dev/null; then
+  printf 'Artifact did not contain release %s in state %s\n' "$release_id" "$state" >&2
+  exit 1
+fi
+mkdir -p "$RUNNER_TEMP/$state"
+mv -- "$scratch/restored/$release_id.json" "$RUNNER_TEMP/$state/$release_id.json"
