@@ -341,8 +341,7 @@ jobs:
   # Warn-only fallow check (dead code, duplication, complexity) via
   # Automancer-Ltd/estate-checks/fallow (t43370; .fallowrc.json added in #10).
   # The action checks out with fetch-depth: 0 and never fails the run; it is not
-  # a required check on main. Pinned to estate-checks#112's merge commit until
-  # the estate-checks v1 tag moves to include fallow/.
+  # a required check on main. Uses the estate-checks v1 tag, which includes fallow/.
   fallow:
     name: fallow (warning only)
     if: github.event_name != 'workflow_dispatch'
@@ -352,7 +351,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: Automancer-Ltd/estate-checks/fallow@60b28e4b3886dc91a1b5b6f9d1f507a4d54e9af5 # v1
+      - uses: Automancer-Ltd/estate-checks/fallow@v1
 
   dispatch-input:
     if: github.event_name == 'workflow_dispatch' && inputs.candidate == '' && inputs.published == ''
