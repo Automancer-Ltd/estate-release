@@ -32,11 +32,12 @@ test("record-name is unique and carries the release id and command", () => {
   assert.match(plan.stdout.trim(), /^release-record-plan-[0-9a-z-]+$/)
 })
 
-async function makeZip(zipPath: string, entry: string, content: string) {
+async function makeZip(zipPath: string, entries: Array<[string, string]>) {
   const code = "import sys, zipfile\n"
     + "with zipfile.ZipFile(sys.argv[1], 'w') as z:\n"
-    + "    z.writestr(sys.argv[2], sys.argv[3])\n"
-  const result = spawnSync("python3", ["-c", code, zipPath, entry, content], { encoding: "utf8" })
+    + "    for i in range(0, len(sys.argv) - 2, 2):\n"
+    + "        z.writestr(sys.argv[2 + i], sys.argv[3 + i])\n"
+  const result = spawnSync("python3", ["-c", code, zipPath, ...entries.flat()], { encoding: "utf8" })
   assert.equal(result.status, 0, result.stderr)
 }
 
@@ -113,9 +114,9 @@ async function stubEnv(stub: string, dir: string, state: string, extra: NodeJS.P
 
 test("restore-record picks the newest artifact for the release id", async (t) => {
   const { dir, state, zips, stub } = await makeGhStub(t)
-  await makeZip(join(zips, "100.zip"), `${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" }))
-  await makeZip(join(zips, "101.zip"), `${releaseId}.json`, JSON.stringify({ id: releaseId, state: "verified" }))
-  await makeZip(join(zips, "102.zip"), `${otherReleaseId}.json`, JSON.stringify({ id: otherReleaseId, state: "live" }))
+  await makeZip(join(zips, "100.zip"), [[`${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" })]])
+  await makeZip(join(zips, "101.zip"), [[`${releaseId}.json`, JSON.stringify({ id: releaseId, state: "verified" })]])
+  await makeZip(join(zips, "102.zip"), [[`${otherReleaseId}.json`, JSON.stringify({ id: otherReleaseId, state: "live" })]])
   await writeFile(join(state, "list.json"), JSON.stringify({
     artifacts: [
       artifact(100, `release-record-${releaseId}-ship-1`, "2026-12-22T14:00:00Z"),
@@ -132,7 +133,7 @@ test("restore-record picks the newest artifact for the release id", async (t) =>
 
 test("restore-record falls back to the legacy release-record name", async (t) => {
   const { dir, state, zips, stub } = await makeGhStub(t)
-  await makeZip(join(zips, "200.zip"), `${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" }))
+  await makeZip(join(zips, "200.zip"), [[`${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" })]])
   await writeFile(join(state, "list.json"), JSON.stringify({
     artifacts: [artifact(200, "release-record", "2026-12-22T14:00:00Z")],
   }))
@@ -145,7 +146,7 @@ test("restore-record falls back to the legacy release-record name", async (t) =>
 
 test("restore-record retries when the artifact is not listed yet", async (t) => {
   const { dir, state, zips, stub } = await makeGhStub(t)
-  await makeZip(join(zips, "300.zip"), `${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" }))
+  await makeZip(join(zips, "300.zip"), [[`${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" })]])
   await writeFile(join(state, "list.json"), JSON.stringify({
     artifacts: [artifact(300, `release-record-${releaseId}-ship-1`, "2026-12-22T14:00:00Z")],
   }))
@@ -160,8 +161,8 @@ test("restore-record retries when the artifact is not listed yet", async (t) => 
 test("download-release-record.sh restores the newest matching artifact by release id", async (t) => {
   const { dir, state, zips } = await makeGhStub(t)
   const helper = join(root, "test/fixtures/download-release-record.sh")
-  await makeZip(join(zips, "500.zip"), `${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" }))
-  await makeZip(join(zips, "501.zip"), `${releaseId}.json`, JSON.stringify({ id: releaseId, state: "verified" }))
+  await makeZip(join(zips, "500.zip"), [[`${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" })]])
+  await makeZip(join(zips, "501.zip"), [[`${releaseId}.json`, JSON.stringify({ id: releaseId, state: "verified" })]])
   await writeFile(join(state, "list.json"), JSON.stringify({
     artifacts: [
       artifact(500, `release-record-${releaseId}-ship-1`, "2026-12-22T14:00:00Z"),
@@ -182,8 +183,13 @@ test("download-release-record.sh restores the newest matching artifact by releas
 
 test("restore-record waits out a list that still shows only the earlier record", async (t) => {
   const { dir, state, zips, stub } = await makeGhStub(t)
-  await makeZip(join(zips, "600.zip"), `${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" }))
-  await makeZip(join(zips, "601.zip"), `${releaseId}.json`, JSON.stringify({ id: releaseId, state: "verified" }))
+  await makeZip(join(zips, "600.zip"), [[`${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" })]])
+  // The journal holds every release on the route, so the newer artifact also
+  // carries another release that is not in the state being checked.
+  await makeZip(join(zips, "601.zip"), [
+    [`${releaseId}.json`, JSON.stringify({ id: releaseId, state: "verified" })],
+    [`${otherReleaseId}.json`, JSON.stringify({ id: otherReleaseId, state: "live" })],
+  ])
   await writeFile(join(state, "list.json"), JSON.stringify({
     artifacts: [
       artifact(600, `release-record-${releaseId}-ship-1`, "2026-12-22T14:00:00Z"),
@@ -205,7 +211,7 @@ test("restore-record waits out a list that still shows only the earlier record",
 
 test("restore-record fails when the expected state never appears", async (t) => {
   const { dir, state, zips, stub } = await makeGhStub(t)
-  await makeZip(join(zips, "700.zip"), `${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" }))
+  await makeZip(join(zips, "700.zip"), [[`${releaseId}.json`, JSON.stringify({ id: releaseId, state: "live" })]])
   await writeFile(join(state, "list.json"), JSON.stringify({
     artifacts: [artifact(700, `release-record-${releaseId}-ship-1`, "2026-12-22T14:00:00Z")],
   }))

@@ -82,8 +82,11 @@ for delay in "${delays[@]}"; do
   # An earlier record for this release can be listed while the newest upload
   # is still missing. Keep this one only when no state was asked for, or it
   # is the one asked for; otherwise wait for the list to catch up.
-  if [[ -z "$expected_state" ]] || jq -se --arg state "$expected_state" \
-    'length > 0 and all(.[]; .state == $state)' "$out_dir"/rel_*.json >/dev/null; then
+  # The journal holds every release on the route, so only the named release
+  # has to be in the state asked for. With no release ID, every record must.
+  if [[ -z "$expected_state" ]] || jq -se --arg state "$expected_state" --arg id "$release_id" \
+    'length > 0 and all(.[]; if $id == "" or .id == $id then .state == $state else true end)' \
+    "$out_dir"/rel_*.json >/dev/null; then
     printf 'Restored release-record artifact %s into %s.\n' "$best_id" "$out_dir" >&2
     exit 0
   fi
