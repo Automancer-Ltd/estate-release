@@ -1,0 +1,100 @@
+/// What a later release concludes about a call, from the files it left and where they are.
+namespace release
+
+priv const AT: str = "/journal"
+priv const NAME: str = "rel_1.upload.1"
+
+/// Whether something of the call is still there.
+priv service Orphans { fn any() -> bool; }
+priv layer Orphans.Yes: Orphans { fn any() -> bool { true } }
+priv layer Orphans.No: Orphans { fn any() -> bool { false } }
+
+priv layer keep.Keep.WithOrphans: keep.Keep needs { Orphans } {
+    fn here() -> str { "boot-1/space" }
+    fn adopt_orphans() {}
+    fn share(_fd: i32, _with_children: bool) {}
+    fn survivors(_call: str, _lock: str) -> Vec<u32> { if Orphans.any() { [7] } else { [] } }
+    fn end_all(_call: str, _lock: str) -> bool { true }
+    fn node_lock(_key: str) -> Option<std.os.Fd> { .None }
+    fn become(_path: str, _args: Vec<str>, _env: Vec<str>) {}
+}
+
+/// A call made one second after the clock's start, with a limit ten seconds later.
+priv fn made(move on: Option<str>) -> Issue { Issue { count: 1, at: Moment { ms: 1000 }, on, until: .Some(Moment { ms: 11_000 }), ended: .None } }
+priv fn here() -> Option<str> { .Some("boot-1/space:$AT") }
+
+priv fn told_of(i: Issue) -> Fate needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError } { fate(AT, NAME, i, 120_000)? }
+
+bundle Quiet = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, Orphans.No, keep.Keep.WithOrphans }
+
+test "a call that was prepared but never started is closed, and stays closed" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        prepare_call(AT, NAME)?
+        assert told_of(made(here()))? is .Ended { .. }
+        assert progress(AT, NAME) is .Some(.Closed { .. })
+    }
+}
+
+test "a missing lock, another boot, a moved folder and the Node version are all unknown, never ended" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        assert told_of(made(here()))? == .Unknown(11_000)
+        prepare_call(AT, NAME)?
+        for on in [Option<str>.None, .Some("boot-2/space:$AT"), .Some("boot-1/space:/elsewhere"), .Some("")] {
+            assert told_of(made(on.clone()))? == .Unknown(11_000)
+        }
+        // Node names no limit, so the step's own time limit is taken.
+        assert told_of(Issue { until: .None, ..made(.None) })? == .Unknown(121_000)
+    }
+}
+
+test "an unknown call settles from the first look when that is after its limit, and looking again does not restart it" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        std.sys.Clock.TestControl.advance(std.time.seconds(60))
+        let first = told_of(made(.None))?
+        assert first is .Unknown { until } && until >= 60_000
+        std.sys.Clock.TestControl.advance(std.time.seconds(30))
+        assert told_of(made(.None))? == first
+    }
+}
+
+test "a held lock is a running call; a keeper's word outlives the lock and the folder" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        prepare_call(AT, NAME)?
+        save_progress(AT, NAME, .Running)?
+        let .Some(held) = try_lock(lock_of(AT, NAME), .ReadWriteNoFollow)? else { return }
+        defer std.sys.Fs.close_quiet(move held)
+        assert told_of(made(here()))? == .Running(11_000)
+        save_progress(AT, NAME, .Ended { at: Moment { ms: 5000 }, ending: .Exited { code: 0, said: "{}" }, certain: true })?
+        // A helper of a finished step may keep the lock for as long as it likes.
+        assert told_of(made(here()))? == .Ended(5000)
+        assert told_of(made(.Some("boot-9/space:/copy")))? == .Ended(5000)
+    }
+}
+
+test "a killed keeper leaves its call running while anything of it is found, and unknown after" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, Orphans.Yes, keep.Keep.WithOrphans } {
+        std.sys.Fs.make_dir_all(AT)?
+        prepare_call(AT, NAME)?
+        save_progress(AT, NAME, .Running)?
+        assert told_of(made(here()))? == .Running(11_000)
+    }
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        prepare_call(AT, NAME)?
+        save_progress(AT, NAME, .Running)?
+        assert told_of(made(here()))? == .Unknown(11_000)
+        assert progress(AT, NAME) is .Some(.Gone { .. })
+    }
+}
+
+test "a failed step whose leavings could not all be accounted for is unknown" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        save_progress(AT, NAME, .Ended { at: Moment { ms: 12_000 }, ending: .Signalled, certain: false })?
+        assert told_of(made(here()))? == .Unknown(12_000)
+    }
+}

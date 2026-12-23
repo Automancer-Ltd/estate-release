@@ -148,10 +148,13 @@ pub fn end_call(journal: str, call: str) needs { std.sys.Fs, keep.Keep, std.sys.
     if progress(journal, call) is .Some(.Running) | .None { save_progress(journal, call, .Gone(Moment.now()))? }
 }
 
+/// Removes a file that is no longer needed. If it stays, it does no harm.
+pub fn remove_quiet(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+
 /// Forgets a call once the journal itself holds its reply and its end.
 pub fn forget_call(journal: str, call: str) needs { std.sys.Fs } {
     for path in [lock_of(journal, call), reply_of(journal, call), looked_of(journal, call)] {
-        std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => () }
+        remove_quiet(path)
     }
 }
 
@@ -177,7 +180,8 @@ priv fn share_address(address: Option<i32>, with_children: bool) needs { keep.Ke
 
 /// Passes on what the keeper writes until it ends, but no longer than the call may take.
 priv fn wait_for(move keeper: std.sys.IoChild, order: Order) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
-    let _ = keeper.write_all(std.bytes.of_str(std.json.encode(order))) catch { std.sys.IoError { .. } => () }
+    // A keeper that is already gone leaves its lock free, and the release finds that out.
+    let _ = try keeper.write_all(std.bytes.of_str(std.json.encode(order)))
     keeper.close_stdin()
     let allowed = std.num.max(order.until.ms - Moment.now().ms, 0).to_u64() + GRACE_MS
     let until = std.sys.Clock.now() + allowed * 1_000_000
@@ -193,8 +197,8 @@ priv fn wait_for(move keeper: std.sys.IoChild, order: Order) needs { std.sys.Pro
 }
 
 /// Stops watching a child without ending it.
-pub fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
-    match move std.sys.IoChild.detach(move child) {
+pub fn let_go(move watched: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move watched) {
         .Ok(_) => (),
         .Err(std.sys.IoDetachError { child, error: _ }) => std.sys.IoChild.abort(move child),
     }

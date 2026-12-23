@@ -12,7 +12,7 @@ pub struct StepPaths {
     pub rollback: str
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct StepWaits {
     pub migrate: u64 = 120
     pub upload: u64 = 300
@@ -83,7 +83,7 @@ priv fn may_be_command(path: Option<str>) -> bool { if path is .Some(p) { is_com
 
 priv fn within(n: u64, low: u64, high: u64) -> bool { n >= low && n <= high }
 
-pub fn Config.waits(c: Config) -> StepWaits { c.step_wait_seconds.clone() ?? StepWaits {} }
+pub fn Config.waits(c: Config) -> StepWaits { c.step_wait_seconds ?? StepWaits {} }
 
 pub fn Config.patience(c: Config) -> Patience { Patience { settle: c.write_settle_ms.to_i64(), grace: 5000 } }
 

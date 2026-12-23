@@ -144,7 +144,7 @@ pub struct Probe {
     pub outcome: Probed
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json)
 pub struct Probes {
     @std.Json(omit_empty: true) pub migrate: Option<Probe> = .None
     @std.Json(omit_empty: true) pub upload: Option<Probe> = .None

@@ -10,6 +10,7 @@ pub struct Journal {
 }
 
 /// Another program holds the route or the record, or saved it first.
+@derive(Copy)
 pub struct Busy {}
 
 /// A record that cannot be read. Guessing past it could write twice.
@@ -43,7 +44,9 @@ pub fn Journal.create(mut j: Journal) needs { std.sys.Fs } fails { std.sys.IoErr
     if std.sys.Fs.exists(j.dir)? { return }
     let parent = std.path.parent(j.dir) ?? "."
     std.sys.Fs.make_dir_all(parent)?
-    std.sys.Fs.create_dir_mode(j.dir, 0o700) catch { std.sys.IoError { kind: .Exists, .. } => (), e => fail e }
+    let made: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir_mode(j.dir, 0o700)
+    // Another command may have made it first.
+    if made is .Err(e) && !(e.kind is .Exists) { fail e }
     // A power cut must not lose the folder once something in it counts.
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(parent))?
     j.dir = std.path.resolve(j.dir)?

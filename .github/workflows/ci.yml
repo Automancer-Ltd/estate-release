@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       candidate:
-        description: Full candidate commit SHA for the disposable consumer
+        description: Full candidate commit SHA, to build and drive on every platform before it is tagged
         required: false
         type: string
       published:
-        description: Published release ref for the pin consumer check (v1, a numbered tag, or a full commit SHA)
+        description: Published release ref to check (v1, a numbered tag, or a full commit SHA)
         required: false
         type: string
 
@@ -27,196 +27,71 @@ jobs:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 24
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - name: Install dependencies
-        timeout-minutes: 3
-        run: pnpm install --frozen-lockfile
-      - run: pnpm check
-      - run: pnpm test
-      - run: pnpm build
-      - name: Scan commits for secrets
-        timeout-minutes: 3
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          archive="$RUNNER_TEMP/gitleaks.tar.gz"
-          version=8.30.1
-          asset="gitleaks_${version}_linux_x64.tar.gz"
-          curl --fail --silent --show-error --location --connect-timeout 5 \
-            --max-time 20 --retry 1 --retry-connrefused -o "$archive" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v$version/$asset" ||
-            timeout 40 gh release download "v$version" --repo gitleaks/gitleaks \
-              --pattern "$asset" --output "$archive" --clobber
-          printf '%s  %s\n' 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb "$archive" \
-            | sha256sum --check
-          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=HEAD
-
-  self-test:
-    if: github.event_name != 'workflow_dispatch' || inputs.candidate != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
     env:
-      FIXTURE: fixture
-      JOURNAL: fixture/.release-records
-      GH_REPO: ${{ github.repository }}
+      BLOOD_CPU: generic
     steps:
-      - name: Validate dispatch candidate
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          CANDIDATE: ${{ inputs.candidate }}
-        run: '[[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate || github.sha }}
-          path: candidate
-          persist-credentials: false
-      - name: Create disposable project
+          fetch-depth: 0
+      - name: Scan commits for secrets
         run: |
-          cp -R candidate/test/fixtures/project "$FIXTURE"
-          git -C "$FIXTURE" init -q
-          git -C "$FIXTURE" config user.name "Release fixture"
-          git -C "$FIXTURE" config user.email "fixture@example.invalid"
-          git -C "$FIXTURE" add .
-          git -C "$FIXTURE" commit -qm "Create disposable fixture"
-
-      # Uploads are uniquely named per invocation, so the retained record
-      # is found by listing the run's artifacts and downloading the newest
-      # release-record* artifact with the same restore helper the action uses.
-      - name: Find a retained record on reruns
-        if: github.run_attempt > 1
-        id: prior
-        env:
-          GH_TOKEN: ${{ github.token }}
+          version=8.30.1
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL --retry 2 --max-time 30 -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_x64.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=HEAD
+      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends lld musl-dev
+      - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
+      - run: blood pkg fetch
+      - run: blood check && blood lint && blood test
+      - name: Build the programs
         run: |
-          retained=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
-            --jq '[.artifacts[] | select(.expired == false and (.name | startswith("release-record")))] | length > 0')
-          echo "retained=$retained" >> "$GITHUB_OUTPUT"
-      - name: Read the previous attempt by run ID
-        if: steps.prior.outputs.retained == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash candidate/scripts/restore-record.sh "$GITHUB_RUN_ID" "" "$RUNNER_TEMP/prior-by-id"
-      - name: Check previous attempt readback
-        if: steps.prior.outputs.retained == 'true'
-        run: |
-          jq -es 'length > 0 and all(.[]; has("id") and has("state"))' "$RUNNER_TEMP"/prior-by-id/rel_*.json
+          mkdir -p dist
+          blood build release.main --release --target x86_64-unknown-linux-musl -o dist/release
+          blood build trial.main --release --target x86_64-unknown-linux-musl -o dist/trial
+      - run: dist/trial check "$PWD/dist/release"
+      - run: dist/trial kill "$PWD/dist/release"
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 24
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          package_json_file: candidate/package.json
-      - run: pnpm install --frozen-lockfile
-        working-directory: candidate
-        timeout-minutes: 3
-      - run: pnpm build
-        working-directory: candidate
-      - run: launcher/test.sh
-        working-directory: candidate
-
-      - uses: ./candidate
-        id: plan
-        with:
-          command: plan
-          project-directory: ${{ env.FIXTURE }}
-          record-directory: ${{ env.JOURNAL }}
-      - uses: ./candidate
+      # The action itself, from this checkout: one job ships, a later step verifies from the
+      # uploaded journal alone.
+      - run: dist/trial project "$RUNNER_TEMP/project"
+      - run: cp -R "$RUNNER_TEMP/project" project
+      - uses: ./
         id: ship
-        with:
-          command: ship
-          project-directory: ${{ env.FIXTURE }}
-          record-directory: ${{ env.JOURNAL }}
-      - name: Remove the workspace copy before verify
-        run: mv "$JOURNAL" "$RUNNER_TEMP/shipped"
-      - uses: ./candidate
+        with: { command: ship, project-directory: project, record-directory: journal }
+      - run: rm -r journal
+      - uses: ./
         id: verify
         with:
           command: verify
           release-id: ${{ fromJSON(steps.ship.outputs.json || '{}').release }}
-          project-directory: ${{ env.FIXTURE }}
-          record-directory: ${{ env.JOURNAL }}
+          project-directory: project
+          record-directory: journal
           record-run-id: ${{ github.run_id }}
-
-      - name: Download the verified release record
+      - name: Check what the action answered
         env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_ID: ${{ fromJSON(steps.ship.outputs.json || '{}').release }}
-        run: bash candidate/test/fixtures/download-release-record.sh "$RELEASE_ID" verified
-      - name: Check command results and the verified artifact
-        env:
-          PLAN: ${{ steps.plan.outputs.json }}
           SHIP: ${{ steps.ship.outputs.json }}
           VERIFY: ${{ steps.verify.outputs.json }}
-          EXIT_CODES: ${{ steps.plan.outputs.exit-code }} ${{ steps.ship.outputs.exit-code }} ${{ steps.verify.outputs.exit-code }}
+          CODES: ${{ steps.ship.outputs.exit-code }} ${{ steps.verify.outputs.exit-code }}
         run: |
-          [[ "$EXIT_CODES" == '0 0 0' ]]
-          for line in "$PLAN" "$SHIP" "$VERIFY"; do
-            [[ "$line" != *$'\n'* ]]
-          done
-          jq -e '.state == "planned" and .release == null' <<< "$PLAN"
-          jq -e '.state == "live" and .release != null and (.rehearsalProbes | keys == ["migrate", "rollback", "upload", "verify"])' <<< "$SHIP"
-          id=$(jq -er .release <<< "$SHIP")
-          jq -e --arg id "$id" '.state == "verified" and .release == $id' <<< "$VERIFY"
-          jq -e --arg id "$id" '.state == "verified" and .id == $id' "$RUNNER_TEMP/verified/$id.json"
+          [[ "$CODES" == '0 0' ]]
+          jq -e '.state == "live"' <<< "$SHIP"
+          jq -e --argjson ship "$SHIP" '.state == "verified" and .release == $ship.release' <<< "$VERIFY"
 
-      - name: Make the upload readback fail after the provider accepts the write
-        run: |
-          printf '%s\n' '{"behavior":{"uploading":"failed-readback"}}' > "$FIXTURE/controls.json"
-          : > "$FIXTURE/calls.jsonl"
-      - uses: ./candidate
-        id: failed
-        continue-on-error: true
-        with:
-          command: ship
-          project-directory: ${{ env.FIXTURE }}
-          record-directory: ${{ env.JOURNAL }}
-      - name: Check the failure and clear the runner's journal
-        env:
-          FAILED: ${{ steps.failed.outputs.json }}
-          OUTCOME: ${{ steps.failed.outcome }}
-          EXIT_CODE: ${{ steps.failed.outputs.exit-code }}
-        run: |
-          [[ "$OUTCOME" == failure && "$EXIT_CODE" == 1 && "$FAILED" != *$'\n'* ]]
-          jq -e '.state == "failed" and .failedAt == "uploading" and .release != null' <<< "$FAILED"
-          printf '%s\n' '{}' > "$FIXTURE/controls.json"
-          mv "$JOURNAL" "$RUNNER_TEMP/interrupted"
-      - uses: ./candidate
-        id: resume
-        with:
-          command: resume
-          release-id: ${{ fromJSON(steps.failed.outputs.json || '{}').release }}
-          project-directory: ${{ env.FIXTURE }}
-          record-directory: ${{ env.JOURNAL }}
-          record-run-id: ${{ github.run_id }}
-      - name: Download the resumed release record
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_ID: ${{ fromJSON(steps.failed.outputs.json || '{}').release }}
-        run: bash candidate/test/fixtures/download-release-record.sh "$RELEASE_ID" live
-      - name: Check resume adopted the write and uploaded the live record
-        env:
-          RESUME: ${{ steps.resume.outputs.json }}
-          EXIT_CODE: ${{ steps.resume.outputs.exit-code }}
-          RELEASE_ID: ${{ fromJSON(steps.failed.outputs.json || '{}').release }}
-        run: |
-          [[ "$EXIT_CODE" == 0 && "$RESUME" != *$'\n'* ]]
-          jq -e --arg id "$RELEASE_ID" '.state == "live" and .release == $id' <<< "$RESUME"
-          jq -e --arg id "$RELEASE_ID" '.state == "live" and .id == $id and .context.doIssued.upload.count == 1' "$RUNNER_TEMP/live/$RELEASE_ID.json"
-          jq -es '[.[] | select(.step == "upload" and .rehearsal != true) | .mode] == ["check", "do", "check", "check"]' "$FIXTURE/calls.jsonl"
+  candidate:
+    if: github.event_name == 'workflow_dispatch' && inputs.candidate != ''
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ inputs.candidate }}
 
-  published-pin:
+  # Runs a published version the way a machine does: the launcher finds it, checks who built it,
+  # keeps it and becomes it. Then every scenario runs through that.
+  published:
     if: github.event_name == 'workflow_dispatch' && inputs.published != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -224,134 +99,35 @@ jobs:
       contents: read
       attestations: read
     env:
-      PUBLISHED: ${{ inputs.published }}
-      FIXTURE: fixture
-      LAUNCHER: ${{ github.workspace }}/published/launcher/release
-      ESTATE_RELEASE_GH_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
+      PIN: ${{ inputs.published }}
+      BLOOD_CPU: generic
     steps:
-      - name: Validate published ref
-        run: '[[ "$PUBLISHED" =~ ^(v1|v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]]'
-      # uses: does not accept expressions, so the job cannot point the action at
-      # a dispatch input. It checks out the published ref and runs that ref's
-      # own launcher, the same fallback the action takes when the checkout has
-      # no dist/release.mjs.
+      - run: '[[ "$PIN" =~ ^(v1|v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.published }}
-          path: published
-          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends lld musl-dev
+      - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
+      # Only versions from before 1.4.0 need it.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
-      - name: Create disposable project pinned to the published ref
+      - run: |
+          blood pkg fetch
+          mkdir -p dist
+          blood build release.main --release --target x86_64-unknown-linux-musl -o dist/release
+          blood build trial.main --release --target x86_64-unknown-linux-musl -o dist/trial
+          dist/trial project "$RUNNER_TEMP/project"
+      - name: Fetch it once, and see that a changed copy is replaced
+        working-directory: ${{ runner.temp }}/project
         run: |
-          cp -R published/test/fixtures/project "$FIXTURE"
-          git -C "$FIXTURE" init -q
-          git -C "$FIXTURE" config user.name "Release fixture"
-          git -C "$FIXTURE" config user.email "fixture@example.invalid"
-          node -e '
-            const { readFileSync, writeFileSync } = require("node:fs");
-            const path = "fixture/deploy.json";
-            const deploy = JSON.parse(readFileSync(path, "utf8"));
-            deploy.release.machine = process.env.PUBLISHED;
-            writeFileSync(path, JSON.stringify(deploy, null, 2) + "\n");
-          '
-          git -C "$FIXTURE" add .
-          git -C "$FIXTURE" commit -qm "Create disposable fixture"
-      - name: Exercise the launcher against the published bundle
-        working-directory: ${{ env.FIXTURE }}
-        run: |
-          set -euo pipefail
-
-          plan=$("$LAUNCHER" plan)
-          jq -e '.state == "planned" and .release == null' <<< "$plan"
-
-          ship=$("$LAUNCHER" ship)
-          jq -e '.state == "live" and .release != null' <<< "$ship"
-          ok_id=$(jq -er .release <<< "$ship")
-          verify=$("$LAUNCHER" verify "$ok_id")
-          jq -e --arg id "$ok_id" '.state == "verified" and .release == $id' <<< "$verify"
-
-          # A write that loses its readback fails the ship; the route then
-          # refuses a second ship until the interrupted release is resumed.
-          printf '%s\n' '{"behavior":{"uploading":"failed-readback"}}' > controls.json
-          : > calls.jsonl
-          code=0
-          failed=$("$LAUNCHER" ship) || code=$?
-          [ "$code" -eq 1 ]
-          jq -e '.state == "failed" and .failedAt == "uploading" and .release != null' <<< "$failed"
-          fail_id=$(jq -er .release <<< "$failed")
-
-          code=0
-          refused=$("$LAUNCHER" ship) || code=$?
-          [ "$code" -eq 10 ]
-          jq -e --arg id "$fail_id" '.state == "refused" and .reason == "resume-interrupted-release" and .release == $id' <<< "$refused"
-
-          printf '%s\n' '{}' > controls.json
-          resume=$("$LAUNCHER" resume "$fail_id")
-          jq -e --arg id "$fail_id" '.state == "live" and .release == $id' <<< "$resume"
-          verify_again=$("$LAUNCHER" verify "$fail_id")
-          jq -e --arg id "$fail_id" '.state == "verified" and .release == $id' <<< "$verify_again"
-          # Resume adopted the accepted write instead of issuing another do.
-          jq -es '[.[] | select(.step == "upload" and .rehearsal != true) | .mode] == ["check", "do", "check", "check"]' calls.jsonl
-      - name: Check the cached bundle digest against the published attested release
-        run: |
-          set -euo pipefail
-          entry="$HOME/.cache/estate-release/$PUBLISHED"
-          # v1 and commit pins are symlinks to the resolved numbered tag.
-          tag=$(readlink "$entry" 2>/dev/null || printf '%s' "$PUBLISHED")
-          bundle="$HOME/.cache/estate-release/$tag"
-          [ -f "$bundle/release.mjs" ]
-          cached=$(sha256sum "$bundle/release.mjs" | awk '{print $1}')
-          assets="$RUNNER_TEMP/published-assets"
-          mkdir -p "$assets"
-          base="https://github.com/Automancer-Ltd/estate-release/releases/download/$tag"
-          curl -fsSL --connect-timeout 5 --max-time 30 "$base/release.mjs" -o "$assets/release.mjs"
-          curl -fsSL --connect-timeout 5 --max-time 30 "$base/SHA256SUMS" -o "$assets/SHA256SUMS"
-          published=$(sha256sum "$assets/release.mjs" | awk '{print $1}')
-          [ "$cached" = "$published" ]
-          (cd "$assets" && sha256sum --check SHA256SUMS)
-          if [ -f "$bundle/verified" ]; then
-            [ "$cached" = "$(cat "$bundle/verified")" ]
-          else
-            echo "Pin $PUBLISHED uses a launcher from before the verified-cache digest; skipping that check."
-          fi
-          echo "Cached bundle for $tag matches the published attested release.mjs ($cached)"
-      - name: Replace a tampered cached bundle
-        working-directory: ${{ env.FIXTURE }}
-        run: |
-          set -euo pipefail
-          entry="$HOME/.cache/estate-release/$PUBLISHED"
-          tag=$(readlink "$entry" 2>/dev/null || printf '%s' "$PUBLISHED")
-          bundle="$HOME/.cache/estate-release/$tag"
-          if [ ! -f "$bundle/verified" ]; then
-            echo "Pin $PUBLISHED uses a launcher from before the verified-cache digest; tamper check skipped."
-            exit 0
-          fi
-          cp "$bundle/release.mjs" "$RUNNER_TEMP/genuine.mjs"
-          printf 'console.log("TAMPERED-CACHE-BUNDLE"); process.exit(42)\n' > "$bundle/release.mjs"
-          # The launcher must not run the tampered copy: it fetches, checks and
-          # replaces it before the bundle sees the command.
-          result=$("$LAUNCHER" plan)
-          jq -e '.state == "planned" and .release == null' <<< "$result"
-          cmp -s "$bundle/release.mjs" "$RUNNER_TEMP/genuine.mjs"
-          [ "$(sha256sum "$bundle/release.mjs" | awk '{print $1}')" = "$(cat "$bundle/verified")" ]
-          echo "Tampered cache entry was replaced by the checked published bundle."
-
-  # Warn-only fallow check (dead code, duplication, complexity) via
-  # Automancer-Ltd/estate-checks/fallow (t43370; .fallowrc.json added in #10).
-  # The action checks out with fetch-depth: 0 and never fails the run; it is not
-  # a required check on main. Uses the estate-checks v1 tag, which includes fallow/.
-  fallow:
-    name: fallow (warning only)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    continue-on-error: true
-    permissions:
-      contents: read
-    steps:
-      - uses: Automancer-Ltd/estate-checks/fallow@v1
+          plan() { RELEASE_MACHINE_REF="$PIN" ESTATE_RELEASE_GH_TOKEN="$GH_TOKEN" "$GITHUB_WORKSPACE/dist/release" plan; }
+          GITHUB_ACTIONS=true plan | jq -e '.state == "planned"'
+          kept=$(ls "$HOME"/.cache/estate-release/v*/release "$HOME"/.cache/estate-release/v*/release.mjs 2>/dev/null | head -1)
+          genuine=$(sha256sum < "$kept")
+          printf 'echo CHANGED; exit 42\n' > "$kept"
+          GITHUB_ACTIONS=true plan | jq -e '.state == "planned"'
+          [[ "$(sha256sum < "$kept")" == "$genuine" ]]
+      - run: dist/trial check "$PWD/dist/release"
 
   dispatch-input:
     if: github.event_name == 'workflow_dispatch' && inputs.candidate == '' && inputs.published == ''
@@ -359,5 +135,5 @@ jobs:
     timeout-minutes: 1
     steps:
       - run: |
-          echo "Pass candidate=<full commit SHA> or published=<release ref, such as v1 or v1.3.0>"
+          echo "Pass candidate=<full commit SHA> or published=<release ref, such as v1 or v1.4.0>"
           exit 1

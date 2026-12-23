@@ -26,7 +26,7 @@ struct Controls {
     live_commit: str = ""
 }
 
-@derive(std.Json) struct Issued { count: u64 = 0 }
+@derive(std.Json, Copy) struct Issued { count: u64 = 0 }
 @derive(std.Json) struct Service { commit: str, deployment: str, @std.Json(rename: "activatedAt") activated_at: str }
 @derive(std.Json) struct Services { services: Map<str, Service> }
 @derive(std.Json) struct EvidenceIn { read_live: Option<Services> }
@@ -70,11 +70,11 @@ fn step(name: str, mode: str) -> u8 needs { Outside, std.sys.Env } {
         std.sys.Stdio.eprintln("fixture step broke")
         return 7
     }
-    if !a.0.is_empty() { std.sys.Stdio.write_out("${a.0}\n") catch { std.sys.IoError { .. } => () } }
+    if !a.0.is_empty() { let _ = try std.sys.Stdio.write_out("${a.0}\n") }
     a.1
 }
 
-fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails { std.json.Bad, std.sys.IoError, std.Malformed } {
+fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails { std.json.Bad, std.sys.IoError } {
     let text = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut text)? > 0 {}
     let input = std.json.decode_bytes<Input>(text)?
@@ -159,7 +159,7 @@ fn old_service() -> Service { Service { commit: OLD_COMMIT, deployment: "first",
 fn web(s: Service) -> str { "{\"services\":{\"web\":${std.json.encode(s)}}}" }
 
 /// Says which process is here, and waits to be told to go on.
-fn wait_here() needs { Outside, std.sys.Env } fails { std.sys.IoError } {
+fn wait_here() needs { Outside } fails { std.sys.IoError } {
     if std.sys.Fs.exists("go")? { return }
     std.sys.write_text("paused", "${std.sys.Process.pid()}")?
     for _ in 0..3000 {

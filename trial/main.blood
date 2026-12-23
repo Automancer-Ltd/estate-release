@@ -2,6 +2,8 @@
 /// `trial record PROGRAM...`: writes down what a program answers.
 /// `trial kill PROGRAM... [-- OTHER...]`: real kills at every stage, carried on by the same
 /// program or by the other one.
+/// `trial project DIR`: leaves a throwaway project behind, for the workflows.
+/// `trial pack OUT PLATFORM=FILE...`: makes `release.mjs`.
 namespace trial
 
 pub fn main() -> u8 {
@@ -12,7 +14,8 @@ pub fn main() -> u8 {
         // `ONLY=text` picks scenarios by name.
         let only = std.sys.Env.var("ONLY") ?? ""
         let base = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/estate-release-trial-${std.sys.Process.pid()}"
-        let m = Machine { path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", host: std.sys.Env.hostname() ?? "", base: base.clone() }
+        // `PIN=v1` tries a published version, through the launcher in PROGRAM.
+        let m = Machine { pin: std.sys.Env.var("PIN"), home: std.sys.Env.var("HOME") ?? "", token: std.sys.Env.var("GH_TOKEN") ?? "", path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", host: std.sys.Env.hostname() ?? "", base: base.clone() }
         let rest = args.slice(1, args.len())
         let code: Option<u8> = try {
             std.sys.Fs.make_dir_all(base)?
@@ -22,18 +25,24 @@ pub fn main() -> u8 {
                     std.sys.write_text(EXPECTED, "${std.text.join(play_all(rest, m, "")?, "\n")}\n")?
                     0
                 },
+                "project" => {
+                    let at = std.path.join(std.path.resolve(".")?, args[1])
+                    let _ = Project.make(Machine { base: std.path.parent(at) ?? "/", ..m }, std.path.file_name(at) ?? "project", [], true, "", "")?
+                    0
+                },
+                "pack" => pack(args[1], args.slice(2, args.len()))?,
                 "kill" => kill_all(rest, m, only)?,
                 _ => usage(),
             }
         }
         // A failure keeps its folder, so that it can be looked at.
-        if code == .Some(0) { std.sys.Fs.remove_tree(base) catch { std.sys.IoError { .. } => () } } else { std.sys.Stdio.eprintln("kept: $base") }
+        if code == .Some(0) { let _ = try std.sys.Fs.remove_tree(base) } else { std.sys.Stdio.eprintln("kept: $base") }
         code ?? 1
     }
 }
 
 fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: trial check|record|kill PROGRAM... [-- OTHER...]")
+    std.sys.Stdio.eprintln("usage: trial check|record|kill PROGRAM... [-- OTHER...], or trial project DIR, or trial pack OUT PLATFORM=FILE...")
     2
 }
 

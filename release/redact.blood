@@ -25,7 +25,7 @@ priv fn percent(text: str, form: bool) -> str {
         let c = text.byte(i)
         let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '*'
         let also_plain = !form && (c == '!' || c == '~' || c == '\'' || c == '(' || c == ')')
-        if plain || also_plain { out.push_byte(c) } else if form && c == ' ' { out.push("+") } else {
+        if c < 128 && (plain || also_plain) { out.push_byte(c) } else if form && c == ' ' { out.push("+") } else {
             out.push("%")
             std.enc.push_hex_in(mut out, [c], 1, .Upper)
         }

@@ -2,7 +2,10 @@ namespace release
 
 priv fn alphabet_text(mut t: std.Tape, alphabet: str, least: u64, most: u64) -> str {
     let out = ""
-    for _ in 0..t.uint_span(least, most) { out.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    for _ in 0..t.uint_span(least, most) {
+        let at = t.pick(alphabet.len())
+        out.push(alphabet[at..at + 1].clone())
+    }
     out
 }
 

@@ -19,7 +19,7 @@ priv const ACTION: str = "--action"
 
 /// Writes to stdout and answers the exit code to end with.
 priv fn say(text: str, code: u8) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => () }
+    let _ = try std.sys.Stdio.write_out(text)
     code
 }
 

@@ -73,7 +73,7 @@ pub fn choose(argv: Vec<str>, folder: str, journal: Journal) -> Choice
     }
     let cache = std.path.join(std.sys.Env.var("HOME") ?? "/", ".cache/estate-release")
     let tag = tag_for(pin, cache)?
-    if tag == "v${version()}" { return .Stay }
+    if tag == "v$VERSION" { return .Stay }
     let folder_of = "$cache/$tag"
     if is_kept(folder_of, "release") { return .Become { path: "$folder_of/release", args: argv.clone() } }
     if !is_kept(folder_of, BRIDGE) && get(tag, cache)? { return .Become { path: "$folder_of/release", args: argv.clone() } }
@@ -137,7 +137,7 @@ priv fn get(tag: str, cache: str) -> bool needs { http.Client, Provenance, std.s
     keep_file(folder, candidate, bytes)?
     let known = UNATTESTED.any({ u => u.0 == tag && u.1 == digest })
     let passed = known || Provenance.is_ours("$folder/$candidate", tag)
-    std.sys.Fs.remove("$folder/$candidate") catch { std.sys.IoError { .. } => () }
+    remove_quiet("$folder/$candidate")
     if !passed {
         fail Refusal.new("release-provenance-unverified", "Sign in with gh auth login or set GH_TOKEN and rerun release. If it still refuses, the program was not built by the estate-release publish workflow: do not run it.")
     }

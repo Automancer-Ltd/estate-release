@@ -109,7 +109,7 @@ pub fn attend(move child: std.sys.IoChild, input: str, limit_ms: u64, redactor: 
     needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let until = std.sys.Clock.now() + limit_ms * 1_000_000
     // A program may exit without reading its input.
-    let _ = child.write_all(std.bytes.of_str(input)) catch { std.sys.IoError { .. } => () }
+    let _ = try child.write_all(std.bytes.of_str(input))
     child.close_stdin()
     let said = std.bytes.Bytes.new()
     let errors = Redactor.Stream.new()
@@ -151,5 +151,5 @@ pub fn attend(move child: std.sys.IoChild, input: str, limit_ms: u64, redactor: 
 
 /// Writes to stderr. A reader that has gone away is not this program's concern.
 pub fn complain(text: str) needs { std.sys.Stdio } {
-    if !text.is_empty() { std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) catch { std.sys.IoError { .. } => () } }
+    if !text.is_empty() { let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) }
 }

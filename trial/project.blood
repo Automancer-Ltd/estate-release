@@ -5,10 +5,10 @@ namespace trial
 bundle Outside = { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio }
 
 /// What the trials need to know of the machine they run on.
-struct Machine { path: str, host: str, base: str }
+struct Machine { path: str, host: str, base: str, pin: Option<str>, home: str, token: str }
 
 
-struct Project { dir: str, path: str, program: Vec<str>, github: bool }
+struct Project { dir: str, machine: Machine, program: Vec<str>, github: bool }
 
 /// What one command did.
 struct Ran { code: u8, line: str }
@@ -34,7 +34,7 @@ fn Project.make(m: Machine, name: str, program: Vec<str>, github: bool, release:
     let steps = "\"steps\":{\"identify\":\"identify\",\"plan\":\"plan\",\"migrate\":\"migrate\",\"upload\":\"upload\",\"read_live\":\"read_live\",\"verify\":\"verify\",\"rollback\":\"rollback\"}"
     let deploy = if whole.is_empty() { "{\"project\":\"acme/web\",\"environment\":\"test\",\"release\":{$block,$steps}}" } else { whole.replace("BLOCK", "$block,$steps") }
     std.sys.write_text("$dir/deploy.json", deploy)?
-    let p = Project { dir, path: m.path.clone(), program: program.clone(), github }
+    let p = Project { dir, machine: m.clone(), program: program.clone(), github }
     p.git(["init", "--quiet", "--template="])
     p.commit()
     p
@@ -67,11 +67,14 @@ fn Project.command(p: Project, program: Vec<str>, args: Vec<str>, env: Map<str, 
     for a in args { std.sys.arg(mut command, a) }
     std.sys.in_dir(mut command, p.dir)
     let all: Vec<str> = [
-        "PATH=${p.path}", "HOME=${p.dir}/home", "GITHUB_ACTIONS=${p.github}", "RELEASE_JOURNAL_DIR=.release-records"
-        "ESTATE_RELEASE_CHOSEN=1", "ESTATE_RELEASE_LAUNCHER=2", "GITHUB_RUN_ID=1234", "CI=true", "ACME_TOKEN=synthetic-listed-value", "ACME_FLEET_VALUE=synthetic-fleet-value"
+        "PATH=${p.machine.path}", "GITHUB_ACTIONS=${p.github}", "RELEASE_JOURNAL_DIR=.release-records"
+        "GITHUB_RUN_ID=1234", "CI=true", "ACME_TOKEN=synthetic-listed-value", "ACME_FLEET_VALUE=synthetic-fleet-value"
         "GITHUB_TOKEN=synthetic-unlisted-token", "PRIVATE_MARKER=synthetic-private-value", "XDG_RUNTIME_DIR=/fixture/runtime"
         "GIT_CONFIG_PARAMETERS='synthetic.helper=value'"
     ]
+    if p.machine.pin is .Some(pin) {
+        for v in ["RELEASE_MACHINE_REF=$pin", "HOME=${p.machine.home}", "ESTATE_RELEASE_GH_TOKEN=${p.machine.token}"] { all.push(v.clone()) }
+    } else { for v in ["ESTATE_RELEASE_CHOSEN=1", "HOME=${p.dir}/home"] { all.push(v.clone()) } }
     for e in env.entries() { all.push("${e.0}=${e.1}") }
     command.env = .Some(all)
     command

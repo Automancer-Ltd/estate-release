@@ -39,7 +39,7 @@ fn Scenario.play(s: Scenario, m: Machine, at: u64, program: Vec<str>) -> str nee
     seen ?? "{\"scenario\":\"${s.name}\",\"broke\":true}"
 }
 
-fn Scenario.act_out(s: Scenario, m: Machine, at: u64, program: Vec<str>) -> str needs { Outside } fails { std.sys.IoError, std.json.Bad } {
+fn Scenario.act_out(s: Scenario, m: Machine, at: u64, program: Vec<str>) -> str needs { Outside } fails { std.sys.IoError } {
     let inner = if s.release.len() > 2 { s.release[1..s.release.len() - 1].clone() } else { "" }
     let p = Project.make(m, "s$at", program, s.github, inner, s.deploy)?
     let commits: Vec<str> = [p.git(["rev-parse", "HEAD"])]

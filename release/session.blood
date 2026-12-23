@@ -27,14 +27,14 @@ pub struct Worker { pub id: str, pub seq: u64 }
 pub struct Answered { pub code: u8, pub output: Output }
 
 /// A `do` on the route may still be running, and the command has waited as long as it may.
+@derive(Copy)
 pub struct StillRunning { pub step: WritingStep }
 
 /// The project as it is checked out, with the environment a command chose.
 priv struct Project { name: str, commit: str, env: str, config: Config }
 
-priv const VERSION: str = "1.4.0"
-
-pub fn version() -> str { VERSION }
+/// The version in every record and in the cache. A test ties it to `package.blood`.
+pub const VERSION: str = "1.4.0"
 
 priv fn Session.show(s: Session, state: Option<str>) -> Output {
     let out = Output.of(s.latest, s.journal.github, state)
@@ -173,7 +173,7 @@ priv fn Session.fresh(s: Session, p: Project, command: Command) -> Record needs 
     }
     Record {
         id: new_id()?, route: p.config.route.clone(), project: p.name.clone(), env: p.env.clone(), commit: p.commit.clone()
-        machine_version: version(), machine_ref: p.config.machine.clone(), run_place: p.config.runs_in
+        machine_version: VERSION, machine_ref: p.config.machine.clone(), run_place: p.config.runs_in
         seq: 0, state: .Candidate, context, created_at: s.started_at, updated_at: s.started_at, state_at: s.started_at
         timings_ms: Map.new(), to_live_ms: .None, over_ceiling: false
     }
@@ -328,7 +328,7 @@ priv fn Session.assert_same(s: Session, r: Record, p: Project, any_commit: bool)
     if r.route != p.config.route || r.project != p.name || r.env != p.env || r.run_place != p.config.runs_in {
         fail Refusal.new("release-route-mismatch", "release status")
     }
-    if r.machine_version.split(".")[0] != version().split(".")[0] {
+    if r.machine_version.split(".")[0] != VERSION.split(".")[0] {
         fail Refusal { reason: "incompatible-machine-version", next: "release@${r.machine_version} resume ${r.id}" }
     }
     if !any_commit && r.commit != p.commit { fail Refusal { reason: "release-commit-mismatch", next: "git switch --detach ${r.commit}" } }
@@ -402,7 +402,7 @@ priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<
 
 /// Checks the release after it went live. This holds no route, so it never delays a newer
 /// release; a measured failure takes the route to roll back, if this release still owns it.
-priv fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Working } fails { Busy, StillRunning, Unreadable, std.sys.IoError } {
+priv fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Working } fails { Busy, Unreadable, std.sys.IoError } {
     let lock = s.journal.hold(s.journal.verify_key(verifying.id))?
     defer Held.release(move lock)
     if !(s.journal.read(verifying.id)? is .Some(r) && r.seq == verifying.seq) { fail Busy {} }
@@ -489,7 +489,7 @@ priv fn Session.note_told(mut s: Session, event: str, how: Sent) -> bool needs {
 
 /// Tells the process that started this one how it began.
 pub fn Session.acknowledge(s: Session, a: Answered) needs { std.sys.Fs } {
-    if s.ack is .Some(path) { note(path, std.json.encode(Ack { code: a.code, output: a.output.clone() })) catch { std.sys.IoError { .. } => () } }
+    if s.ack is .Some(path) { let _ = try note(path, std.json.encode(Ack { code: a.code, output: a.output.clone() })) }
 }
 
 priv fn Session.hand_over(s: Session, r: Record, p: Project) -> Answered needs { Working } fails { Unreadable, std.sys.IoError } {
@@ -536,7 +536,7 @@ priv fn Session.launch(s: Session, launcher: Option<str>, argv: Vec<str>, log: s
     let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => return .None }
     let answer = wait_for_ack(mut child, ack)
     let_go(move child)
-    std.sys.Fs.remove(ack) catch { std.sys.IoError { .. } => () }
+    remove_quiet(ack)
     answer
 }
 

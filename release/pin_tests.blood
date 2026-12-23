@@ -1,0 +1,70 @@
+/// The launcher against a made-up GitHub, offline, and with programs somebody else built.
+namespace release
+
+priv const ONE: str = "1111111111111111111111111111111111111111"
+priv const TWO: str = "2222222222222222222222222222222222222222"
+/// `v1` is an annotated tag, whose second line has the commit; it stands for v1.9.0.
+priv const REFS: str = "001e# service=git-upload-pack\n00000000000000000000000000000000000000000000000000000 HEAD\n003d3333333333333333333333333333333333333333 refs/tags/v1\n00401111111111111111111111111111111111111111 refs/tags/v1^{}\n003f2222222222222222222222222222222222222222 refs/tags/v1.3.5\n003f1111111111111111111111111111111111111111 refs/tags/v1.9.0\n003f1111111111111111111111111111111111111111 refs/tags/v1.8.0\n0000"
+
+priv layer Provenance.Ours: Provenance { fn is_ours(_path: str, _tag: str) -> bool { true } fn has_node() -> bool { true } }
+priv layer Provenance.Forged: Provenance { fn is_ours(_path: str, _tag: str) -> bool { false } fn has_node() -> bool { false } }
+
+priv fn route(path: str, body: str) -> http.StubRoute { http.StubRoute.text(.Get, .Exact { path: "/$REPOSITORY$path" }, 200, body) }
+
+priv fn github() -> http.ClientStubConfig {
+    let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("node program")))
+    let c = http.ClientStubConfig.empty()
+    c.routes = [
+        route(".git/info/refs", REFS), route("/releases/download/v1.9.0/release-linux-x64", "program"), route("/releases/download/v1.9.0/release-linux-arm64", "program")
+        route("/releases/download/v1.9.0/release-darwin-arm64", "program"), route("/releases/download/v1.3.5/release.mjs", "node program"), route("/releases/download/v1.3.5/SHA256SUMS", "$digest  release.mjs\n")
+    ]
+    c
+}
+
+priv const NOTHING: Journal = Journal { dir: "/app/.release-records", github: false }
+
+/// What the launcher makes of a pin, in words.
+priv fn chosen(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock } {
+    std.sys.Env.TestControl.set("HOME", "/home")
+    std.sys.Env.TestControl.set("RELEASE_MACHINE_REF", pin)
+    let c = choose(["plan"], "/app", NOTHING) catch { Refusal { reason, .. } => return reason }
+    match c { .Stay => "stay", .Become { path, args } => "$path ${std.text.join(args, " ")}" }
+}
+
+bundle Machine = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Env.Test }
+
+test "a pin becomes the version it stands for, and the program itself stays when it is that version" {
+    provide { Machine, http.Client.Stub(github()), Provenance.Ours } {
+        assert chosen("v$VERSION") == "stay"
+        for pin in ["v1", "v1.9.0", ONE] { assert chosen(pin) == "/home/.cache/estate-release/v1.9.0/release plan" }
+        for pin in ["v1.3.5", TWO] { assert chosen(pin) == "/usr/bin/env node /home/.cache/estate-release/v1.3.5/release.mjs plan" }
+        for pin in ["main", "v2", "v1.3", "1.3.5", "v1\nv1"] { assert chosen(pin) == "invalid-machine-ref" }
+        assert chosen("v9.9.9") == "release-assets-unavailable"
+    }
+}
+
+test "a program somebody else built is never kept, and a kept one is replaced once it changes" {
+    provide { Machine, http.Client.Stub(github()), Provenance.Forged } {
+        assert chosen("v1") == "release-provenance-unverified"
+        assert !is_kept("/home/.cache/estate-release/v1.9.0", "release")
+        assert !std.sys.Fs.exists("/home/.cache/estate-release/v1.9.0/release")?
+    }
+    provide { Machine, http.Client.Stub(github()), Provenance.Ours } {
+        let _ = chosen("v1")
+        let kept = "/home/.cache/estate-release/v1.9.0/release"
+        std.sys.write_text(kept, "changed")?
+        let _ = chosen("v1")
+        assert std.sys.Fs.read_text(kept)? == "program"
+    }
+}
+
+test "offline, a moving pin runs what it last stood for, and refuses if it never has" {
+    provide { Machine, http.Client.Stub(http.ClientStubConfig.empty()), Provenance.Ours } {
+        assert chosen("v1") == "release-assets-unavailable"
+        std.sys.Fs.make_dir_all("/home/.cache/estate-release/v1.9.0")?
+        std.sys.write_text("/home/.cache/estate-release/v1.tag", "v1.9.0")?
+        std.sys.write_text("/home/.cache/estate-release/v1.9.0/release", "program")?
+        std.sys.write_text("/home/.cache/estate-release/v1.9.0/release.sha256", std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("program"))))?
+        assert chosen("v1") == "/home/.cache/estate-release/v1.9.0/release plan"
+    }
+}

@@ -119,15 +119,15 @@ pub fn interpret_rehearsal(step: Step, ending: Ending) -> Result<Reply, Stop> {
     .Err(invalid)
 }
 
-priv fn temporary(name: str, d: Option<Diagnostic>) -> Stop {
-    match d {
+priv fn temporary(name: str, said: Option<Diagnostic>) -> Stop {
+    match said {
         .Some(d) => .Temporary { reason: d.reason.clone(), next: .Some(d.fix.clone()), pending: false },
         .None => .Temporary { reason: "$name-temporary", next: .None, pending: false },
     }
 }
 
-priv fn failed(name: str, code: u8, d: Option<Diagnostic>) -> Stop {
-    match d {
+priv fn failed(name: str, code: u8, said: Option<Diagnostic>) -> Stop {
+    match said {
         .Some(d) => .Failed { reason: d.reason.clone(), next: .Some(d.fix.clone()) },
         .None => .Failed { reason: "$name-exit-$code", next: .None },
     }

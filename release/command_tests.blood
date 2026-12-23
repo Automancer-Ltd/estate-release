@@ -1,0 +1,36 @@
+namespace release
+
+test "every place that names the version agrees" {
+    provide { std.sys.SystemFs } {
+        for package in ["keep", "release", "trial"] { assert std.sys.Fs.read_text("$package/package.blood")?.contains("\n    version: \"$VERSION\"\n") }
+    }
+    assert help_for(["--version"]) is .Some(text) && text.contains(VERSION)
+}
+
+test "only the documented forms are commands" {
+    let id = "rel_00000000-0000-4000-8000-000000000001"
+    assert Wanted.parse(["ship", "--detach", "--env", "live one"]) is .Some(w) && w.command.detaches() && w.env == .Some("live one")
+    assert Wanted.parse(["--wait", "5", "status", id.clone()]) is .Some(w) && w.command is .Status { wait: .Some(5), .. } && w.command.id() == .Some(id.clone())
+    for words in [["ship", id.clone()], ["resume", "x"], ["plan", "--detach"], ["verify", "--wait"], ["status", "--route="], ["launch", id.clone()]] { assert Wanted.parse([w.clone() for w in words]) is .None }
+    assert Wanted.parse(["status", id.clone(), "--route", "r"]) is .None && Wanted.parse([]) is .None && Wanted.parse(["resume"]) is .None
+}
+
+test "the result's fields and their order are those of the contract" {
+    provide { std.sys.SystemFs } {
+        let result = std.json.Value.parse(std.sys.Fs.read_text("contract/contract.json")?)?.get("result")?
+        let probe = Probe { duration_ms: 1, checked_at: .None, outcome: .Done }
+        let full = Output {
+            state: "live", store: "file", log: .Some("l"), verify_log: .Some("v"), preflight: .Some(.Ran), notify: .Some(.Sent), launcher: .Some("outdated")
+            plan: .Some(Plan { hash: "h", change: .NoOp, schema: .None }), artifact: .Some(Artifact { commit: "c", digest: "d", location: "l" })
+            rehearsal_probes: .Some(Probes { verify: .Some(probe) })
+        }
+        assert keys_of(std.json.encode(full))? == texts(result.get("order")?)
+        assert keys_of(std.json.encode(Output { state: "live", store: "file" }))? == texts(result.get("always")?)
+    }
+}
+
+priv fn keys_of(line: str) -> Vec<str> fails { std.json.Bad } {
+    let v = std.json.Value.parse(line)?
+    let .Object { keys, .. } = v else { return [] }
+    [keys.get(i).clone() for i in 0..keys.len()]
+}

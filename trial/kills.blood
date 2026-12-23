@@ -57,7 +57,7 @@ fn parent_of(pid: u64) -> u64 needs { std.sys.Process } {
     std.num.parse_u64(std.text.from_utf8_lossy(out.stdout).trim()) ?? 0
 }
 
-fn end_now(pid: u64) needs { std.sys.Process } { if pid > 1 { std.sys.Process.kill(pid, 9) catch { std.os.Errno { .. } => () } } }
+fn end_now(pid: u64) needs { std.sys.Process } { if pid > 1 { let _ = try std.sys.Process.kill(pid, 9) } }
 
 fn Project.controls(p: Project, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text("${p.dir}/controls.json", text)? }
 
@@ -73,7 +73,7 @@ fn Kill.act_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>)
     if wrong is .Some(w) { w.clone() } else { .Some("the trial itself broke") }
 }
 
-fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError, std.Malformed } {
+fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     let p = Project.make(m, "k$at", first, true, "\"step_wait_seconds\":{\"upload\":8,\"migrate\":8,\"rollback\":8}", "")?
     let health = if k.ends == "rolledBack" { "failed" } else { "ok" }
     p.controls("{}")?
@@ -98,13 +98,13 @@ fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>)
     let keeper = parent_of(step)
     let release = running.pid().to_u64()
     let hangs = k.victims is .ReleaseWhileHung | .ReleaseWhileFrozen
-    if k.victims is .ReleaseWhileFrozen { std.sys.Process.kill(keeper, if std.os.target() is .Linux { 19 } else { 17 }) catch { std.os.Errno { .. } => () } }
+    if k.victims is .ReleaseWhileFrozen { let _ = try std.sys.Process.kill(keeper, if std.os.target() is .Linux { 19 } else { 17 }) }
     if !(k.victims is .Keeper | .Step) { end_now(release) }
     if k.victims is .Keeper | .ReleaseAndKeeper | .All { end_now(keeper) }
     if k.victims is .Step | .ReleaseAndStep | .All { end_now(step) }
     let before = p.lines("writes.log").len()
     // Later calls do not stop. Only the one that hangs now waits for `go`.
-    p.controls("{\"health\":\"$health\"}") catch { std.sys.IoError { .. } => () }
+    let _ = try p.controls("{\"health\":\"$health\"}")
     let killed_release = !(k.victims is .Keeper | .Step)
 
     // Whoever carries on starts while the old step still hangs, and must not write beside it.
@@ -169,7 +169,7 @@ fn kill_all(programs: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, st
             wrong += 1
             std.sys.Stdio.write_out("WRONG k$i ${all[i].1.at}, ${all[i].1.victims}, then ${all[i].1.then}: $why\n")?
         } else if !is_node(first) && !is_node(second) {
-            let stray = Project { dir: "${m.base}/k$i", path: "", program: [], github: true }.stray_files()
+            let stray = Project { dir: "${m.base}/k$i", machine: m.clone(), program: [], github: true }.stray_files()
             if stray.len() > 0 {
                 wrong += 1
                 std.sys.Stdio.write_out("WRONG k$i ${all[i].1.at}: ${stray[0]}\n")?
