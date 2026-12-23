@@ -1,0 +1,95 @@
+/// The GitHub action: finds the journal an earlier job left, runs one command, and says what to
+/// keep. `action.yml` only fetches this program and uploads what it names.
+namespace release
+
+/// The inputs of the action, as `action.yml` passes them.
+pub struct Inputs {
+    pub words: Vec<str>
+    pub journal: str
+    pub run: str
+    pub this_run: str
+    pub repository: str
+    pub release: Option<str>
+    pub outputs: str
+}
+
+pub fn Inputs.read(folder: str) -> Inputs needs { std.sys.Env } {
+    let words: Vec<str> = [std.sys.Env.var("COMMAND") ?? ""]
+    let release = std.sys.Env.var_non_empty("RELEASE_ID")
+    if release is .Some(id) { words.push(id.clone()) }
+    for option in [("--route", "ROUTE"), ("--env", "RELEASE_ENVIRONMENT"), ("--instruction-ref", "INSTRUCTION_REF"), ("--instruction-at", "INSTRUCTION_AT")] {
+        if std.sys.Env.var_non_empty(option.1) is .Some(value) {
+            words.push(option.0.clone())
+            words.push(value)
+        }
+    }
+    let workspace = std.sys.Env.var("GITHUB_WORKSPACE") ?? folder.clone()
+    let chosen = std.sys.Env.var_non_empty("RECORD_DIRECTORY") ?? std.path.join(std.sys.Env.var("RUNNER_TEMP") ?? workspace.clone(), "estate-release-records")
+    Inputs {
+        words, journal: std.path.normalize(std.path.join(workspace, chosen)), release
+        run: std.sys.Env.var("RECORD_RUN_ID") ?? "", this_run: std.sys.Env.var("GITHUB_RUN_ID") ?? ""
+        repository: std.sys.Env.var("GITHUB_REPOSITORY") ?? "", outputs: std.sys.Env.var("GITHUB_OUTPUT") ?? ""
+    }
+}
+
+/// How long the list of artifacts may lag behind an upload that has just finished.
+priv const PAUSES: [i64; 6] = [0, 1, 2, 4, 8, 16]
+
+/// Whether a restored record is one this command can start from. The list can still show an
+/// earlier copy, saved while the release was moving, before the newest appears.
+priv fn is_wanted(command: str, r: Record) -> bool {
+    match command {
+        "verify" => r.state is .Live | .Held | .Verified,
+        "resume" => r.settled() && !(r.state is .Live),
+        "rollback" => r.settled(),
+        _ => true,
+    }
+}
+
+/// Puts the journal of an earlier run in place. False when none that fits appears in time.
+pub fn Inputs.restore(i: Inputs) -> bool needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let token = std.sys.Env.var_non_empty("ESTATE_RELEASE_GH_TOKEN")
+    for pause in PAUSES {
+        std.sys.Clock.sleep(std.time.seconds(pause))
+        let .Some(files) = stored_journal(i.repository, i.run, i.release, token) else {
+            complain("release: no saved journal in run ${i.run} yet\n")
+            continue
+        }
+        let fits = true
+        for f in files {
+            let r = std.json.decode<Record>(f.1) catch { std.json.Bad { .. } => { fits = false; continue } }
+            // A handover inside one run has only one record it can mean. With no ID, every record must fit.
+            let meant = i.release is .None || i.release == .Some(r.id.clone())
+            if i.run != i.this_run && meant && !is_wanted(i.words[0], r) { fits = false }
+        }
+        if fits && i.put(files) { return true }
+        complain("release: the journal saved in run ${i.run} is not the latest yet\n")
+    }
+    false
+}
+
+priv fn Inputs.put(i: Inputs, files: Vec<(str, str)>) -> bool needs { std.sys.Fs } {
+    let done: Option<()> = try {
+        std.sys.Fs.make_dir_all(i.journal)?
+        for entry in std.sys.Fs.list(i.journal)? {
+            if entry.name.starts_with("rel_") && entry.name.ends_with(".json") { std.sys.Fs.remove("${i.journal}/${entry.name}")? }
+        }
+        for f in files { note("${i.journal}/${f.0}", f.1)? }
+    }
+    done is .Some(_)
+}
+
+/// Tells the workflow the result, and the name to keep the journal under. The name is unique, so
+/// two uploads of one run never collide, and carries the release ID, so a later job can find it.
+pub fn Inputs.report(i: Inputs, line: str, code: u8, output: Output) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let id = output.release.clone() ?? i.release.clone() ?? ""
+    let unique = "${std.sys.Clock.wall().ns}-${std.enc.hex_str(std.sys.Random.bytes(3) ?? [])}"
+    let name = if id.is_empty() { "release-record-${i.words[0]}-$unique" } else { "release-record-$id-${i.words[0]}-$unique" }
+    let text = "json=$line\nexit-code=$code\nartifact=$name\njournal=${i.journal}\n"
+    let written: Option<()> = try {
+        let fd = std.sys.Fs.open(i.outputs, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+    }
+    let _ = written
+}

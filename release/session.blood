@@ -47,17 +47,21 @@ priv fn Session.save(mut s: Session, r: Record) needs { std.sys.Fs, std.sys.Stdi
     s.latest = .Some(r.clone())
 }
 
+pub fn Session.refuse(s: Session, why: Refusal) -> Answered {
+    let out = s.show(.Some("refused"))
+    out.reason = .Some(why.reason.clone())
+    out.next = .Some(why.next.clone())
+    Answered { code: 10, output: out }
+}
+
+pub fn Session.started(s: Session) -> Answered { Answered { code: 0, output: s.show(.Some("started")) } }
+
 /// Runs one command and answers its exit code and result, whatever happens.
 pub fn Session.run(mut s: Session) -> Answered needs { Working } {
     let acked = false
     let done = try { s.obey(mut acked)? } catch {
         // After a failure the caller is told what is on the disk, not what was hoped for.
-        Refusal { reason, next } => {
-            let out = s.show(.Some("refused"))
-            out.reason = .Some(reason)
-            out.next = .Some(next)
-            Answered { code: 10, output: out }
-        },
+        Refusal { reason, next } => s.refuse(Refusal { reason, next }),
         Busy {} => { s.refresh(); s.busy("release-journal-busy") },
         StillRunning { step } => s.busy("${step.name()}-still-running"),
         Unreadable { path } => s.crashed("cannot read $path"),
@@ -259,10 +263,10 @@ priv fn Session.under_lock(mut s: Session, command: Command, saved: Option<Recor
     if command.detaches() && s.worker is .None { return }
     s.latest = .Some(r.clone())
     if s.worker is .Some(_) {
-        let out = s.show(.Some("started"))
-        out.log = s.log.clone()
-        out.next = .Some("release status ${r.id} --wait 600")
-        s.acknowledge(Answered { code: 0, output: out })
+        let begun = s.started()
+        begun.output.log = s.log.clone()
+        begun.output.next = .Some("release status ${r.id} --wait 600")
+        s.acknowledge(begun)
         acked = true
     }
     let goal: Until = match command {
@@ -517,7 +521,8 @@ priv fn Session.launch(s: Session, launcher: Option<str>, argv: Vec<str>, log: s
     for a in argv { std.sys.arg(mut command, a) }
     std.sys.in_dir(mut command, s.folder)
     let env: Vec<str> = []
-    for v in std.sys.Env.vars() { if !v.0.starts_with("ESTATE_RELEASE_CHILD_") && v.0 != "RELEASE_JOURNAL_DIR" { env.push("${v.0}=${v.1}") } }
+    for v in std.sys.Env.vars() { if !v.0.starts_with("ESTATE_RELEASE_CHILD_") && v.0 != "RELEASE_JOURNAL_DIR" && v.0 != CHOSEN { env.push("${v.0}=${v.1}") } }
+    env.push("$CHOSEN=1")
     env.push("RELEASE_JOURNAL_DIR=${s.journal.dir}")
     env.push("ESTATE_RELEASE_CHILD_LOG=$log")
     env.push("ESTATE_RELEASE_CHILD_ACK=$ack")

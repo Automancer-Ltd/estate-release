@@ -96,6 +96,10 @@ pub fn fate(journal: str, call: str, issue: Issue, limit_ms: u64) -> Fate
     let until = if issue.until is .Some(m) { m.ms } else { issue.at.ms + limit_ms.to_i64() }
     // What a keeper wrote stays true wherever the journal goes.
     let saved = progress(journal, call)
+    if saved is .Some(.Gone { at }) && at.ms + LONG_PAST_MS < Moment.now().ms && until + LONG_PAST_MS < Moment.now().ms {
+        forget_call(journal, call)
+        return .Unknown { until }
+    }
     if saved is .Some(p) && told(p, until) is .Some(f) { return f }
     let lock = lock_of(journal, call)
     let here = place(journal)
@@ -123,12 +127,15 @@ priv fn told(p: Progress, until: i64) -> Option<Fate> {
     }
 }
 
+/// After this, a call whose end nobody saw is history. It is the longest time limit there is.
+priv const LONG_PAST_MS: i64 = 600_000
+
 /// The settle time of a call whose end nobody can prove counts from its limit, or from the first
 /// time a release looked, whichever is later. The first look is saved, so that resuming again does
 /// not start the wait again. A call long past its limit needs no note.
 priv fn cannot_tell(journal: str, call: str, until: i64) -> Fate needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let now = Moment.now()
-    if until + 600_000 < now.ms { return .Unknown { until } }
+    if until + LONG_PAST_MS < now.ms { return .Unknown { until } }
     let path = looked_of(journal, call)
     let text = std.sys.Fs.read_text(path) ?? ""
     let first = Moment.parse(text) catch { std.Malformed { .. } => { note(path, now.text())?; now } }
