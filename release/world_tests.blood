@@ -549,6 +549,35 @@ test "a rollback writes only once an unseen upload can no longer land" {
     }
 }
 
+/// Changes the newest record as another version, or an earlier command, might have left it.
+fn rewrite(change: |mut Record| -> () from {}) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let r = saved(saved_id() ?? "")?
+    change(mut r)
+    note("$JOURNAL/${r.id}.json", std.json.encode(r))?
+    r.id.clone()
+}
+
+test "a release of another major version is not taken up" {
+    provide { World } {
+        set_up()?
+        let _ = command(["rehearse"])
+        let id = rewrite({ mut r => r.machine_version = "2.0.0" })?
+        assert command(["resume", id]).output.reason == .Some("incompatible-machine-version")
+    }
+}
+
+test "a ship that has not written yet is not resumed past one that was interrupted while writing" {
+    provide { World } {
+        set_up()?
+        Acme.set("upload fails")
+        let _ = command(["ship"])
+        let _ = command(["rehearse"])
+        let id = rewrite({ mut r => r.context.goal = .Ship })?
+        let a = command(["resume", id])
+        assert a.output.reason == .Some("resume-interrupted-release") && Acme.look().writes == ["migrate", "upload"]
+    }
+}
+
 test "supersede frees the route only once the failed write can no longer land" {
     provide { World } {
         set_up()?
