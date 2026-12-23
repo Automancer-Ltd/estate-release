@@ -1,7 +1,7 @@
-/// Turn-one evidence for DESIGN.md: a `do` process that outlives its machine still holds the lock.
+/// Turn-one evidence for DESIGN.md: how a release knows that a `do` has ended.
 Package {
     name: "hold"
     entry: "hold.main"
     toolchain: "0.0.20"
-    ffi: Ffi { symbols: ["fcntl", "socket", "bind"] }
+    ffi: Ffi { symbols: ["fcntl", "socket", "bind", "prctl", "waitpid", "kill"] }
 }

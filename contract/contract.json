@@ -1,0 +1,169 @@
+{
+  "about": "What projects, launchers and people depend on, taken from the code of v1.3.5. STEP, PHASE, ID and other capitals stand for values. `since` marks what 1.4.0 adds.",
+  "result": {
+    "order": [
+      "release", "project", "commit", "state", "failedAt", "reason", "retrySafe", "toLiveMs", "overCeiling", "store", "next", "log",
+      "verifyLog", "notify", "preflight", "plan", "artifact", "rehearsalProbes", "launcher"
+    ],
+    "always": ["release", "project", "commit", "state", "failedAt", "reason", "retrySafe", "toLiveMs", "overCeiling", "store", "next"],
+    "only_in_result_states": ["planned", "busy", "crash", "started"],
+    "store": ["file", "github"]
+  },
+  "states": {
+    "phases": [
+      "identifying", "planning", "readingRehearsalLive", "checkingRehearsalMigrate", "checkingRehearsalUpload", "checkingRehearsalRollback",
+      "readingRehearsalVerify", "preparingPlan", "preparingLive", "migrating", "uploading", "promoting", "verifying", "rollingBack"
+    ],
+    "crashed": {
+      "identifying": "identifyCrashed",
+      "planning": "planCrashed",
+      "readingRehearsalLive": "rehearsalReadLiveCrashed",
+      "checkingRehearsalMigrate": "rehearsalProbeCrashed",
+      "checkingRehearsalUpload": "rehearsalProbeCrashed",
+      "checkingRehearsalRollback": "rehearsalProbeCrashed",
+      "readingRehearsalVerify": "rehearsalProbeCrashed",
+      "preparingPlan": "preparePlanCrashed",
+      "preparingLive": "prepareReadLiveCrashed",
+      "migrating": "migrateCrashed",
+      "uploading": "uploadCrashed",
+      "promoting": "promotionReadLiveCrashed",
+      "verifying": "verifyCrashed",
+      "rollingBack": "rollbackCrashed"
+    },
+    "rests": [
+      "candidate", "rehearsed", "admitted", "prepared", "migrated", "uploaded", "live", "verified", "held", "rolledBack", "failed",
+      "refused", "rollbackFailed"
+    ]
+  },
+  "exits": {
+    "0": "reached its goal",
+    "1": "a step failed",
+    "2": "verified bad, rolled back",
+    "3": "held",
+    "4": "rollback failed",
+    "5": "crash",
+    "10": "refused",
+    "75": "busy or temporary"
+  },
+  "reasons": {
+    "refused_before_running": [
+      {"reason": "invalid-arguments", "exit": 10, "next": "release plan", "when": "the command line is not one of the documented forms"},
+      {"reason": "invalid-or-missing-deploy.json", "exit": 10, "next": "release plan", "when": "deploy.json is absent, malformed or outside its limits"},
+      {"reason": "environment-required", "exit": 10, "next": "Choose an environment: release COMMAND --env NAME or ...", "when": "named environments and no --env"},
+      {"reason": "unknown-environment", "exit": 10, "next": "Choose an environment: ... | release COMMAND --env NAME", "when": "--env names none of them"},
+      {"reason": "release-environment-mismatch", "exit": 10, "next": "release COMMAND ID", "when": "--env differs from the record's"},
+      {"reason": "cannot-identify-project-or-commit", "exit": 10, "next": "release plan", "when": "no commit, or no project in deploy.json or origin"},
+      {"reason": "wrong-run-place", "exit": 10, "next": "gh workflow run --repo PROJECT | release status", "when": "runs_in does not match where it runs"},
+      {"reason": "invalid-release-environment", "exit": 10, "next": "release status", "when": "GITHUB_ACTIONS is neither true nor false, or RELEASE_JOURNAL_DIR is empty"},
+      {"reason": "release-not-found", "exit": 10, "next": "release status", "when": "no such record"},
+      {"reason": "release-route-mismatch", "exit": 10, "next": "release status", "when": "route, project, environment or place differ from the record's"},
+      {"reason": "incompatible-machine-version", "exit": 10, "next": "release@VERSION resume ID", "when": "the record's major version differs"},
+      {"reason": "release-commit-mismatch", "exit": 10, "next": "git switch --detach COMMIT", "when": "the checkout is on another commit"},
+      {"reason": "resume-interrupted-release", "exit": 10, "next": "release resume OTHER", "when": "another release on the route stopped part-way through writing"},
+      {"reason": "release-superseded", "exit": 10, "next": "release status", "when": "a newer release has written, or the record was superseded"},
+      {"reason": "cannot-verify-from-STATE", "exit": 10, "next": "release resume ID", "when": ""},
+      {"reason": "cannot-rollback-from-STATE", "exit": 10, "next": "release resume ID", "when": ""},
+      {"reason": "not-a-conclusive-write-failure", "exit": 10, "next": "release status ID", "when": "supersede: not a named failure at a write phase"},
+      {"reason": "not-the-latest-writer", "exit": 10, "next": "release status", "when": "supersede"},
+      {"reason": "live-state-unreadable", "exit": 10, "next": "release status ID", "when": "supersede"},
+      {"reason": "live-not-a-descendant", "exit": 10, "next": "release status ID", "when": "supersede"}
+    ],
+    "during_a_release": [
+      {"reason": "artifact-commit-mismatch", "exit": 10, "next": "release rehearse", "when": "identify names another commit"},
+      {"reason": "plan-changed", "exit": 10, "next": "release rehearse", "when": "the plan differs from the saved one"},
+      {"reason": "plan-needs-approval", "exit": 10, "next": "release rehearse", "when": ""},
+      {"reason": "no-deployments-to-promote", "exit": 1, "next": "release resume ID", "when": "upload named no deployments"},
+      {"reason": "STEP-exit-N", "exit": 1, "next": "release resume ID", "when": "the step ended with N and no reason of its own"},
+      {"reason": "STEP-write-not-visible", "exit": 1, "next": "release resume ID", "when": "the write limit is reached and check still says nothing started"},
+      {"reason": "rollback-readback-mismatch", "exit": 4, "next": "release resume ID", "when": "restored commits differ from the rollback point"},
+      {"reason": "STEP-temporary", "exit": 75, "next": "release resume ID", "when": "exit 75 three times, with no reason of its own"},
+      {"reason": "STEP-not-ready", "exit": 75, "next": "release resume ID", "when": "a read answered done:false"},
+      {"reason": "STEP-readback-pending", "exit": 75, "next": "release resume ID", "when": "check still answers pending at the deadline"},
+      {"reason": "STEP-deadline-expired", "exit": 75, "next": "release resume ID", "when": "no time left for another call"},
+      {"reason": "STEP-still-running", "exit": 75, "next": "release resume ID", "when": "a do from this route may still be writing", "since": "1.4.0"},
+      {"reason": "PHASE-crashed", "exit": 5, "next": "release resume ID", "when": "the step broke the protocol, was killed or ran out of time"},
+      {"reason": "STEP-timed-out", "exit": 5, "next": "release resume ID", "when": "rehearsal"},
+      {"reason": "STEP-terminated-by-signal", "exit": 5, "next": "release resume ID", "when": "rehearsal"},
+      {"reason": "STEP-invalid-response", "exit": 5, "next": "release resume ID", "when": "rehearsal"},
+      {"reason": "STEP-probe-crashed", "exit": 5, "next": "release resume ID", "when": "rehearsal: the step could not start"},
+      {"reason": "verification-unknown", "exit": 3, "next": "release verify ID", "when": "a check answered unknown, or there were none"},
+      {"reason": "route-busy", "exit": 3, "next": "release verify ID", "when": "verify measured a failure while another release held the route"},
+      {"reason": "release-superseded", "exit": 3, "next": "release status", "when": "verify measured a failure after a newer release wrote"}
+    ],
+    "machine": [
+      {"reason": "release-journal-busy", "exit": 75, "next": "release resume ID | release status", "when": "another command holds the route or the record"},
+      {"reason": "release-machine-crashed", "exit": 5, "next": "release resume ID | release status", "when": "an error inside the release itself"},
+      {"reason": "superseded", "exit": 0, "next": "release ship", "when": "status or supersede on a superseded record; retrySafe is false"}
+    ],
+    "launcher": [
+      {"reason": "invalid-machine-ref", "exit": 10, "next": "Set machine to v1, a numbered release tag or a full commit SHA in the selected release config.", "when": ""},
+      {"reason": "release-assets-unavailable", "exit": 10, "next": "text", "when": ""},
+      {"reason": "cache-unavailable", "exit": 10, "next": "text", "when": ""},
+      {"reason": "release-provenance-unverified", "exit": 10, "next": "text", "when": ""},
+      {"reason": "release-hash-mismatch", "exit": 10, "next": "text", "when": ""},
+      {"reason": "node-24-required", "exit": 10, "next": "text", "when": "only for a pin older than 1.4.0"},
+      {"reason": "required-tools-missing", "exit": 10, "next": "text", "when": "the old launcher only"},
+      {"reason": "unsupported-platform", "exit": 10, "next": "text", "when": "no program for this processor or system", "since": "1.4.0"}
+    ]
+  },
+  "config": {
+    "root": {
+      "project": "owner/repo, optional",
+      "environment": "text, default production",
+      "release": "a release block",
+      "environments": "name to release block, at least one; replaces release"
+    },
+    "release": [
+      {"key": "machine", "kind": "text", "required": true},
+      {"key": "route", "kind": "text", "required": true},
+      {"key": "runs_in", "kind": "fleet | github-actions", "required": true},
+      {"key": "verify_minutes", "kind": "integer", "min": 1, "max": 30, "required": true},
+      {"key": "rehearsal_max_age_seconds", "kind": "integer", "min": 0, "default": 900},
+      {"key": "step_timeout_seconds", "kind": "integer", "min": 1, "max": 600, "default": 120},
+      {"key": "step_wait_seconds.migrate", "kind": "integer", "min": 1, "max": 600, "default": 120},
+      {"key": "step_wait_seconds.upload", "kind": "integer", "min": 1, "max": 600, "default": 300},
+      {"key": "step_wait_seconds.promoting", "kind": "integer", "min": 1, "max": 600, "default": 300},
+      {"key": "step_wait_seconds.rollback", "kind": "integer", "min": 1, "max": 600, "default": 120},
+      {"key": "write_settle_ms", "kind": "integer", "min": 1, "max": 600000, "default": 20000},
+      {"key": "write_attempt_limit", "kind": "integer", "min": 1, "default": 3},
+      {"key": "retry_delay_ms", "kind": "integer", "min": 10, "max": 5000, "default": 1000},
+      {"key": "pass_env", "kind": "list of variable names", "default": []},
+      {"key": "pass_env_prefixes", "kind": "list of variable names, fleet only", "default": []},
+      {"key": "notify", "kind": "path in the checkout"},
+      {"key": "detach", "kind": "path in the checkout"},
+      {"key": "steps", "kind": "identify, plan, upload, read_live, verify, rollback; migrate is optional; paths in the checkout", "required": true}
+    ],
+    "unknown_keys": "ignored"
+  },
+  "environment": {
+    "always": [
+      "PATH", "HOME", "TMPDIR", "LANG", "SYSTEMROOT", "CI", "GITHUB_ACTION", "GITHUB_ACTIONS", "GITHUB_ACTION_PATH",
+      "GITHUB_ACTION_REPOSITORY", "GITHUB_ACTOR", "GITHUB_ACTOR_ID", "GITHUB_API_URL", "GITHUB_BASE_REF", "GITHUB_EVENT_NAME",
+      "GITHUB_EVENT_PATH", "GITHUB_GRAPHQL_URL", "GITHUB_HEAD_REF", "GITHUB_JOB", "GITHUB_REF", "GITHUB_REF_NAME", "GITHUB_REF_PROTECTED",
+      "GITHUB_REF_TYPE", "GITHUB_REPOSITORY", "GITHUB_REPOSITORY_ID", "GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY_OWNER_ID",
+      "GITHUB_RETENTION_DAYS", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER", "GITHUB_SERVER_URL", "GITHUB_SHA",
+      "GITHUB_TRIGGERING_ACTOR", "GITHUB_WORKFLOW", "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA", "GITHUB_WORKSPACE"
+    ],
+    "fleet": [
+      "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR", "LANE_MACHINE_HOME", "LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS",
+      "LANE_MACHINE_XDG_RUNTIME_DIR"
+    ],
+    "fleet_redacted": ["GIT_CONFIG_PARAMETERS"],
+    "redacted": "every value from pass_env and pass_env_prefixes of 8 characters or more",
+    "added_to_do": {"name": "ESTATE_RELEASE_CALL", "value": "ID.STEP.COUNT", "since": "1.4.0"}
+  },
+  "notify": {
+    "events": ["failed", "held", "rollbackFailed", "crash", "any crashed state", "refused after a do", "live over the ceiling"],
+    "added_fields": ["event", "resume", "log", "origin", "command"],
+    "origin": ["host", "checkout", "journal"],
+    "timeout_seconds": 30
+  },
+  "action": {
+    "inputs": [
+      "command", "release-id", "route", "environment", "instruction-ref", "instruction-at", "project-directory", "record-directory",
+      "record-run-id"
+    ],
+    "outputs": ["json", "exit-code"],
+    "artifact": "release-record-ID-COMMAND-UNIQUE"
+  }
+}

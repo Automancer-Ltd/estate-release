@@ -10,6 +10,10 @@ the memory, the waiting and the rules about when it may write.
 This list was taken from the running v1.3.5, its README, its source and its tests. Each line has a number so that the
 rebuild can be checked against it.
 
+**The exact contract is data:** [contract.json](../../contract/contract.json) has every result field, state, reason with
+its exit code and `next`, configuration key with its limits, and variable passed to a step. The scenario tests run
+v1.3.5 and the new program against it, so it cannot drift into a description.
+
 ## Promises
 
 | # | Promise |
@@ -76,7 +80,7 @@ Exit codes: 0 done, 1 step failed, 2 verified bad and rolled back, 3 held, 4 rol
 | W2 | The GitHub action: `uses: ...@v1`, its nine inputs, `json` and `exit-code` outputs |
 | W3 | The action restores the newest matching record from a run, waiting for the artifact list to catch up, and uploads the new one with retries |
 | W4 | `v1`, a numbered tag or a full commit as the pin; `RELEASE_MACHINE_REF` overrides it |
-| W5 | Maintainers: a self-test of an unpublished candidate, and of a published pin, against a throwaway project |
+| W5 | Maintainers, by manual dispatch: a self-test of an unpublished candidate, and a check of a published pin, against a throwaway project |
 
 ## Faults found in v1.3.5 while writing this
 
@@ -84,6 +88,8 @@ Exit codes: 0 done, 1 step failed, 2 verified bad and rolled back, 3 held, 4 rol
   resume then sees nothing at the provider, waits out the settle time (20 s from the *start* of the write) and
   writes again beside the first. [orphan.py](experiments/orphan.py) shows two writes from two
   processes, with the settle time shortened to 1 s. At the default, it takes a `do` that runs for over 20 s.
+- **The same orphan can undo a rollback.** Nothing makes `rollback` wait for an `upload` that is still running, so the
+  upload can land afterwards.
 - The route lock is a Linux abstract socket. It does not exist on macOS, and two containers sharing one journal do
   not see each other's lock.
 

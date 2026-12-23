@@ -1,0 +1,115 @@
+/// What the operating system can say about processes. Linux reads `/proc`; macOS asks `ps` and
+/// `lsof`, which it always has.
+namespace hold
+
+pub extern service System {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket";
+    fn bind(fd: i32, @ptr address: [u8], len: u32) -> i32 fails { std.os.Errno } = "bind";
+    fn prctl(option: i32, ...arg: u64) -> i32 fails { std.os.Errno } = "prctl";
+    fn signal(pid: i32, number: i32) -> i32 = "kill";
+}
+
+/// The variable that marks every process a `do` starts, however far it wanders.
+pub const MARK: str = "ESTATE_RELEASE_CALL"
+
+const KILL: i32 = 9
+const PR_SET_CHILD_SUBREAPER: i32 = 36
+
+/// Orphans of this process's children come back to it, so none can slip away. Linux only.
+pub fn adopt_orphans() needs { System } {
+    if std.os.target() is .Linux { let _ = try System.prctl(PR_SET_CHILD_SUBREAPER, 1u64) }
+}
+
+/// Names the running system and the process space this program can see. Two programs that read the
+/// same name can see each other's processes.
+pub fn here() -> str needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Linux {
+        let boot = std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? ""
+        let space = std.sys.Fs.read_link("/proc/self/ns/pid") ?? ""
+        if boot.is_empty() || space.is_empty() { return "" }
+        return "${boot.trim()}/$space"
+    }
+    ask("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]).trim()
+}
+
+fn ask(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    for a in args { std.sys.arg(mut command, a) }
+    std.sys.timeout(mut command, 5_000_000_000)
+    let got = try std.sys.run_bytes(command, 64_000_000)
+    if got is .Ok(out) { std.text.from_utf8_lossy(out.stdout) } else { "" }
+}
+
+/// Every process that carries this call's mark or has its lock file open, but not this one.
+pub fn survivors(name: str, lock: str) -> Vec<u32> needs { std.sys.Fs, std.sys.Process } {
+    let me = std.sys.Process.pid()
+    let found: Vec<u32> = []
+    if std.os.target() is .Linux {
+        let mark = "$MARK=$name"
+        for entry in std.sys.Fs.list("/proc") ?? [] {
+            let pid = (std.num.parse_u64(entry.name) ?? 0).to_u32()
+            if pid == 0 || pid == me { continue }
+            if marked(pid, mark) || holds(pid, lock) { found.push(pid) }
+        }
+        return found
+    }
+    let processes = ask("/bin/ps", ["-axwwE", "-o", "pid=,command="])
+    for line in processes.lines() {
+        if line.contains("$MARK=$name") { note(mut found, line.trim().split(" ")[0], me) }
+    }
+    for line in ask("/usr/sbin/lsof", ["-t", "--", lock.clone()]).lines() { note(mut found, line, me) }
+    found
+}
+
+fn note(mut found: Vec<u32>, text: str, me: u32) {
+    let pid = (std.num.parse_u64(text.trim()) ?? 0).to_u32()
+    if pid != 0 && pid != me && !found.contains(pid) { found.push(pid) }
+}
+
+fn marked(pid: u32, mark: str) -> bool needs { std.sys.Fs } {
+    let environment = std.sys.Fs.read("/proc/$pid/environ") ?? []
+    std.text.from_utf8_lossy(environment).split("\0").contains(mark)
+}
+
+fn holds(pid: u32, path: str) -> bool needs { std.sys.Fs } {
+    for fd in std.sys.Fs.list("/proc/$pid/fd") ?? [] {
+        if (std.sys.Fs.read_link("/proc/$pid/fd/${fd.name}") ?? "") == path { return true }
+    }
+    false
+}
+
+/// Children of `parent`, and theirs, read from `/proc`.
+fn descendants(parent: u32) -> Vec<u32> needs { std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return [] }
+    let parents: Vec<(u32, u32)> = []
+    for entry in std.sys.Fs.list("/proc") ?? [] {
+        let pid = (std.num.parse_u64(entry.name) ?? 0).to_u32()
+        if pid == 0 { continue }
+        let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
+        // The name may hold spaces and brackets, so read from its last bracket: ") S 123 ..."
+        let from = std.text.rfind(stat, ")") ?? continue
+        let rest = stat[from..stat.len()].clone()
+        let words = rest.split(" ")
+        // A zombie has nothing left to run.
+        if words.len() > 2 && words[1] != "Z" { parents.push((pid, (std.num.parse_u64(words[2]) ?? 0).to_u32())) }
+    }
+    let family: Vec<u32> = [parent]
+    let at: u64 = 0
+    while at < family.len() {
+        for p in parents { if p.1 == family[at] && !family.contains(p.0) { family.push(p.0) } }
+        at += 1
+    }
+    family.slice(1, family.len())
+}
+
+/// Ends everything this call left behind and waits until it is gone. False after about 2 seconds.
+pub fn sweep(name: str, lock: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, System } {
+    for _ in 0..100 {
+        let left = survivors(name, lock)
+        for pid in descendants(std.sys.Process.pid()) { if !left.contains(pid) { left.push(pid) } }
+        if left.is_empty() { return true }
+        for pid in left { let _ = System.signal(pid.to_i32(), KILL) }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}
