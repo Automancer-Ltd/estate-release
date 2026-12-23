@@ -137,6 +137,11 @@ fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>)
     std.sys.Clock.sleep(std.time.millis(700))
     let beside = orphan_alive && p.lines("writes.log").len() > before
     let went: Result<(), std.sys.IoError> = if hangs { .Ok(()) } else { try std.sys.write_text("${p.dir}/go", "") }
+    let ended = carrying.wait_within(60_000_000_000) catch { std.sys.IoError { .. } => .None }
+    if ended is .None {
+        std.sys.IoChild.abort(move carrying)
+        return .Some("the command never came back")
+    }
     let exit = std.sys.IoChild.wait(move carrying)?
     if went is .Err(_) { return .Some("could not let the step go on") }
     if beside { return .Some("wrote beside a step that was still running") }

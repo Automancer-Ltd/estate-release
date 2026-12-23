@@ -309,6 +309,17 @@ test "a keeper that dies after the write is not asked to write again" {
     }
 }
 
+test "a write is saved with where it runs and its own limit, so a later change to deploy.json cannot shorten the wait" {
+    provide { World } {
+        set_up()?
+        let _ = command(["ship"])
+        let r = saved(saved_id() ?? "")?
+        for step in [WritingStep.Migrate, .Upload] {
+            assert r.issue(step) is .Some(i) && i.on == .Some(place(JOURNAL)) && i.until is .Some(m) && m.ms == i.at.ms + the_project()?.config.step_timeout_seconds.to_i64() * 1000
+        }
+    }
+}
+
 test "what a keeper could not be sure of is kept, so that the wait for it does not start again" {
     provide { World } {
         set_up()?
