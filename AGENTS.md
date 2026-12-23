@@ -1,8 +1,9 @@
 # Estate Release
 
-Run `blood check`, `blood lint` and `blood test`. Then build `release.main` and `trial.main` as in
-[README.md](README.md#develop) and run `trial check` and `trial kill` against the program. README.md also holds the step
-protocol, and [DESIGN.md](docs/blood/DESIGN.md) says why a write is made the way it is.
+Before a push, run every proof: `blood build trial.main --dev -o dist/trial && dist/trial prove`. A pull request skips a
+slow proof only when `trial/prove.blood` can tell that nothing it protects has changed. When unsure whether a file
+matters to a proof, leave it out of that list, so that the proof runs. [README.md](README.md#develop) holds the step
+protocol and the single commands, and [DESIGN.md](docs/blood/DESIGN.md) says why a write is made the way it is.
 
 The repository is public, so keep client details and credentials out of it.
 

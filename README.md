@@ -470,8 +470,13 @@ this works part-way through a release too: stop the command, then
 
 The program is written in [Blood](https://blood-lang.org) and pinned to one compiler in `workspace.blood`.
 
-- `blood check`, `blood lint` and `blood test` check it. The tests hold a model of every order of events around a write,
-  and a simulated release that is cut at every disk operation.
+- **Before a push, run this one command.** It builds the program and runs every proof this machine can give, in under
+  two minutes: `blood build trial.main --dev -o dist/trial && dist/trial prove`. With `--changed` it skips a slow proof
+  that has already passed for the same code, and says so. Pull requests run that.
+  [Where each proof runs](docs/blood/DESIGN.md#where-each-proof-runs) lists them all.
+- `blood check`, `blood lint` and `blood test` are the quicker half. The tests hold a model of every order of events
+  around a write, and a simulated release that is cut at every disk operation. If the models run out of time on a busy
+  machine, set `BLOOD_TEST_TIMEOUT_MS=240000`.
 - `blood build release.main --release -o dist/release` builds the program for this machine, and
   `blood build trial.main --dev -o dist/trial` the one that tries it from outside.
 - To build what is published, on Linux: install `musl-dev` and `lld`, and run

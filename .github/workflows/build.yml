@@ -38,7 +38,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev
       - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
       - run: blood pkg fetch
-      - run: blood test
+      - run: blood check && blood lint && blood test
       - run: |
           mkdir -p dist
           blood build release.main --release ${{ matrix.target }} -o dist/release-${{ matrix.platform }}

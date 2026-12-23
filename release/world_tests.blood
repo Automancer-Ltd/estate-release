@@ -37,6 +37,8 @@ struct Acme.State {
     newer_arrives: bool = false
     /// A step ran while its call's lock was free for another keeper to take.
     unlocked: bool = false
+    /// A step ran before its keeper had said so on disk.
+    unsaid: bool = false
     /// What is checked out: each new commit is the next digit.
     commit: u64 = 1
     dice: u64 = 0
@@ -68,6 +70,7 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "end unsure" => a.end_unsure = true,
                 "deployed elsewhere" => a.elsewhere = true,
                 "cleared up" => a.cleared += 1,
+                "unsaid" => a.unsaid = true,
                 "unlocked" => a.unlocked = true,
                 "newer arrives" => a.newer_arrives = true,
                 "new commit" => { a.commit += 1; a.migrated = false },
@@ -129,6 +132,7 @@ layer Steps.Acme: Steps needs { Acme, std.sys.Fs, std.sys.Clock } {
             std.sys.Fs.close_quiet(move free)
             Acme.set("unlocked")
         }
+        if !(progress(order.journal, order.call) is .Some(.Running)) { Acme.set("unsaid") }
         Acme.call(order.program, "do", release_in(order.input))
     }
 }
@@ -367,7 +371,7 @@ fn keep_watch_beside_another(order: Order) needs { World } fails { std.sys.IoErr
     keep_watch(order)?
 }
 
-test "a keeper holds its call's lock while the step runs, and starts nothing if another has it" {
+test "a keeper says that it starts and holds its call's lock while the step runs, and starts nothing if another has it" {
     provide { World } {
         set_up()?
         let order = an_order()?
@@ -377,7 +381,7 @@ test "a keeper holds its call's lock while the step runs, and starts nothing if 
 
         keep_watch(order)?
         assert Acme.look().writes == ["upload"]
-        assert !Acme.look().unlocked
+        assert !Acme.look().unlocked && !Acme.look().unsaid
     }
 }
 

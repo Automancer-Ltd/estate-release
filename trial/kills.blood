@@ -43,8 +43,8 @@ fn every_kill(has_keeper: bool, same_program: bool) -> Vec<Kill> {
         kills.push(Kill { then: "rollback", ends: "rolledBack", ..Kill.new("uploading do", .ReleaseAndKeeper) })
         kills.push(Kill.new("uploading do", .ReleaseWhileFrozen))
         kills.push(Kill.new("uploading do", .KeeperFrozen))
-        // A worker that let go of the lock: ended with a step that was stopped, and still found when
-        // the keeper is gone as well, even past the time limit.
+        // A worker that let go of the lock: ended with a step that was stopped, whatever else it let
+        // go of, and still found when the keeper is gone as well, even past the time limit.
         kills.push(Kill { worker_seconds: 2, ..Kill.new("uploading do", .Step) })
         kills.push(Kill { worker_seconds: 5, ..Kill.new("uploading do", .All) })
     }
@@ -98,7 +98,9 @@ fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>)
         if live.code != 0 { return .Some("the first ship did not go live: ${live.line}") }
         words = ["verify", p.ids()[0].clone()]
     }
-    p.controls("{\"pause\":\"${k.at}\",\"health\":\"$health\",\"worker_seconds\":${k.worker_seconds}}")?
+    // Only Linux hands a keeper what its step left behind.
+    let unmarked = k.victims is .Step && std.os.target() is .Linux
+    p.controls("{\"pause\":\"${k.at}\",\"health\":\"$health\",\"worker_seconds\":${k.worker_seconds},\"worker_unmarked\":$unmarked}")?
     let running = p.start(first, words)?
     let step: u64 = 0
     for _ in 0..1000 {
@@ -146,7 +148,7 @@ fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>)
     let state = text_of(std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "", "state")
     if state != k.ends { return .Some("ended $state after $exit") }
     // Whatever the worker still means to do, it would have done by now.
-    if k.worker_seconds > 0 { std.sys.Clock.sleep(std.time.seconds(2)) }
+    if k.worker_seconds > 0 { std.sys.Clock.sleep(std.time.seconds(k.worker_seconds.to_i64())) }
     let writes = p.lines("writes.log")
     let late = writes.find_index({ w => w.starts_with("late") })
     let last = writes.find_index({ w => w.starts_with("upload") })

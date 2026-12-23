@@ -77,8 +77,8 @@ new `ship`. `supersede` writes nothing, but it frees the route, so it refuses wh
 
 Every wait has an end. Within a command it is the step's wait limit: then exit 75 with `STEP-still-running` or
 `STEP-readback-pending`, and `resume` as `next`. Across commands it is the call's own time limit, 600 seconds at most:
-the keeper ends the step then. If the keeper is gone or hangs, the release that is waiting does, or the next one. If something cannot be ended, the call
-becomes Unknown and clears by time. No lock can hold a route for good.
+the keeper ends the step then. If the keeper is gone or hangs, the release that is waiting does, or the next one. What
+cannot be ended still counts as running, so nothing is written beside it, and every command says `STEP-still-running`.
 
 ### Which process holds what
 
@@ -215,7 +215,7 @@ in both directions.
 | P1: a failing disk | 250 ships, each with one failed disk operation | None wrote unrecorded |
 | P1, P5: two releases on one route | Simulated: a new ship, a rollback and a supersede after a call whose end nobody saw; a newer release during a failing verification; a taken route; two commands from one place | Each waits, or stops |
 | P2, P3, P4 | Model check that drives `release/journey` itself, with a planted mistake | Proved over 149 places |
-| P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back; workers that let go of the lock; a new release on an old orphan | 61 of 61 |
+| P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 62 of 62 |
 | Going back and forth | `trial kill` with v1.3.5 finishing what this began, and the other way round | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 114 scenarios, compared with what v1.3.5 answered | 114 of 114 |
 | P6 | Properties: no listed value survives in any form, split at any byte | 900 random cases |
@@ -238,8 +238,8 @@ It does **not** run the code around them, and its copy of that code proves nothi
 | Saving in the right order | The simulated power cuts |
 | Who may touch the route (`release/session`, `release/journal`) | The simulated world and the scenarios |
 
-Every guard in `write`, `watch`, `call`, `drive`, `journal`, `session` and `journey` that protects P1 to P5 has been taken
-out, one at a time, to see something fail. A new guard needs the same.
+Every guard in `write`, `watch`, `call`, `steps`, `drive`, `journal`, `session` and `journey` that protects P1 to P5 has
+been taken out, one at a time, to see something fail: PLANTS mistakes in all. A new guard needs the same.
 
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
 within the settle time, and an orphan that nobody can find ends by its time limit.
@@ -254,7 +254,8 @@ Each of these would have been built in otherwise:
 4. A release waiting for its own keeper waited for ever if that keeper hung.
 5. A `check` that kept answering pending, because its own `do` hung, was never recognised as overdue.
 
-Taking the guards out one at a time found one more: `supersede` waited for an overdue orphan instead of ending it.
+Taking the guards out one at a time found two more: `supersede` waited for an overdue orphan instead of ending it, and a
+process that could not be ended was written down as gone. Now it still counts as running, and the command stops by name.
 
 ### Not shown
 
@@ -278,15 +279,53 @@ own time shows.
 | Memory | 67 to 84 MB | 15 MB |
 | Program | 1.29 MB, and Node 24 | 3.75 MB (Linux x86-64), 3.06 MB (Linux arm64), 3.16 MB (macOS) |
 | `release.mjs` | 1.29 MB | 6.7 MB |
-| Tests from a clean clone | 152 s | 14 s |
+| Everything, from a clean clone | 152 s | 77 s on 4 cores; 100 s with the optimised build |
 | Source, lines | 1,936, and 336 of shell and 176 of action | 3,554, and 115 of action |
 
 The program is bigger than the 2 MB aimed for: HTTP, TLS and Git make up about half of it. The source is longer because it
 now holds what shell scripts, `git`, `gh` and four libraries did.
 
-**CI** is one job: secret scan, `blood check`, `blood lint`, `blood test`, the build, every scenario, every kill, then the
-action itself. On this machine, from a clean clone and under heavy load, the Blood steps took 78 s and the trials 17 s.
-Expect about two minutes on GitHub's smaller runners, against 209 job-seconds in two jobs today. It has not run there yet.
+## Where each proof runs
+
+`dist/trial prove` is the one command to run before a push. It builds the program and runs every proof below that this
+machine can give, without asking any cache. `dist/trial prove --changed` is what a pull request runs: the same, but a slow
+proof is skipped if it has already passed for exactly the code it protects.
+
+| Proof | What it protects | Pull request | `trial prove` | Candidate, 3 platforms |
+|---|---|---|---|---|
+| `blood check`, `blood lint` | Types, effects, linear locks; no warnings | Always | Yes | Yes |
+| Tests on the simulated world, disk and clock | P1 to P8 around the rules: saving, locks, who may write, records, credentials, pins | Always | Yes | Yes |
+| Model of the writes (`@tag("model")`) | P1, P5 and an end by name, in any order of events | When its code changed | Yes | Yes |
+| Model of the journey | P2, P4 | Always | Yes | Yes |
+| `trial check`, 114 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
+| `trial kill`, 62 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
+| The action, in one job | W2, W3 | When its code changed | No, only GitHub can | |
+| The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Linux x86-64 |
+| Mixed with v1.3.5, 40 and 33 kills | Going back and forth | | By hand: `trial kill A -- B` | |
+| `published=REF` | The launcher, the signed build and `v1` | | `PIN=v1 trial check` | After publishing |
+| Secret scan | Nothing private in a public repository | Always | No | |
+
+What "its code changed" means is in `trial/prove.blood`. A proof is tied to a digest of **every** file in the repository,
+except prose and the few files listed there as having no part in it. So a new or unknown file makes it run, and so does a
+change to the proof, the compiler version, a dependency or a workflow. The log says `SKIPPED`, what the proof protects, and
+the digest. A pull request tries the quick `--dev` build; the optimised static one is tried on a candidate, before any tag.
+
+The pull request is one job, which always reports.
+
+Measured from a clean clone in an Ubuntu 24.04 container held to 4 cores, as many as GitHub's runner for public
+repositories has, on a machine that was busy with other work. `Time` is from the start until the proof ends:
+
+| What changed since the cache was made | Runs | Time |
+|---|---|---|
+| No cache: a new compiler or dependency | Everything | 77 s |
+| A rule in `release/write` | Everything | 42 s |
+| The launcher, `release/pin` | All but the models and the kills | 32 s |
+| Nothing in the code, such as a change to prose | `check`, `lint` and the quick tests | 7 s |
+
+Checkout, the secret scan, installing Blood and moving about 200 MB of cache come on top. They have not been measured,
+because this has not run on GitHub. Today a pull request takes 176 s and 209 job-seconds.
+
+With a rule broken on purpose and the cache in place, the models, the simulated world and the kills all ran and failed.
 
 On **manual dispatch**, and never on a pull request:
 
