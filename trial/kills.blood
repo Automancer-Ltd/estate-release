@@ -12,7 +12,7 @@ enum Victims {
 }
 
 /// `then` carries on with `resume`, or with a `rollback` that the old upload must not outlive.
-struct Kill { at: str, victims: Victims, command: str, then: str = "resume", ends: str }
+struct Kill { at: str, victims: Victims, command: str, then: str = "resume", ends: str, worker_seconds: u64 = 0 }
 
 /// Every state in which a step runs, and for writes also just before and just after the write.
 fn every_kill(has_keeper: bool, same_program: bool) -> Vec<Kill> {
@@ -40,6 +40,10 @@ fn every_kill(has_keeper: bool, same_program: bool) -> Vec<Kill> {
     if same_program && has_keeper {
         kills.push(Kill { then: "rollback", ends: "rolledBack", ..Kill.new("uploading do", .ReleaseAndKeeper) })
         kills.push(Kill.new("uploading do", .ReleaseWhileFrozen))
+        // A worker that let go of the lock: ended with a step that was stopped, and still found when
+        // the keeper is gone as well, even past the time limit.
+        kills.push(Kill { worker_seconds: 2, ..Kill.new("uploading do", .Step) })
+        kills.push(Kill { worker_seconds: 5, ..Kill.new("uploading do", .All) })
     }
     kills
 }
@@ -83,7 +87,7 @@ fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>)
         if live.code != 0 { return .Some("the first ship did not go live: ${live.line}") }
         words = ["verify", p.ids()[0].clone()]
     }
-    p.controls("{\"pause\":\"${k.at}\",\"health\":\"$health\"}")?
+    p.controls("{\"pause\":\"${k.at}\",\"health\":\"$health\",\"worker_seconds\":${k.worker_seconds}}")?
     let running = p.start(first, words)?
     let step: u64 = 0
     for _ in 0..1000 {
@@ -127,7 +131,13 @@ fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>)
     }
     let state = text_of(std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "", "state")
     if state != k.ends { return .Some("ended $state after $exit") }
+    // Whatever the worker still means to do, it would have done by now.
+    if k.worker_seconds > 0 { std.sys.Clock.sleep(std.time.seconds(2)) }
     let writes = p.lines("writes.log")
+    let late = writes.find_index({ w => w.starts_with("late") })
+    let last = writes.find_index({ w => w.starts_with("upload") })
+    if late is .Some(l) && last is .Some(u) && l > u { return .Some("a worker of the killed step wrote after the next write") }
+    if late is .Some(_) && k.victims is .Step { return .Some("a worker of a stopped step was left running") }
     for name in ["migrate", "upload", "rollback"] {
         let count = [w.len() for w in writes if w.starts_with(name)].len()
         let expected: u64 = if name == "rollback" && k.ends != "rolledBack" { 0 } else { 1 }
@@ -150,6 +160,83 @@ fn Project.stray_files(p: Project) -> Vec<str> needs { std.sys.Fs } {
         if (files ?? 0) > allowed { stray.push("${text_of(l, "step")} ${text_of(l, "mode")} was given ${files ?? 0} open files") }
     }
     stray
+}
+
+/// An old release has gone live, but its killed upload hangs and will write once more. The next
+/// release must not write before that.
+fn overtaken(m: Machine, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let p = Project.make(m, "overtaken", first, true, "\"step_wait_seconds\":{\"upload\":8,\"migrate\":8}", "")?
+    p.controls("{\"pause\":\"uploading did\",\"again\":true}")?
+    let running = p.start(first, ["ship"])?
+    let step: u64 = 0
+    for _ in 0..1000 {
+        step = std.num.parse_u64((std.sys.Fs.read_text("${p.dir}/paused") ?? "").trim()) ?? 0
+        if step > 0 { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    end_now(running.pid().to_u64())
+    end_now(parent_of(step))
+    let changed = try p.controls("{}")
+    let _ = std.sys.IoChild.wait(move running)?
+    changed?
+    let old = p.ids()[0].clone()
+    let resumed = p.run_with(second, ["resume", old.clone()], Map.new())
+    if text_of(resumed.line, "state") != "live" { return .Some("the old release did not go live: ${resumed.line}") }
+    let _ = p.commit()
+    let shipping = p.start(second, ["ship"])?
+    std.sys.Clock.sleep(std.time.millis(1500))
+    let went = try std.sys.write_text("${p.dir}/go", "")
+    let _ = std.sys.IoChild.wait(move shipping)?
+    went?
+    let newer = p.ids()[p.ids().len() - 1].clone()
+    for _ in 0..24 {
+        if text_of(std.sys.Fs.read_text("${p.dir}/.release-records/$newer.json") ?? "", "state") == "live" { break }
+        std.sys.Clock.sleep(std.time.millis(500))
+        let _ = p.run_with(second, ["resume", newer.clone()], Map.new())
+    }
+    let writes = p.lines("writes.log")
+    let late = writes.find_index({ w => w == "late upload $old" })
+    let first_new = writes.find_index({ w => w.ends_with(newer) }) ?? return .Some("the new release never wrote")
+    if late is .Some(l) && l > first_new { return .Some("the old upload landed on the new release") }
+    .None
+}
+
+/// Hands the real keeper an order whose call is in the given state. It may run the step only when
+/// nothing has been written about the call and its limit has not passed.
+fn held_back(m: Machine, program: Vec<str>, name: str, reply: str, until: str, runs: bool) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let dir = "${m.base}/$name"
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/step", "#!/bin/sh\ncat > /dev/null\necho ran >> ran\necho '{\"done\":true,\"evidence\":{}}'\n")?
+    make_executable("$dir/step")?
+    std.sys.write_text("$dir/.call.lock", "")?
+    if !reply.is_empty() { std.sys.write_text("$dir/.call.reply", reply)? }
+    let command = std.sys.command(program[0])
+    std.sys.arg(mut command, "--keep")
+    std.sys.in_dir(mut command, dir)
+    let keeper = std.sys.spawn_io(command, .{ stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    let order = "{\"journal\":\"$dir\",\"call\":\"call\",\"checkout\":\"$dir\",\"program\":\"step\",\"input\":\"{}\",\"until\":\"$until\",\"hidden\":[],\"address\":null}"
+    let sent = try keeper.write_all(std.bytes.of_str(order))
+    keeper.close_stdin()
+    let _ = std.sys.IoChild.wait(move keeper)?
+    sent?
+    let ran = std.sys.Fs.exists("$dir/ran")?
+    if ran == runs { .None } else { .Some(if ran { "ran its step" } else { "did not run its step" }) }
+}
+
+const LONG_AGO: str = "2026-01-01T00:00:00.000Z"
+const FAR_OFF: str = "2100-01-01T00:00:00.000Z"
+
+/// The trials that are not a matter of one kill, by name.
+fn others(m: Machine, first: Vec<str>, second: Vec<str>) -> Vec<(str, Option<str>)> needs { Outside } {
+    let list: Vec<(str, Option<str>)> = []
+    let tell = Option<str>.Some("the trial itself broke")
+    list.push(("a new release after an old one whose upload still hangs", overtaken(m, first, second) catch { std.sys.IoError { .. } => tell.clone() }))
+    list.push(("a keeper in time", held_back(m, first, "in-time", "", FAR_OFF, true) catch { std.sys.IoError { .. } => tell.clone() }))
+    list.push(("a keeper after the time limit", held_back(m, first, "too-late", "", LONG_AGO, false) catch { std.sys.IoError { .. } => tell.clone() }))
+    for state in [("a keeper of a call that was closed", "{\"Closed\":{\"at\":\"$LONG_AGO\"}}"), ("a keeper of a call that already ran", "\"Running\"")] {
+        list.push((state.0.clone(), held_back(m, first, state.0.replace(" ", "-"), state.1, FAR_OFF, false) catch { std.sys.IoError { .. } => tell.clone() }))
+    }
+    list
 }
 
 fn is_node(program: Vec<str>) -> bool { program[0].ends_with("node") }
@@ -176,6 +263,17 @@ fn kill_all(programs: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, st
             }
         }
     }
-    std.sys.Stdio.write_out("${all.len() - wrong} of ${all.len()} kills carried on correctly\n")?
-    if wrong == 0 && all.len() > 0 { 0 } else { 1 }
+    let more: u64 = 0
+    if only.is_empty() && !is_node(first) && !is_node(second) {
+        for o in others(m, first, second) {
+            more += 1
+            if o.1 is .Some(why) {
+                wrong += 1
+                std.sys.Stdio.write_out("WRONG ${o.0}: $why\n")?
+            }
+        }
+    }
+    let count = all.len() + more
+    std.sys.Stdio.write_out("${count - wrong} of $count kills carried on correctly\n")?
+    if wrong == 0 && count > 0 { 0 } else { 1 }
 }

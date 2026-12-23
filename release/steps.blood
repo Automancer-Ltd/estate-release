@@ -31,9 +31,13 @@ pub enum Ending {
 
 pub const MOST_OUTPUT: u64 = 65_536
 
-/// Runs a step's `read` or `check`, or a hook. A `do` goes through [[Keeper]].
+/// Runs the project's programs.
 pub service Steps {
+    /// A step's `read` or `check`, or a hook.
     fn run(program: str, argument: str, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending;
+    /// A step's `do`, which only its keeper calls. The step is given the call's lock as well, so
+    /// that it can be seen if the keeper is killed.
+    fn write(order: Order, limit_ms: u64, environment: StepEnvironment, lock: i32) -> Ending;
 }
 
 /// What a step may see of this program's environment, and which of it must stay hidden.
@@ -85,11 +89,23 @@ pub fn StepEnvironment.redactor(e: StepEnvironment) -> Redactor {
     Redactor.new(listed)
 }
 
-pub layer Steps.Live(move checkout: str): Steps needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+pub layer Steps.Live(move checkout: str): Steps needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, keep.Keep } {
     fn run(program: str, argument: str, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending {
         let command = step_command(checkout, program, argument, environment.entries)
         let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return .NotStarted }
         attend(move child, input, limit_ms, environment.redactor(), argument_label(program))
+    }
+    fn write(order: Order, limit_ms: u64, environment: StepEnvironment, lock: i32) -> Ending {
+        let entries = environment.entries.clone()
+        entries.push("${keep.MARK}=${order.call}")
+        keep.Keep.share(lock, true)
+        let started = try std.sys.spawn_io(step_command(order.checkout, order.program, "do", entries), std.sys.SpawnOptions.piped())
+        // Whatever this keeper starts next has no business with the lock.
+        keep.Keep.share(lock, false)
+        match move started {
+            .Ok(child) => attend(move child, order.input, limit_ms, environment.redactor(), argument_label(order.program)),
+            .Err(_) => .NotStarted,
+        }
     }
 }
 

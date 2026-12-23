@@ -75,14 +75,9 @@ priv fn Call.holds(c: Call, k: Known) -> Option<Move> {
 
 /// The next move for one writing step.
 pub fn next(k: Known) -> Move {
-    let quiet: i64 = 0
-    for c in k.others {
-        if c.holds(k) is .Some(m) { return m }
-        quiet = std.num.max(quiet, c.clear_at(k.patience))
-    }
-    // An answer given while another write could still land says nothing about the future.
+    for c in k.others { if c.holds(k) is .Some(m) { return m } }
+    // `check` is asked only once every other call is clear, and what is clear stays clear.
     let .Some(heard) = k.heard else { return .Ask }
-    if heard.at < quiet { return .Ask }
     match heard.answer {
         .Done => .Adopt,
         // Pending may mean only that this step's own call hangs, so its limit still counts.
@@ -92,6 +87,7 @@ pub fn next(k: Known) -> Move {
                 // This very write is what is being asked about, so nothing has confirmed it.
                 let last = Call { confirmed: false, ..own }
                 if last.holds(k) is .Some(m) { return m }
+                // It may have become clear while `check` was still looking.
                 if heard.at < last.clear_at(k.patience) { return .Ask }
             }
             if k.started >= k.limit { .GiveUp } else { .Write }

@@ -4,14 +4,16 @@ namespace release
 
 priv const FOLDER: str = "/app"
 priv const JOURNAL: str = "/app/.release-records"
-priv const COMMIT: str = "1111111111111111111111111111111111111111"
+priv const ROUTE: str = "acme/web:production"
 priv const BEFORE: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 priv const DEPLOY: str = r#"{"project":"acme/web","release":{"machine":"v1","route":"acme/web:production","runs_in":"github-actions","verify_minutes":1,"steps":{"identify":"identify","plan":"plan","migrate":"migrate","upload":"upload","read_live":"read_live","verify":"verify","rollback":"rollback"}}}"#
 
 /// What the provider has received, and how it is told to behave.
 struct Acme.State {
-    /// Every `do` that reached it, as `STEP`.
+    /// Every `do` that reached it, as `STEP`, with its time and its release.
     writes: Vec<str> = []
+    written_at: Vec<i64> = []
+    writers: Vec<str> = []
     migrated: bool = false
     live: str = ""
     /// `check` only sees a write this long after it landed, as with a real provider.
@@ -24,10 +26,14 @@ struct Acme.State {
     upload_code: u8 = 0
     /// The keeper dies after the write and before its reply is saved.
     keeper_dies: bool = false
+    newer_arrives: bool = false
+    /// What is checked out: each new commit is the next digit.
+    commit: u64 = 1
+    dice: u64 = 0
     calls: Vec<str> = []
 }
 
-service Acme {
+shareable service Acme {
     fn call(step: str, mode: str, release: str) -> Ending;
     fn set(change: str);
     fn look() -> Acme.State;
@@ -49,6 +55,9 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "upload fails" => a.upload_code = 1,
                 "upload works" => a.upload_code = 0,
                 "keeper dies" => a.keeper_dies = true,
+                "newer arrives" => a.newer_arrives = true,
+                "new commit" => { a.commit += 1; a.migrated = false },
+                "dice" => a.dice += 1,
                 "slow to show" => a.lag_ms = 10_000,
                 _ => a = Acme.State {},
             }
@@ -68,17 +77,19 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
     if mode == "do" {
         a.writes.push(step.clone())
         a.landed_at = now
+        a.written_at.push(now)
+        a.writers.push(release.clone())
         match step { "migrate" => a.migrated = true, "upload" => a.live = release.clone(), _ => { a.live = ""; a.rolled_back = true } }
         if step == "upload" && a.upload_code != 0 { return .Exited { code: a.upload_code, said: "{\"reason\":\"provider-error\",\"fix\":\"release resume\"}\n" } }
         return say_done(true, "{\"operation\":\"${a.writes.len()}\"}")
     }
     if mode == "check" && now < a.landed_at + a.lag_ms { return say_done(false, "{}") }
     match step {
-        "identify" => say_done(true, "{\"commit\":\"$COMMIT\",\"digest\":\"sha256:1\",\"location\":\"./artifact\"}"),
+        "identify" => say_done(true, "{\"commit\":\"${commit_named(a.commit)}\",\"digest\":\"sha256:1\",\"location\":\"./artifact\"}"),
         "plan" => say_done(true, "{\"hash\":\"${a.plan}\",\"change\":\"update\",\"schema\":\"additive\"}"),
         "migrate" => say_done(a.migrated, "{\"migrations\":[\"one\"]}"),
         "upload" => say_done(a.live == release && !release.is_empty(), "{\"deployments\":{\"web\":\"$release\"}}"),
-        "read_live" => say_done(true, if a.live.is_empty() { services(BEFORE, "first") } else { services(COMMIT, a.live) }),
+        "read_live" => say_done(true, if a.live.is_empty() { services(BEFORE, "first") } else { services(commit_named(a.commit), a.live) }),
         "verify" => say_done(true, "{\"checks\":{\"health\":\"${a.health}\"}}"),
         _ => say_done(a.rolled_back, "{\"restored\":{\"web\":\"$BEFORE\"}}"),
     }
@@ -90,19 +101,34 @@ fn release_in(input: str) -> str {
     value ?? ""
 }
 
-layer Steps.Acme: Steps needs { Acme } {
-    fn run(program: str, argument: str, input: str, _limit_ms: u64, _environment: StepEnvironment) -> Ending { Acme.call(program, argument, release_in(input)) }
+/// Answers for the project's steps. During `verify` a newer release can turn up.
+layer Steps.Acme: Steps needs { Acme, std.sys.Fs } {
+    fn run(program: str, argument: str, input: str, _limit_ms: u64, _environment: StepEnvironment) -> Ending {
+        if program == "verify" && Acme.look().newer_arrives { let _: Option<()> = try { add_newer_writer()? } }
+        Acme.call(program, argument, release_in(input))
+    }
+    fn write(order: Order, _limit_ms: u64, _environment: StepEnvironment, _lock: i32) -> Ending { Acme.call(order.program, "do", release_in(order.input)) }
 }
 
-/// Does what [[keep_watch]] does, to the same files, without a process.
-layer Keeper.Acme: Keeper needs { Acme, std.sys.Fs, std.sys.Clock } {
+/// Another release that began to write a day later.
+fn add_newer_writer() needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    let j = Journal { dir: JOURNAL, github: true }
+    let all = j.route(ROUTE)?
+    let r = all[0].clone()
+    r.id = "rel_ffffffff-0000-4000-8000-000000000000"
+    r.context.write_started_at = .Some(Moment { ms: 86_400_000 })
+    note("$JOURNAL/${r.id}.json", std.json.encode(r))?
+}
+
+/// The real keeper, without a process of its own, or one that is killed after the write.
+layer Keeper.Acme: Keeper needs { Acme, Steps, std.sys.Fs, std.sys.Env, std.sys.Clock, keep.Keep } {
     fn run(order: Order, _environment: StepEnvironment) {
-        let _ = progress(order.journal, order.call) ?? Progress.Running
-        let started: Option<()> = try { save_progress(order.journal, order.call, .Running)? }
-        if started is .None { return }
-        let ending = Acme.call(order.program, "do", release_in(order.input))
-        if Acme.look().keeper_dies { return }
-        let _: Option<()> = try { save_progress(order.journal, order.call, .Ended { at: Moment.now(), ending, certain: true })? }
+        let _: Option<()> = try {
+            if Acme.look().keeper_dies {
+                save_progress(order.journal, order.call, .Running)?
+                let _ = Acme.call(order.program, "do", release_in(order.input))
+            } else { keep_watch(order)? }
+        }
     }
 }
 
@@ -117,15 +143,25 @@ layer keep.Keep.Quiet: keep.Keep needs { std.sys.Fs } {
     fn become(_path: str, _args: Vec<str>, _env: Vec<str>) {}
 }
 
-layer Checkout.Fixed: Checkout {
-    fn commit() -> Option<str> { .Some(COMMIT) }
+fn commit_named(n: u64) -> str { std.text.repeat("$n", 40) }
+
+/// A different number every time, but the same ones in every run.
+layer Dice.Acme: std.sys.Random needs { Acme } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        Acme.set("dice")
+        std.rand.stream_bytes(Acme.look().dice, n)
+    }
+}
+
+layer Checkout.Acme: Checkout needs { Acme } {
+    fn commit() -> Option<str> { .Some(commit_named(Acme.look().commit)) }
     fn origin() -> Option<str> { .None }
     fn contains(later: str, earlier: str) -> bool { later != earlier }
 }
 
 bundle World = {
-    std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Random.Fixed, std.sys.Process.Test,
-    Acme.Memory, Steps.Acme, Keeper.Acme, keep.Keep.Quiet, Checkout.Fixed
+    std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Process.Test, Dice.Acme,
+    Acme.Memory, Steps.Acme, Keeper.Acme, keep.Keep.Quiet, Checkout.Acme
 }
 
 fn set_up() needs { std.sys.Fs, Acme } fails { std.sys.IoError } {
@@ -134,18 +170,32 @@ fn set_up() needs { std.sys.Fs, Acme } fails { std.sys.IoError } {
     Acme.set("start again")
 }
 
-fn command(words: Vec<str>) -> Answered needs { Working } {
-    let s = Session {
+fn session_for(words: Vec<str>) -> Session needs { Working } {
+    Session {
         folder: FOLDER, journal: Journal.at(JOURNAL, true), argv: words.clone(), started_at: Moment.now(), log: .None, worker: .None, ack: .None
         outdated_launcher: false, latest: .None, telling: .None, command: ""
     }
+}
+
+fn the_project() -> Project fails { NotFound } {
+    let deploy = Deploy.parse(DEPLOY)
+    if deploy is .Some(d) && d.release is .Some(config) { return Project { name: "acme/web", commit: commit_named(1), env: "production", config: config.clone() } }
+    fail NotFound {}
+}
+
+fn command(words: Vec<str>) -> Answered needs { Working } {
+    let s = session_for(words)
     s.run()
 }
 
-/// The release in the journal, if one was saved.
+/// The newest release in the journal, if one was saved.
 fn saved_id() -> Option<str> needs { std.sys.Fs } {
-    for entry in std.sys.Fs.list(JOURNAL) ?? [] { if entry.name.starts_with("rel_") { return .Some(entry.name[0..40].clone()) } }
-    .None
+    let all: Option<Vec<Record>> = try { Journal { dir: JOURNAL, github: true }.route(ROUTE)? }
+    if all is .Some(list) && list.len() > 0 { .Some(list[0].id.clone()) } else { .None }
+}
+
+fn saved(id: str) -> Record needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Record>(std.sys.Fs.read_text("$JOURNAL/$id.json")?)?
 }
 
 test "a ship goes live, writes each step once, and says so" {
@@ -295,5 +345,133 @@ test "a failed upload blocks a new ship, and rolls back only once its call can n
         // The upload answered with a failure, so what it sent may take the settle time to land.
         assert Moment.now().after(from) >= 19_000
         assert Acme.look().writes == ["migrate", "upload", "rollback"]
+    }
+}
+
+// Two releases on one route, and everything that keeps the older one from harming the newer
+
+/// When an earlier call whose end nobody saw can no longer land: its limit, then the settle time.
+fn clear_after(r: Record, step: WritingStep) -> i64 {
+    if r.issue(step) is .Some(i) && i.until is .Some(until) { until.ms + 20_000 } else { 0 }
+}
+
+test "a new release writes only once the last one's unseen calls can no longer land" {
+    provide { World } {
+        set_up()?
+        Acme.set("keeper dies")
+        assert command(["ship"]).output.state == "live"
+        let old = saved(saved_id() ?? "")?
+        assert old.issue(.Upload) is .Some(i) && i.ended is .None
+        Acme.set("new commit")
+        let first = command(["ship"])
+        let newer = saved_id() ?? ""
+        assert newer != old.id
+        // The wait is longer than one command waits, so it says so and carries on when asked.
+        assert first.code == 75 && first.output.reason == .Some("upload-still-running")
+        assert carry_on().output.state == "live"
+        let sent = Acme.look()
+        assert sent.writes == ["migrate", "upload", "migrate", "upload"] && sent.writers[2] == newer
+        assert sent.written_at[2] >= clear_after(old, .Upload)
+    }
+}
+
+test "a rollback writes only once an unseen upload can no longer land" {
+    provide { World } {
+        set_up()?
+        Acme.set("keeper dies")
+        let _ = command(["ship"])
+        let id = saved_id() ?? ""
+        let old = saved(id)?
+        let _ = command(["rollback", id.clone()])
+        for _ in 0..4 { let _ = command(["resume", id.clone()]) }
+        assert command(["status", id]).output.state == "rolledBack"
+        let sent = Acme.look()
+        assert sent.writes == ["migrate", "upload", "rollback"] && sent.written_at[2] >= clear_after(old, .Upload)
+    }
+}
+
+test "supersede frees the route only once the failed write can no longer land" {
+    provide { World } {
+        set_up()?
+        Acme.set("upload fails")
+        assert command(["ship"]).code == 1
+        let id = saved_id() ?? ""
+        let failed_at = Moment.now()
+        // What is live is at the failed commit itself, so this is refused, but not before the wait.
+        assert command(["supersede", id]).output.reason == .Some("live-not-a-descendant")
+        assert Moment.now().after(failed_at) >= 19_000
+    }
+}
+
+test "a verification that fails after a newer release began to write does not roll it back" {
+    provide { World } {
+        set_up()?
+        let _ = command(["ship"])
+        Acme.set("unhealthy")
+        Acme.set("newer arrives")
+        let id = saved_id() ?? ""
+        let a = command(["verify", id])
+        assert a.code == 3 && a.output.reason == .Some("release-superseded")
+        assert Acme.look().writes == ["migrate", "upload"]
+    }
+}
+
+test "a verification that fails while another command holds the route does not roll back without it" {
+    provide { World } {
+        set_up()?
+        let _ = command(["ship"])
+        Acme.set("unhealthy")
+        let r = saved(saved_id() ?? "")?
+        assert r.ask(.Verify, Moment.now())
+        let j = Journal { dir: JOURNAL, github: true }
+        j.save(r)?
+        let route = j.hold(j.route_key(ROUTE))?
+        defer Held.release(move route)
+        let s = session_for(["verify", r.id.clone()])
+        let p = the_project()?
+        s.verify(p, r)?
+        assert s.latest is .Some(held) && held.state is .Held && held.context.failure is .Some(f) && f.reason == "route-busy"
+        assert Acme.look().writes == ["migrate", "upload"]
+    }
+}
+
+test "only one of two commands can move a release from the same place" {
+    provide { World } {
+        set_up()?
+        let _ = command(["ship"])
+        let stale = saved(saved_id() ?? "")?
+        let j = Journal { dir: JOURNAL, github: true }
+        let first = stale.clone()
+        first.touch(Moment.now())
+        j.save(first)?
+        let second = stale.clone()
+        second.touch(Moment.now())
+        let refused = try { j.save(second)?; false } catch { Busy {} => true, _ => false }
+        assert refused
+        // A verification that starts from an old copy stops as well.
+        let s = session_for(["verify", stale.id.clone()])
+        let p = the_project()?
+        let stopped = try { s.verify(p, stale)?; false } catch { Busy {} => true, _ => false }
+        assert stopped
+        // And so does a detached worker whose release has moved on without it.
+        let w = session_for(["resume", stale.id.clone()])
+        w.worker = .Some(Worker { id: stale.id.clone(), seq: stale.seq })
+        assert w.run().code == 75
+    }
+}
+
+test "a record that cannot be read stops the route instead of being passed over" {
+    provide { World } {
+        set_up()?
+        let _ = command(["ship"])
+        let id = saved_id() ?? ""
+        let text = std.sys.Fs.read_text("$JOURNAL/$id.json")?
+        for broken in ["", "{", text[0..200].clone(), text.replace(id, "rel_eeeeeeee-0000-4000-8000-000000000000")] {
+            std.sys.write_text("$JOURNAL/$id.json", broken)?
+            Acme.set("new commit")
+            let a = command(["ship"])
+            assert a.code == 5 && a.output.reason == .Some("release-machine-crashed")
+            assert Acme.look().writes == ["migrate", "upload"]
+        }
     }
 }

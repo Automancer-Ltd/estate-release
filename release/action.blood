@@ -9,14 +9,16 @@ pub struct Inputs {
     pub run: str
     pub this_run: str
     pub repository: str
+    /// The release named in the inputs, if that is a release ID at all.
     pub release: Option<str>
     pub outputs: str
 }
 
 pub fn Inputs.read(folder: str) -> Inputs needs { std.sys.Env } {
     let words: Vec<str> = [std.sys.Env.var("COMMAND") ?? ""]
-    let release = std.sys.Env.var_non_empty("RELEASE_ID")
-    if release is .Some(id) { words.push(id.clone()) }
+    let named = std.sys.Env.var_non_empty("RELEASE_ID")
+    if named is .Some(id) { words.push(id.clone()) }
+    let release: Option<str> = if named is .Some(id) && is_release_id(id) { .Some(id.clone()) } else { .None }
     for option in [("--route", "ROUTE"), ("--env", "RELEASE_ENVIRONMENT"), ("--instruction-ref", "INSTRUCTION_REF"), ("--instruction-at", "INSTRUCTION_AT")] {
         if std.sys.Env.var_non_empty(option.1) is .Some(value) {
             words.push(option.0.clone())
@@ -30,6 +32,14 @@ pub fn Inputs.read(folder: str) -> Inputs needs { std.sys.Env } {
         run: std.sys.Env.var("RECORD_RUN_ID") ?? "", this_run: std.sys.Env.var("GITHUB_RUN_ID") ?? ""
         repository: std.sys.Env.var("GITHUB_REPOSITORY") ?? "", outputs: std.sys.Env.var("GITHUB_OUTPUT") ?? ""
     }
+}
+
+/// Whether the inputs can be used at all. They come from a workflow, which may pass on what
+/// somebody typed, and they end up in paths, addresses and the file that sets the outputs.
+pub fn Inputs.problem(i: Inputs) -> Option<str> {
+    if i.journal.contains("\n") || i.journal.contains("\r") || i.journal.contains("\0") { return .Some("record-directory is not a path") }
+    for c in std.bytes.of_str(i.run) { if c < '0' || c > '9' { return .Some("record-run-id is not a run ID") } }
+    .None
 }
 
 /// How long the list of artifacts may lag behind an upload that has just finished.
@@ -79,17 +89,25 @@ priv fn Inputs.put(i: Inputs, files: Vec<(str, str)>) -> bool needs { std.sys.Fs
     done is .Some(_)
 }
 
-/// Tells the workflow the result, and the name to keep the journal under. The name is unique, so
-/// two uploads of one run never collide, and carries the release ID, so a later job can find it.
-pub fn Inputs.report(i: Inputs, line: str, code: u8, output: Output) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+/// The outputs of the action, one to a line. Nothing here is an input's own text: the command is
+/// one of the eight, the ID is a release ID, and JSON has no line breaks.
+///
+/// The journal is kept under a name of its own, so two uploads of one run never collide. It
+/// carries the release ID, so that a later job can find it.
+pub fn Inputs.outputs_text(i: Inputs, line: str, code: u8, output: Output, unique: str) -> str {
+    let command = if Wanted.parse(i.words) is .Some(w) { w.command.name() } else { "refused" }
     let id = output.release.clone() ?? i.release.clone() ?? ""
+    let name = if is_release_id(id) { "release-record-$id-$command-$unique" } else { "release-record-$command-$unique" }
+    "json=$line\nexit-code=$code\nartifact=$name\njournal=${i.journal}\n"
+}
+
+/// Tells the workflow the result, and where the journal is and what to keep it under.
+pub fn Inputs.report(i: Inputs, line: str, code: u8, output: Output) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let unique = "${std.sys.Clock.wall().ns}-${std.enc.hex_str(std.sys.Random.bytes(3) ?? [])}"
-    let name = if id.is_empty() { "release-record-${i.words[0]}-$unique" } else { "release-record-$id-${i.words[0]}-$unique" }
-    let text = "json=$line\nexit-code=$code\nartifact=$name\njournal=${i.journal}\n"
     let written: Option<()> = try {
         let fd = std.sys.Fs.open(i.outputs, .Append)?
         defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        std.sys.Fs.write_all(fd, std.bytes.of_str(i.outputs_text(line, code, output, unique)))?
     }
-    let _ = written
+    written is .Some(_)
 }

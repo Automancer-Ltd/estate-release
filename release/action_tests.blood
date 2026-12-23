@@ -1,0 +1,56 @@
+/// The action's inputs come from whoever wrote the workflow, or whoever filled in its form.
+namespace release
+
+priv const ID: str = "rel_00000000-0000-4000-8000-000000000001"
+
+/// The inputs as `action.yml` passes them, and what the action would tell the workflow.
+priv fn told(given: Vec<(str, str)>) -> str needs { std.sys.Env, std.sys.Env.TestControl } {
+    for v in given { std.sys.Env.TestControl.set(v.0, v.1) }
+    let i = Inputs.read("/work/project")
+    if i.problem() is .Some(why) { return why }
+    let output = Output { state: "refused", store: "github", reason: .Some("a\nb") }
+    i.outputs_text(std.json.encode(output), 10, output, "unique")
+}
+
+/// The names of the outputs, in order.
+priv fn names(text: str) -> Vec<str> { [line.split("=")[0].clone() for line in text.lines() if !line.is_empty()] }
+
+test "no input can add an output or change one" {
+    for evil in ["x\njournal=/etc", "x\r\nartifact=y", "$ID\njson={}", "../../x", "a:b*c?", "x\0y"] {
+        for input in ["RELEASE_ID", "COMMAND", "ROUTE", "RELEASE_ENVIRONMENT", "INSTRUCTION_REF", "INSTRUCTION_AT"] {
+            provide { std.sys.Env.Test } {
+                let text = told([("COMMAND", "status"), ("GITHUB_WORKSPACE", "/work"), ("RECORD_DIRECTORY", "journal"), (input.clone(), evil.clone())])
+                assert names(text) == ["json", "exit-code", "artifact", "journal"]
+                assert text.contains("\njournal=/work/journal\n") && !text.contains(evil)
+                let artifact = text.lines()[2].clone()
+                for bad in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", ".."] { assert !artifact.contains(bad) }
+            }
+        }
+    }
+}
+
+test "a journal path or run ID that is not one is refused before it is used" {
+    for path in ["journal\njson={}", "journal\rx"] {
+        provide { std.sys.Env.Test } { assert told([("COMMAND", "ship"), ("RECORD_DIRECTORY", path.clone())]) == "record-directory is not a path" }
+    }
+    for run in ["../../x", "12\n::error::x", "12?x=1", "-1"] {
+        provide { std.sys.Env.Test } { assert told([("COMMAND", "verify"), ("RECORD_RUN_ID", run.clone())]) == "record-run-id is not a run ID" }
+    }
+}
+
+test "a journal is kept under the release and the command it came from" {
+    provide { std.sys.Env.Test } { assert told([("COMMAND", "verify"), ("RELEASE_ID", ID), ("RECORD_RUN_ID", "12")]).contains("\nartifact=release-record-$ID-verify-unique\n") }
+    provide { std.sys.Env.Test } { assert told([("COMMAND", "launch")]).contains("\nartifact=release-record-refused-unique\n") }
+}
+
+test "a lagging list of artifacts does not hand back an earlier copy" {
+    provide { std.sys.SystemFs } {
+        for line in std.sys.Fs.read_text("contract/node-records.jsonl")?.lines() {
+            if line.is_empty() { continue }
+            let r = std.json.decode<Record>(line)?
+            assert is_wanted("verify", r) == (r.state is .Live | .Held | .Verified)
+            assert is_wanted("resume", r) == (r.settled() && !(r.state is .Live))
+            assert is_wanted("rollback", r) == r.settled()
+        }
+    }
+}

@@ -5,10 +5,10 @@ namespace release
 pub fn main() -> u8 {
     provide { std.sys.Host, keep.OnThisSystem } {
         let argv = std.os.args()
-        if argv.len() == 1 && argv[0] == KEEP { return keep_as_told() }
         if help_for(argv) is .Some(text) { return say(text, 0) }
         let folder = std.path.resolve(".") ?? "."
         provide { Steps.Live(folder.clone()), Keeper.Live, Checkout.Live(folder.clone()), Provenance.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+            if argv.len() == 1 && argv[0] == KEEP { return keep_as_told() }
             if argv.len() == 1 && argv[0] == ACTION { act(folder) } else { obey(argv, folder) }
         }
     }
@@ -23,7 +23,9 @@ priv fn say(text: str, code: u8) -> u8 needs { std.sys.Stdio } {
     code
 }
 
-priv fn keep_as_told() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, keep.Keep } {
+priv fn keep_as_told() -> u8 needs { Working } {
+    // The release that started this may be gone, and with it whoever reads its stderr.
+    std.sys.Process.ignore_sigpipe()
     let text = std.bytes.Bytes.new()
     let kept: Option<()> = try {
         while std.sys.Stdio.read_in(mut text)? > 0 {}
@@ -55,14 +57,20 @@ priv fn obey(argv: Vec<str>, folder: str) -> u8 needs { Working, Provenance, htt
 /// Restores the journal, runs the command, and reports to the workflow.
 priv fn act(folder: str) -> u8 needs { Working, http.Client } {
     let i = Inputs.read(folder)
-    if !i.run.is_empty() && !i.restore() && i.run != i.this_run {
+    if i.problem() is .Some(why) {
+        complain("release: $why\n")
+        return 1
+    }
+    // A command that will be refused has nothing to start from.
+    let runs = Wanted.parse(i.words) is .Some(_)
+    if runs && !i.run.is_empty() && !i.restore() && i.run != i.this_run {
         complain("release: run ${i.run} has no saved journal this command can start from\n")
         return 1
     }
     let s = Session.start(i.words, folder, i.journal)
     let done = s.answer()
     let line = std.json.encode(done.output)
-    i.report(line, done.code, done.output)
+    if !i.report(line, done.code, done.output) { complain("release: could not write the action's outputs\n") }
     say("$line\n", done.code)
 }
 

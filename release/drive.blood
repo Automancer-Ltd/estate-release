@@ -185,10 +185,11 @@ priv fn Site.write(s: Site, mut r: Record, step: WritingStep) -> Result<Reply, S
     s.recover_reply(mut r, step)?
     loop {
         let settling: Vec<Call> = []
-        let blocker = step
+        // Another step's call that this one is waiting for, if there is one.
+        let blocker: Option<WritingStep> = .None
         for c in others {
             let known = Call { fate: s.fate_of(c)?, confirmed: c.confirmed }
-            if known.fate is .Running { .. } { blocker = c.step }
+            if !all_clear([known], Moment.now().ms, s.config.patience()) { blocker = .Some(c.step) }
             settling.push(known)
         }
         let issue = r.issue(step)
@@ -212,7 +213,7 @@ priv fn Site.write(s: Site, mut r: Record, step: WritingStep) -> Result<Reply, S
             .Adopt => return .Ok(found ?? fail Unreadable { path: "" }),
             .Wait(why) => {
                 heard = .None
-                let reason = if why is .StillRunning { "${blocker.name()}-still-running" } else { "${step.name()}-readback-pending" }
+                let reason = if blocker is .Some(other) { "${other.name()}-still-running" } else if why is .StillRunning { "${step.name()}-still-running" } else { "${step.name()}-readback-pending" }
                 let most = if why is .Settling { until } { std.num.max(until - now.ms, 1).to_u64() } else { 0 }
                 if !tries.again(true, most) { return .Err(Stop.waiting(reason)) }
             },

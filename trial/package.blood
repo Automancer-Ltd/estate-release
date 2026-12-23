@@ -3,4 +3,6 @@ Package {
     name: "trial"
     version: "1.4.0"
     entry: "trial.main"
+    // Only for `later`, which closes the files that it was given.
+    ffi: Ffi {}
 }

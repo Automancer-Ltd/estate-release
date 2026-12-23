@@ -22,6 +22,10 @@ struct Controls {
     show_env: bool = false
     /// Stop at this state and mode until `go` appears: `uploading do`, or `uploading did` after the write.
     pause: str = ""
+    /// After the pause that follows its write, `upload` writes a second time.
+    again: bool = false
+    /// `upload` first starts a worker that lets go of all it was given and writes this much later.
+    worker_seconds: u64 = 0
     /// The next `ship`'s services are at this commit.
     live_commit: str = ""
 }
@@ -90,6 +94,7 @@ fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails {
     let secret = std.sys.Env.var("ACME_TOKEN") ?? ""
     if controls.leak { std.sys.Stdio.eprintln("provider accepted token=$secret and Basic ${std.enc.base64_str(std.bytes.of_str("someone:$secret"), .Standard)}") }
     let phase = if saved.state == "plan" { if name == "identify" { "identifying" } else { "planning" } } else { saved.state.clone() }
+    if mode == "do" && name == "upload" && controls.worker_seconds > 0 { start_worker(controls.worker_seconds, input.release)? }
     if controls.pause == "$phase $mode" { wait_here()? }
     let behaviour = controls.behaviour.get(phase) ?? ""
     match behaviour {
@@ -118,6 +123,7 @@ fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails {
         if name == "rollback" && input.evidence.read_live is .Some(l) { provider.live = l.services.lookup("web") }
         std.sys.Fs.write_atomic("provider.json", std.bytes.of_str(std.json.encode(provider)))?
         if controls.pause == "$phase did" { wait_here()? }
+        if controls.again { add_line("writes.log", "late $name ${input.release}")? }
         if behaviour == "lost reply" { return ("", 75) }
         let link = if controls.leak { ",\"link\":\"https://acme.example/?token=$secret\"" } else { "" }
         return (reply(true, "{\"operation\":\"${input.release}\"$link}"), 0)
@@ -152,6 +158,23 @@ fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails {
         },
     }
     (reply(mode != "check" || written, evidence), 0)
+}
+
+fn start_worker(seconds: u64, release: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(std.sys.Process.self_path()?)
+    for a in ["later", "$seconds", release.clone()] { std.sys.arg(mut command, a) }
+    let worker = std.sys.spawn_io(command, .{ stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+    match move std.sys.IoChild.detach(move worker) {
+        .Ok(_) => (),
+        .Err(std.sys.IoDetachError { child, error }) => { std.sys.IoChild.abort(move child); fail error },
+    }
+}
+
+/// The worker: it closes every file it was given, waits, and writes.
+fn later(seconds: u64, release: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    for n in 3i32..256i32 { std.os.close_quiet(std.os.from_raw(n)) }
+    std.sys.Clock.sleep(std.time.seconds(seconds.to_i64()))
+    let _ = try add_line("writes.log", "late upload $release")
 }
 
 fn old_service() -> Service { Service { commit: OLD_COMMIT, deployment: "first", activated_at: "2026-01-01T00:00:00.000Z" } }

@@ -70,10 +70,22 @@ fn Scenario.act_out(s: Scenario, m: Machine, at: u64, program: Vec<str>) -> str 
     }
     let notices = [names.tidy(l) for l in p.lines("notices.jsonl")]
     let launched = p.lines("launched.log").len()
-    "{\"scenario\":\"${s.name}\",\"answers\":[${std.text.join(answers, ",")}],\"records\":[${std.text.join(records, ",")}],\"calls\":[${std.text.join(calls, ",")}],\"moves\":[${std.text.join(moves, ",")}],\"notices\":[${std.text.join(notices, ",")}],\"launched\":$launched,\"leaks\":${p.leaks()}}"
+    "{\"scenario\":\"${s.name}\",\"answers\":[${std.text.join(answers, ",")}],\"records\":[${std.text.join(records, ",")}],\"calls\":[${std.text.join(calls, ",")}],\"moves\":[${std.text.join(moves, ",")}],\"notices\":[${std.text.join(notices, ",")}],\"launched\":$launched,\"private\":${p.is_private()},\"leaks\":${p.leaks()}}"
 }
 
 fn push_new(mut list: Vec<str>, move item: str) { if list.is_empty() || list[list.len() - 1] != item { list.push(item) } }
+
+/// Whether only this user can read the journal and everything in it.
+fn Project.is_private(p: Project) -> bool needs { std.sys.Fs } {
+    let folder = "${p.dir}/.release-records"
+    let all: Option<bool> = try {
+        if !std.sys.Fs.exists(folder)? { return true }
+        let private = std.sys.Fs.stat(folder)?.mode & 0o777 == 0o700
+        for entry in std.sys.Fs.list(folder)? { if std.sys.Fs.stat("$folder/${entry.name}")?.mode & 0o077 != 0 { private = false } }
+        private
+    }
+    all ?? false
+}
 
 /// Whether the listed credential shows in anything the release wrote.
 fn Project.leaks(p: Project) -> bool needs { std.sys.Fs } {
