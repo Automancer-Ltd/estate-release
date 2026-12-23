@@ -1,0 +1,177 @@
+/// What the operating system must do for a write to be watched. Linux reads `/proc`; macOS asks
+/// `ps` and `lsof`, which it always has. All the C calls of this repository are here.
+namespace keep
+
+/// The variable that marks every process a `do` starts, however far it wanders.
+pub const MARK: str = "ESTATE_RELEASE_CALL"
+
+pub service Keep default keep.Live {
+    /// Names the running system and the processes this program can see: programs that read the
+    /// same name can see each other's. Empty when the system will not say.
+    fn here() -> str;
+    /// From now on, orphans of this process's children become its own children (Linux).
+    fn adopt_orphans();
+    /// Whether the children started next inherit `fd`.
+    fn share(fd: std.os.BorrowedFd, with_children: bool);
+    /// Every other process that carries the call's mark or has its lock file open.
+    fn survivors(call: str, lock: str) -> Vec<u32>;
+    /// Ends those, and every descendant of this process. True when it is certain that nothing the
+    /// call started is left, which only Linux can say, and only to the process that adopted them.
+    fn end_all(call: str, lock: str) -> bool;
+    /// Holds the address the Node version locks a route by, until the descriptor is closed.
+    /// `None` when another program has it. Linux only.
+    fn node_lock(key: str) -> Option<std.os.Fd> from {};
+    /// Replaces this program with another. Returns only if that fails.
+    fn become(path: str, args: Vec<str>, env: Vec<str>);
+}
+
+pub extern service C {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket";
+    fn bind(fd: i32, @ptr address: [u8], len: u32) -> i32 fails { std.os.Errno } = "bind";
+    fn prctl(option: i32, ...arg: u64) -> i32 fails { std.os.Errno } = "prctl";
+    fn kill(pid: i32, number: i32) -> i32 = "kill";
+}
+
+priv const SIGKILL: i32 = 9
+priv const PR_SET_CHILD_SUBREAPER: i32 = 36
+priv const AF_UNIX: i32 = 1
+priv const SOCK_STREAM_CLOEXEC: i32 = 0x80001
+
+/// Everything a program provides to use [[Keep]] beside `std.sys.Host`.
+pub bundle OnThisSystem = { Live, C, std.os.Libc, std.sys.ProcSys }
+
+pub layer Live: Keep needs { std.sys.Fs, std.sys.Process, std.sys.Clock, C, std.os.Libc, std.sys.ProcSys } {
+    fn here() -> str {
+        if std.os.target() is .Linux {
+            let boot = std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? ""
+            let space = std.sys.Fs.read_link("/proc/self/ns/pid") ?? ""
+            return if boot.is_empty() || space.is_empty() { "" } else { "${boot.trim()}/$space" }
+        }
+        ask("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]).trim()
+    }
+    fn adopt_orphans() {
+        if std.os.target() is .Linux { let _ = C.prctl(PR_SET_CHILD_SUBREAPER, 1u64) ?? 0 }
+    }
+    fn share(fd: std.os.BorrowedFd, with_children: bool) {
+        let flags = if with_children { 0 } else { std.os.FD_CLOEXEC }
+        let _ = std.os.Libc.fcntl(fd.raw_fd(), std.os.F_SETFD, flags) ?? 0
+    }
+    fn survivors(call: str, lock: str) -> Vec<u32> { find(call, lock) }
+    fn end_all(call: str, lock: str) -> bool {
+        for _ in 0..100 {
+            let left = find(call, lock)
+            for pid in family(std.sys.Process.pid()) { if !left.contains(pid) { left.push(pid) } }
+            if left.is_empty() { return std.os.target() is .Linux }
+            for pid in left { let _ = C.kill(pid.to_i32(), SIGKILL) }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        false
+    }
+    fn node_lock(key: str) -> Option<std.os.Fd> {
+        let name = "estate-release-${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(key)))}"
+        try { .Some(abstract_socket(name)?) } catch { std.os.Errno { .. } => .None }
+    }
+    fn become(path: str, args: Vec<str>, env: Vec<str>) {
+        let argv: Vec<str> = [path.clone()]
+        for a in args { argv.push(a.clone()) }
+        let _ = std.sys.ProcSys.execve(path, argv, env) ?? 0
+    }
+}
+
+/// A Unix socket bound to a name that belongs to no folder. The kernel frees it with its last
+/// descriptor, however the holder ends.
+priv fn abstract_socket(name: str) -> std.os.Fd needs { C, std.os.Libc } fails { std.os.Errno } {
+    let address = std.bytes.Bytes.new()
+    address.push_u16_le(AF_UNIX.to_u16())
+    address.push_byte(0)
+    address.push_str(name)
+    let raw = C.socket(AF_UNIX, SOCK_STREAM_CLOEXEC, 0)?
+    let fd = std.os.from_raw(raw)
+    errdefer std.os.close_quiet(move fd)
+    let _ = C.bind(raw, address.view_of(), address.len().to_u32())?
+    fd
+}
+
+/// What a system tool prints, or nothing if it cannot run.
+priv fn ask(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    for a in args { std.sys.arg(mut command, a) }
+    std.sys.timeout(mut command, 5_000_000_000)
+    let out = std.sys.run_bytes(command, 64_000_000) catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(out.stdout)
+}
+
+priv fn find(call: str, lock: str) -> Vec<u32> needs { std.sys.Fs, std.sys.Process } {
+    let me = std.sys.Process.pid()
+    let found: Vec<u32> = []
+    if std.os.target() is .Linux {
+        for pid in pids() { if pid != me && (marked(pid, "$MARK=$call") || opened(pid, lock)) { found.push(pid) } }
+        return found
+    }
+    let processes = ask("/bin/ps", ["-axwwE", "-o", "pid=,command="])
+    for line in processes.lines() {
+        if line.contains("$MARK=$call") { note(mut found, line.trim().split(" ")[0], me) }
+    }
+    let holders = ask("/usr/sbin/lsof", ["-t", "--", lock.clone()])
+    for line in holders.lines() { note(mut found, line, me) }
+    found
+}
+
+priv fn note(mut found: Vec<u32>, text: str, me: u32) {
+    let pid = (std.num.parse_u64(text.trim()) ?? 0).to_u32()
+    if pid != 0 && pid != me && !found.contains(pid) { found.push(pid) }
+}
+
+priv fn pids() -> Vec<u32> needs { std.sys.Fs } {
+    let all: Vec<u32> = []
+    for entry in std.sys.Fs.list("/proc") ?? [] {
+        let pid = std.num.parse_u64(entry.name) ?? 0
+        if pid != 0 { all.push(pid.to_u32()) }
+    }
+    all
+}
+
+priv fn marked(pid: u32, mark: str) -> bool needs { std.sys.Fs } {
+    let environment = std.sys.Fs.read("/proc/$pid/environ") ?? []
+    std.text.from_utf8_lossy(environment).split("\0").contains(mark)
+}
+
+priv fn opened(pid: u32, path: str) -> bool needs { std.sys.Fs } {
+    for fd in std.sys.Fs.list("/proc/$pid/fd") ?? [] {
+        if (std.sys.Fs.read_link("/proc/$pid/fd/${fd.name}") ?? "") == path { return true }
+    }
+    false
+}
+
+/// The living children of `parent`, and theirs.
+priv fn family(parent: u32) -> Vec<u32> needs { std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return [] }
+    let parents: Vec<(u32, u32)> = []
+    for pid in pids() {
+        let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
+        if parent_in(stat) is .Some(up) { parents.push((pid, up)) }
+    }
+    let known: Vec<u32> = [parent]
+    let at: u64 = 0
+    while at < known.len() {
+        for p in parents { if p.1 == known[at] && !known.contains(p.0) { known.push(p.0) } }
+        at += 1
+    }
+    known.slice(1, known.len())
+}
+
+/// The parent in a `/proc/PID/stat` line, unless the process is a zombie, which can do nothing.
+/// The program's name comes first in brackets and may itself hold brackets and spaces.
+priv fn parent_in(stat: str) -> Option<u32> {
+    let from = std.text.rfind(stat, ")") catch { NotFound {} => return .None }
+    let words = stat[from..stat.len()].clone().split(" ")
+    if words.len() < 3 || words[1] == "Z" { return .None }
+    .Some((std.num.parse_u64(words[2]) ?? 0).to_u32())
+}
+
+test "a parent is read past any program name, and a zombie has none" {
+    assert parent_in("12 (sh) S 7 12 0") == .Some(7)
+    assert parent_in("12 (a) b (c) R 9 12 0") == .Some(9)
+    assert parent_in("12 (sh) Z 7 12 0") is .None
+    assert parent_in("") is .None
+}

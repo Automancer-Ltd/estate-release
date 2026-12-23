@@ -1,0 +1,459 @@
+/// Every order of events around the writes on one route, judged by what the provider received.
+///
+/// Three writes can follow each other: an upload, its rollback, and the next release's upload. The
+/// world kills the release, the keeper or the machine at any moment, delays and drops requests,
+/// moves the journal, and lets the Node version take turns. [[next]] itself makes every decision.
+namespace release
+
+const UPLOAD: u8 = 0
+const ROLLBACK: u8 = 1
+const NEWER: u8 = 2
+const NOW: i64 = 100
+const PATIENCE: Patience = Patience { settle: 1, grace: 0 }
+
+@derive(Copy, Eq, Hash, Show)
+enum Proc { None, Prepared, Running, Ended }
+
+/// A call's one request: it lands and is seen by `check` a little later, or it is lost.
+@derive(Copy, Eq, Hash, Show)
+enum Request { None, Sent, Landed, Seen, Lost }
+
+@derive(Copy, Eq, Hash, Show)
+struct Side {
+    started: u8 = 0
+    proc: Proc = .None
+    keeper: bool = false
+    /// The orphan let go of the lock and the mark, so nothing can find it.
+    hidden: bool = false
+    /// Nobody can say how the call ended: Node made it, or the journal or the machine changed.
+    unknown: bool = false
+    request: Request = .None
+    /// Ticks left of the time limit, ticks since it passed, and ticks since the call ended.
+    left: u8 = 1
+    over: u8 = 0
+    since: u8 = 0
+    /// Ticks since a release first found that it could not tell. Saved, so resuming again does not restart it.
+    looked: Option<u8> = .None
+    finished: bool = false
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum Run { Down, Up { goal: u8, heard: Option<Answer>, age: u8 }, Saved { goal: u8 }, Attending { goal: u8 }, Stopped { goal: u8 } }
+
+@derive(Copy, Eq, Hash, Show)
+enum Breach { None, WroteBesideAnother, WroteTwice, LandedLate, FinishedUnapplied, WroteUnrecorded }
+
+@derive(Copy, Eq, Hash, Show)
+struct Route { run: Run = .Down, a: Side, b: Side, c: Side, faults: u8 = 0, breach: Breach = .None }
+
+@derive(Copy, Eq, Hash, Show)
+enum Event {
+    Start { goal: u8 }
+    /// The release makes its next move. `said` is what `check` answers if it asks.
+    Go { said: Answer }
+    SaveFails { kept: bool }
+    KeeperStarts
+    Kill
+    KillKeeper { goal: u8, hides: bool }
+    PowerLoss
+    JournalMoves
+    NodeWrites
+    Send { goal: u8 }
+    Land { goal: u8 }
+    See { goal: u8 }
+    Drop { goal: u8 }
+    CallEnds { goal: u8 }
+    Tick
+}
+
+/// The product's rule, or one planted mistake.
+@derive(Copy, Eq, Show)
+enum Rule {
+    Sound
+    /// v1.3.5: only this step, only a settle time, counted from the start of the write.
+    AsNode
+    ForgetOtherSteps
+    UnknownIsEnded
+    BelieveOldAnswer
+    LateKeeperRuns
+    LimitFromKeeper
+    IgnoreSaveError
+    NeverWrite
+    NeverEndOverdue
+}
+
+@derive(Copy)
+struct Writes {
+    rule: Rule = .Sound
+    faults: u8 = 2
+    /// The time limit of a call, in ticks. The settle time is one.
+    limit: u8 = 1
+    /// Keepers hang for ever: only a release can end their calls.
+    frozen: bool = false
+    /// The release acts on an answer soon. Only progress needs this: safety holds however long it stalls.
+    prompt: bool = false
+}
+
+fn Route.side(r: Route, goal: u8) -> Side { if goal == UPLOAD { r.a } else if goal == ROLLBACK { r.b } else { r.c } }
+
+fn Route.with(r: Route, goal: u8, s: Side) -> Route {
+    if goal == UPLOAD { Route { a: s, ..r } } else if goal == ROLLBACK { Route { b: s, ..r } } else { Route { c: s, ..r } }
+}
+
+fn Side.alive(s: Side) -> bool { s.proc is .Running }
+fn Side.may_land(s: Side) -> bool { s.alive() || s.request is .Sent | .Landed }
+
+/// What a release would learn of this call, as `release.call` reports it.
+fn Side.fate(s: Side) -> Fate {
+    let until = NOW + s.left.to_i64() - s.over.to_i64()
+    if !s.unknown && s.alive() && (s.keeper || !s.hidden) { return .Running(until) }
+    if !s.unknown && s.keeper { return .Ended(NOW - s.since.to_i64()) }
+    .Unknown(std.num.max(until, NOW - (s.looked ?? 0).to_i64()))
+}
+
+/// Notes the first look at every call whose end nobody can prove.
+fn Route.noted(r: Route) -> Route { Route { a: r.a.noted(), b: r.b.noted(), c: r.c.noted(), ..r } }
+
+fn Side.noted(s: Side) -> Side {
+    if s.started > 0 && s.looked is .None && s.fate() is .Unknown { .. } { Side { looked: .Some(0), ..s } } else { s }
+}
+
+/// The provider's own truth, with the freedom to be slow but not to lie.
+fn Route.may_say(r: Route, goal: u8, said: Answer) -> bool {
+    let own = r.side(goal)
+    let done = if goal == ROLLBACK { own.request is .Seen || !(r.a.request is .Seen) } else { own.request is .Seen }
+    if done { return said is .Done }
+    let moving = own.request is .Sent | .Landed || own.alive()
+    said is .Nothing || (moving && said is .Pending)
+}
+
+fn Writes.decide(m: Writes, r: Route, goal: u8, heard: Option<Heard>) -> Move {
+    let own = r.side(goal)
+    let others: Vec<Call> = []
+    for g in [UPLOAD, ROLLBACK, NEWER] {
+        let s = r.side(g)
+        if g != goal && s.started > 0 { others.push(Call { fate: s.fate(), confirmed: s.finished }) }
+    }
+    let last: Option<Call> = if own.started > 0 { .Some(Call { fate: own.fate(), confirmed: false }) } else { .None }
+    let k = Known { now: NOW, patience: PATIENCE, others, own: last, started: own.started.to_u64(), limit: 2, heard }
+    match m.rule {
+        .AsNode => {
+            k.others = []
+            k.own = if own.started > 0 { .Some(Call { fate: .Ended(NOW - own.since.to_i64() - own.over.to_i64() - 1), confirmed: false }) } else { .None }
+        },
+        .ForgetOtherSteps => k.others = [],
+        .UnknownIsEnded => {
+            for c in mut k.others { if c.fate is .Unknown { .. } { c.fate = .Ended(0) } }
+            if last is .Some(c) && c.fate is .Unknown { .. } { k.own = .Some(Call { fate: .Ended(0), confirmed: false }) }
+        },
+        .BelieveOldAnswer => if heard is .Some(h) { k.heard = .Some(Heard { at: NOW, ..h }) },
+        _ => (),
+    }
+    match next(k) {
+        .Write if m.rule is .NeverWrite => .Wait(.Pending),
+        .EndOverdue if m.rule is .NeverEndOverdue => .Wait(.StillRunning),
+        move_ => move_,
+    }
+}
+
+impl verify.Model<Route, Event> for Writes {
+    fn init(_m: Self, mut out: Vec<Route>) { out.push(Route { a: Side {}, b: Side {}, c: Side {} }) }
+
+    fn actions(_m: Self, _r: Route, mut out: Vec<Event>) {
+        for e in [Event.Go(.Done), .Go(.Pending), .Go(.Nothing), .SaveFails(true), .SaveFails(false), .KeeperStarts, .Kill, .PowerLoss, .JournalMoves, .NodeWrites, .Tick] {
+            out.push(e)
+        }
+        for goal in [UPLOAD, ROLLBACK, NEWER] {
+            for e in [Event.Start { goal }, .KillKeeper { goal, hides: true }, .KillKeeper { goal, hides: false }, .Send { goal }, .Land { goal }, .See { goal }, .Drop { goal }, .CallEnds { goal }] {
+                out.push(e)
+            }
+        }
+    }
+
+    fn step(m: Self, r: Route, e: Event) -> Option<Route> {
+        if !(r.breach is .None) { return .None }
+        let may_fault = r.faults < m.faults
+        match e {
+            .Start { goal } => m.start(r, goal),
+            .Go { said } => m.go(r, said),
+            .SaveFails { kept } => {
+                let .Up { goal, heard: .Some(.Nothing), age } = r.run else { return .None }
+                if !may_fault || !(m.decide(r, goal, .Some(Heard { answer: .Nothing, at: NOW - age.to_i64() })) is .Write) { return .None }
+                let after = if kept || m.rule is .IgnoreSaveError { m.intend(r, goal, kept) } else { r }
+                .Some(Route { run: if m.rule is .IgnoreSaveError { .Saved { goal } } else { .Down }, faults: r.faults + 1, ..after })
+            },
+            .KeeperStarts => {
+                // The keeper may be slow, and a later release may have closed the call by then.
+                let goal = match r.run {
+                    .Saved { goal } => goal,
+                    _ if r.a.proc is .Prepared => UPLOAD,
+                    _ if r.b.proc is .Prepared => ROLLBACK,
+                    _ if r.c.proc is .Prepared => NEWER,
+                    _ => return .None,
+                }
+                let s = r.side(goal)
+                let breach: Breach = if s.started == 0 { .WroteUnrecorded } else { .None }
+                // The time limit counts from the saved intent. A keeper that is late for it runs nothing.
+                if s.left == 0 && !(m.rule is .LimitFromKeeper) {
+                    let over = r.with(goal, Side { proc: .Ended, keeper: true, since: 0, ..s })
+                    return .Some(if r.run is .Saved { .. } { Route { run: .Up { goal, heard: .None, age: 0 }, ..over } } else { over })
+                }
+                let run = if r.run is .Saved { .. } { Run.Attending { goal } } else { r.run }
+                .Some(Route { run, breach, ..r.with(goal, Side { proc: .Running, keeper: true, hidden: false, ..s }) })
+            },
+            .Kill => match r.run {
+                .Up { .. } | .Saved { .. } | .Attending { .. } if may_fault => .Some(Route { run: .Down, faults: r.faults + 1, ..r }),
+                _ => .None,
+            },
+            .KillKeeper { goal, hides } => {
+                let s = r.side(goal)
+                // An orphan nobody can find is taken to end by its limit, so it cannot also have been frozen.
+                if !may_fault || !s.alive() || !s.keeper || (m.frozen && hides) { return .None }
+                .Some(Route { faults: r.faults + 1, ..after_call(r.with(goal, Side { keeper: false, hidden: hides, ..s }), goal) })
+            },
+            .PowerLoss => {
+                if !may_fault { return .None }
+                .Some(Route { run: .Down, faults: r.faults + 1, a: r.a.cut(), b: r.b.cut(), c: r.c.cut(), ..r })
+            },
+            .JournalMoves => {
+                if !may_fault || !(r.run is .Down) { return .None }
+                .Some(Route { faults: r.faults + 1, a: r.a.lost(), b: r.b.lost(), c: r.c.lost(), ..r })
+            },
+            .NodeWrites => {
+                // Node waits for a keeper, and an operator waits out an orphan it cannot see.
+                let s = r.a
+                if !(r.run is .Down) || r.b.started > 0 || r.b.finished || r.c.started > 0 || s.finished || s.started >= 2 { return .None }
+                if s.may_land() || s.proc is .Prepared || s.request is .Seen || (s.started > 0 && s.since < 1) { return .None }
+                .Some(Route { a: Side { started: s.started + 1, proc: .Running, unknown: true, left: m.limit }, ..r })
+            },
+            .Send { goal } => {
+                let s = r.side(goal)
+                if !s.alive() || !(s.request is .None) { return .None }
+                .Some(r.with(goal, Side { request: .Sent, ..s }))
+            },
+            .Land { goal } => {
+                let s = r.side(goal)
+                if !(s.request is .Sent) { return .None }
+                let later = (goal == UPLOAD && (r.b.finished || r.c.started > 0)) || (goal == ROLLBACK && r.c.started > 0)
+                .Some(Route { breach: if later { .LandedLate } else { .None }, ..r.with(goal, Side { request: .Landed, ..s }) })
+            },
+            .See { goal } => {
+                let s = r.side(goal)
+                if s.request is .Landed { .Some(r.with(goal, Side { request: .Seen, ..s })) } else { .None }
+            },
+            .Drop { goal } => {
+                let s = r.side(goal)
+                if s.request is .Sent { .Some(r.with(goal, Side { request: .Lost, ..s })) } else { .None }
+            },
+            .CallEnds { goal } => {
+                let s = r.side(goal)
+                if !s.alive() || (m.frozen && s.keeper) { return .None }
+                .Some(after_call(r.with(goal, Side { proc: .Ended, since: 0, ..s }), goal))
+            },
+            .Tick => {
+                if m.prompt && r.run is .Up { heard: .Some(_), age, .. } && age > 0 { return .None }
+                for s in [r.a, r.b, r.c] {
+                    // Every call ends by its limit, unless this run is about a frozen keeper.
+                    if s.alive() && s.left == 0 && !(m.frozen && s.keeper) { return .None }
+                    // A request lands and shows before the settle time is up, which is one tick.
+                    if s.proc is .Ended && s.request is .Sent | .Landed { return .None }
+                }
+                let run = match r.run { .Up { goal, heard, age } => Run.Up { goal, heard, age: up_to(age + 1, 3) }, other => other }
+                let after = Route { run, a: r.a.older(), b: r.b.older(), c: r.c.older(), ..r }
+                if after == r { .None } else { .Some(after) }
+            },
+        }
+    }
+
+    fn check(_m: Self, r: Route, mut broken: Vec<verify.FailureId>) {
+        if !(r.breach is .None) { broken.push(verify.FailureId.invariant("route", verify.FailureKind.Custom("${r.breach}"))) }
+    }
+}
+
+fn up_to(n: u8, most: u8) -> u8 { if n > most { most } else { n } }
+
+fn Side.older(s: Side) -> Side {
+    if s.started == 0 { return s }
+    let passed = s.left == 0
+    Side {
+        left: if passed { 0 } else { s.left - 1 }
+        over: if passed { up_to(s.over + 1, 2) } else { 0 }
+        since: if s.proc is .Ended | .Prepared { up_to(s.since + 1, 2) } else { s.since }
+        looked: if s.looked is .Some(n) { .Some(up_to(n + 1, 2)) } else { .None }
+        ..s
+    }
+}
+
+fn Side.cut(s: Side) -> Side {
+    if s.started == 0 { return s }
+    Side { proc: .Ended, since: if s.proc is .Ended | .Prepared { s.since } else { 0 }, unknown: true, ..s }
+}
+
+/// Another machine reads the journal: it cannot tell how any call ended, nor stop a slow keeper.
+fn Side.lost(s: Side) -> Side { if s.started == 0 { s } else { Side { unknown: true, ..s } } }
+
+/// The release is told when its own keeper stops, however it stops.
+fn after_call(r: Route, goal: u8) -> Route {
+    if r.run is .Attending { goal: g } && g == goal { Route { run: .Up { goal, heard: .None, age: 0 }, ..r } } else { r }
+}
+
+/// The intent is on disk.
+fn Writes.intend(m: Writes, r: Route, goal: u8, kept: bool) -> Route {
+    let s = r.side(goal)
+    r.with(goal, Side { started: if kept { s.started + 1 } else { s.started }, proc: .Prepared, keeper: true, left: m.limit })
+}
+
+fn Writes.start(m: Writes, r: Route, goal: u8) -> Option<Route> {
+    if !(r.run is .Down | .Stopped { .. }) { return .None }
+    let clear = all_clear([Call { fate: r.a.fate(), confirmed: r.a.finished }], NOW, PATIENCE)
+    let allowed = match goal {
+        0 => r.b.started == 0 && r.c.started == 0 && !r.b.finished && !r.a.finished && !(r.run is .Stopped { .. }),
+        1 => r.a.started > 0 && r.c.started == 0 && !r.c.finished && !r.b.finished && !(r.run is .Stopped { goal: 1 }),
+        // After a finished upload or rollback, or once a stopped upload is superseded.
+        _ => !r.c.finished && (r.c.started > 0 || r.b.finished || (r.b.started == 0 && (r.a.finished || (r.run is .Stopped { goal: 0 } && clear)))) && !(r.run is .Stopped { goal: 2 }),
+    }
+    if !allowed { return .None }
+    // Looking at a call that never got its keeper closes it, unless that call was made elsewhere.
+    let after = r
+    for g in [UPLOAD, ROLLBACK, NEWER] {
+        let s = after.side(g)
+        if s.proc is .Prepared && !(m.rule is .LateKeeperRuns) && !s.unknown { after = after.with(g, Side { proc: .Ended, since: 0, ..s }) }
+    }
+    .Some(Route { run: .Up { goal, heard: .None, age: 0 }, ..after })
+}
+
+fn Writes.go(m: Writes, before: Route, said: Answer) -> Option<Route> {
+    let r = before.noted()
+    if r.run is .Attending { goal } && !(m.rule is .NeverEndOverdue) {
+        // The release does not wait for its own keeper longer than the call may take.
+        let s = r.side(goal)
+        if s.over == 0 || !(said is .Nothing) { return .None }
+        return .Some(after_call(r.with(goal, Side { proc: .Ended, since: 0, ..s }), goal))
+    }
+    let .Up { goal, heard, age } = r.run else { return .None }
+    let asked: Option<Heard> = if heard is .Some(answer) { .Some(Heard { answer, at: NOW - age.to_i64() }) } else { .None }
+    let own = r.side(goal)
+    match m.decide(r, goal, asked) {
+        .Ask => if r.may_say(goal, said) { .Some(Route { run: .Up { goal, heard: .Some(said), age: 0 }, ..r }) } else { .None },
+        // The answers only matter when it asks, so the other moves happen once.
+        _ if !(said is .Nothing) => .None,
+        .Wait(_) => if heard is .None && r == before { .None } else { .Some(Route { run: .Up { goal, heard: .None, age: 0 }, ..r }) },
+        .EndOverdue => {
+            let after = r
+            for g in [UPLOAD, ROLLBACK, NEWER] {
+                let s = after.side(g)
+                if s.alive() && !s.unknown && s.left == 0 && s.over > 0 { after = after.with(g, Side { proc: .Ended, since: 0, ..s }) }
+            }
+            .Some(after)
+        },
+        .Adopt => {
+            let unapplied = goal != ROLLBACK && !(own.request is .Seen)
+            .Some(Route { run: .Down, breach: if unapplied { .FinishedUnapplied } else { .None }, ..r.with(goal, Side { finished: true, ..own }) })
+        },
+        .GiveUp => .Some(Route { run: .Stopped { goal }, ..r }),
+        .Write => {
+            let breach = Breach.None
+            for g in [UPLOAD, ROLLBACK, NEWER] { if r.side(g).may_land() || (r.side(g).proc is .Prepared && r.side(g).left > 0) { breach = .WroteBesideAnother } }
+            if own.request is .Seen { breach = .WroteTwice }
+            .Some(Route { run: .Saved { goal }, breach, ..m.intend(r, goal, true) })
+        },
+    }
+}
+
+impl verify.Named<Event> for Writes { fn action_name(_m: Self, e: Event) -> str { "$e" } }
+
+@derive(Copy, Eq, Hash) enum Seen { AtRest }
+@derive(Copy, Eq, Hash) enum Law { Release, World, Time, Person }
+
+impl verify.Temporal<Route, Event, Seen, Law> for Writes {
+    fn holds(_m: Self, _p: Seen, r: Route) -> bool {
+        match r.run {
+            .Stopped { .. } => true,
+            .Down => if r.c.started > 0 { r.c.finished } else if r.b.started > 0 { r.b.finished } else { r.a.started == 0 || r.a.finished },
+            _ => false,
+        }
+    }
+    fn law(_m: Self, e: Event) -> Option<Law> {
+        match e {
+            .Go { .. } | .KeeperStarts => .Some(.Release),
+            .Land { .. } | .See { .. } | .Drop { .. } | .CallEnds { .. } => .Some(.World),
+            .Tick => .Some(.Time),
+            .Start { .. } => .Some(.Person),
+            _ => .None,
+        }
+    }
+    fn law_bit(_m: Self, law: Law) -> u8 { match law { .Release => 0, .World => 1, .Time => 2, .Person => 3 } }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Seen>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.AlwaysEventually(.AtRest))
+        for law in [Law.Release, .World, .Time, .Person] { fair.push(.Strong { law }) }
+    }
+}
+
+fn explored(m: Writes) -> verify.Explored<Route, Event, verify.Exact<Writes, Route>> {
+    verify.spec<Writes, Route, Event>(m).try_explore(.{ name: "route", deadlock: false })
+}
+
+/// The shortest way to a breach, for people.
+fn story(proof: verify.Proof<Event>) -> str {
+    let told = ""
+    if proof is .Violated { id, witness: .Trace { steps, .. }, .. } {
+        told.push("${id.kind}:")
+        for e in steps { told.push(" > $e") }
+    }
+    if proof is .Violated { witness: .Lasso { stem, cycle, .. }, .. } {
+        for e in stem { told.push(" > $e") }
+        told.push(" and for ever:")
+        for e in cycle { told.push(" > $e") }
+    }
+    told.replace("Event.", "")
+}
+
+test "no write lands twice, beside another or after a later one, whatever is killed" {
+    let whole = explored(Writes {})
+    if whole.verdict is .Proved { stats: .Graph { states, edges, depth, .. } } { dbg("$states states, $edges moves, depth $depth") }
+    dbg(story(whole.verdict))
+    whole.verdict.assert_proved()
+}
+
+test "a frozen keeper is ended, and nothing lands twice" {
+    let whole = explored(Writes { frozen: true, faults: 1 })
+    dbg(story(whole.verdict))
+    whole.verdict.assert_proved()
+}
+
+test "every release finishes or stops by name once nothing more goes wrong" {
+    for m in [Writes { faults: 1, prompt: true }, Writes { faults: 1, frozen: true, prompt: true }] {
+        let sp = verify.spec<Writes, Route, Event>(m)
+        let whole = sp.try_explore(.{ name: "route", deadlock: false })
+        let lively = sp.try_liveness(whole.space, .{ name: "route" })
+        dbg(story(lively))
+        lively.assert_proved()
+    }
+}
+
+/// The shortest order in which a mistake does harm.
+fn caught(rule: Rule, breach: Breach, limit: u8 = 1) needs { std.test.Asserts } {
+    let proof = explored(Writes { rule, limit }).verdict
+    dbg("$rule ${story(proof)}")
+    verify.breaks("$rule", proof, .{ op: .Some("route"), kind: .Some(.Custom("$breach")) }).assert_caught()
+}
+
+test "each planted mistake in the rule does harm that is noticed" {
+    caught(.AsNode, .WroteBesideAnother)
+    caught(.ForgetOtherSteps, .LandedLate)
+    caught(.UnknownIsEnded, .WroteBesideAnother)
+    caught(.BelieveOldAnswer, .WroteTwice)
+    caught(.LateKeeperRuns, .WroteBesideAnother, 2)
+    caught(.LimitFromKeeper, .WroteBesideAnother)
+    caught(.IgnoreSaveError, .WroteUnrecorded)
+}
+
+test "a rule that never writes, or never ends an overdue call, is noticed too" {
+    for m in [Writes { rule: .NeverWrite, faults: 0, prompt: true }, Writes { rule: .NeverEndOverdue, frozen: true, faults: 1, prompt: true }] {
+        let sp = verify.spec<Writes, Route, Event>(m)
+        let whole = sp.try_explore(.{ name: "route", deadlock: false })
+        let proof = sp.try_liveness(whole.space, .{ name: "route" })
+        dbg("${m.rule} ${story(proof)}")
+        assert whole.verdict is .Proved { .. } && proof is .Violated { .. }
+    }
+}

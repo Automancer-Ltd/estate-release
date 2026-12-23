@@ -1,0 +1,7 @@
+/// `release`: takes a commit live through a project's own steps, and carries on after a crash.
+Package {
+    name: "release"
+    version: "1.4.0"
+    entry: "release.main"
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}
