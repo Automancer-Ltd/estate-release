@@ -72,6 +72,7 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "cleared up" => a.cleared += 1,
                 "unsaid" => a.unsaid = true,
                 "unlocked" => a.unlocked = true,
+                "somebody else deploys" => a.live = "elsewhere",
                 "newer arrives" => a.newer_arrives = true,
                 "new commit" => { a.commit += 1; a.migrated = false },
                 "dice" => a.dice += 1,
@@ -258,11 +259,19 @@ fn cut_and_carry_on(words: Vec<str>, at: u64, before: bool, seed: u64) -> Option
     let _ = std.sim.Disk.run(.Cut { at, before })?
     let _ = command(words)
     let _ = std.sim.Disk.run(.CutCrash { seed })?
+    let replied: Vec<WritingStep> = []
+    if saved_id() is .Some(id) {
+        for step in [WritingStep.Migrate, .Upload] { if heard_from(JOURNAL, call_name(id, step, 1)) is .Some(_) { replied.push(step) } }
+    }
     let a = carry_on()
     let writes = Acme.look().writes
     let where_ = "cut ${if before { "before" } else { "after" }} operation $at, seed $seed"
     if a.code != 0 || a.output.state != "live" { return .Some("$where_: ended ${a.output.state} ${a.output.reason ?? ""}") }
     if writes != ["migrate", "upload"] { return .Some("$where_: wrote ${std.text.join(writes, ", ")}") }
+    let r: Option<Record> = try { saved(saved_id() ?? "")? }
+    for step in replied {
+        if !(r is .Some(kept) && kept.issue(step) is .Some(i) && !i.evidence.is_empty()) { return .Some("$where_: lost what ${step.name()} had replied") }
+    }
     .None
 }
 
@@ -415,6 +424,17 @@ test "a keeper ends what a failed step left running, and leaves the helpers of o
         Acme.set("upload fails")
         keep_watch(an_order()?)?
         assert Acme.look().cleared == 1
+    }
+}
+
+test "the way back is what was live just before the first write, not at the rehearsal" {
+    provide { World } {
+        set_up()?
+        assert command(["rehearse"]).code == 0
+        Acme.set("somebody else deploys")
+        assert command(["ship"]).output.state == "live"
+        let point = saved(saved_id() ?? "")?.context.rollback_point ?? Live { services: Map.new() }
+        assert point.services.lookup("web") is .Some(s) && s.deployment == "elsewhere"
     }
 }
 
