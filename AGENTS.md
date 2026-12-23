@@ -1,13 +1,17 @@
 # Estate Release
 
-Run `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm test` and `pnpm build`.
-`pnpm dev plan` runs the source CLI in a configured project.
-[README.md](README.md) holds the step protocol.
+Run `blood check`, `blood lint` and `blood test`. Then build `release.main` and `trial.main` as in
+[README.md](README.md#develop) and run `trial check` and `trial kill` against the program. README.md also holds the step
+protocol, and [DESIGN.md](docs/blood/DESIGN.md) says why a write is made the way it is.
 
 The repository is public, so keep client details and credentials out of it.
 
-A checkpoint is saved before its step runs, and write evidence comes from the
-step's `check`. Resume depends on both.
+- `release/write.blood` decides every write. Change it only together with `write_model_tests.blood`, and plant a mistake
+  to see the model catch it.
+- Projects rely on `contract/`. `expected.jsonl` is what v1.3.5 answered: a difference is a break, unless DESIGN.md
+  says that it is meant.
+- A saved intent comes before its `do`, and evidence comes from the step's `check`. Resume depends on both.
+- Records stay readable by v1.3.5 throughout major version 1. New fields must be optional, and safe to lose.
 
 ## Production
 
@@ -16,19 +20,23 @@ Moving `v1` changes the production releases of every project that pins it. A mer
 
 ## Publish and move v1
 
-The tag must match the version in `package.json`.
+The version is in the three `package.blood` files and in `VERSION`. A test holds them together.
 
-1. Run the candidate self-test alongside candidate CI:
-   `gh workflow run ci.yml --ref main -f candidate=<full-sha>`. Both pass before
-   anything is tagged or moved.
-2. Record the current `v1` SHA for rollback:
-   `git ls-remote --tags origin refs/tags/v1`.
-3. Push a lightweight numbered tag at the candidate. When the publish workflow
-   finishes, check `release.mjs` and `SHA256SUMS` with `gh release view <tag>`,
-   and verify the download with `gh attestation verify release.mjs --repo
-   Automancer-Ltd/estate-release --source-ref refs/tags/<tag>`.
-4. Move `v1` with `git push --force origin <candidate-sha>:refs/tags/v1`, read it
-   back, then run `gh workflow run ci.yml --ref main -f published=v1`.
+1. Build and drive the candidate on every platform, alongside candidate CI:
+   `gh workflow run ci.yml --ref main -f candidate=<full-sha>`. Both pass before anything is tagged or moved.
+2. Record the current `v1` SHA for rollback: `git ls-remote --tags origin refs/tags/v1`.
+3. Push a lightweight numbered tag at the candidate. When the publish workflow finishes, check the three programs,
+   `release.mjs` and `SHA256SUMS` with `gh release view <tag>`, and verify a download with
+   `gh attestation verify <file> --repo Automancer-Ltd/estate-release --source-ref refs/tags/<tag>`.
+4. Move `v1` with `git push --force origin <candidate-sha>:refs/tags/v1`, read it back, then run
+   `gh workflow run ci.yml --ref main -f published=v1`.
 
-To roll back, push the recorded SHA to `v1` the same way, read it back and repeat
-the `published=v1` check.
+To roll back, push the recorded SHA to `v1` the same way, read it back and repeat the `published=v1` check.
+
+`SHA256SUMS` must hold only the line for `release.mjs`: installed launchers compare the whole file.
+
+## What to delete, and when
+
+`bridge/`, `release.mjs`, `SHA256SUMS`, the Node path in `release/pin.blood` and the Node version's route lock
+(`node_lock` in `keep/`) go together, in 2.0.0, once no project pins a version before 1.4.0 and no machine still has the
+shell launcher.

@@ -1,58 +1,61 @@
 # Estate Release
 
-A release command runs a project's deployment steps and records enough evidence to
-resume after a process dies. The first version uses a local file journal. It runs on
-Linux with Node.js 24 or later.
+`release` takes one commit of a project from ready to live and checked, by running steps the project wrote. If the
+machine, the terminal or the process dies at any point, the same release carries on from where it stopped, and nothing is
+sent to the provider twice.
+
+It is one small program for Linux (x86-64 and arm64) and macOS on Apple silicon. It needs nothing installed.
+
+**What it promises.** It calls a step's `do` only when that step's `check`, asked after every earlier `do` on the route
+can no longer have any effect, says that nothing was started. So two things are up to your steps: a `check` that cannot
+tell must answer pending, and a `do` should send the release ID to the provider as a request key when the provider takes
+one. [What it can and cannot know](docs/blood/DESIGN.md#what-can-be-promised) has the exact terms.
 
 ## Use it in a project
 
 Add the [release block](#configure-a-project) to `deploy.json` and make each
 configured step an executable. Start with `identify` and `plan`. Run
-`release plan` to confirm the bundle can read your checkout and the steps
+`release plan` to confirm that it can read your checkout and the steps
 return valid JSON. Then wire the remaining five [steps](#step-commands),
 including your rollback and live readback, and try the route on a test
 target. The migration step is optional.
 
 ### On a machine
 
-Install Node.js 24 or later. Copy [launcher/release](launcher/release) to a
-directory on your `PATH`, make it executable, and run `release plan` from the
-project checkout. A numbered tag or full commit SHA pins a published release.
-`v1` follows the current release when online and uses the last downloaded
-version when offline. Set `RELEASE_MACHINE_REF` to override the project's pin.
+Download the program for the machine from a [release](https://github.com/Automancer-Ltd/estate-release/releases), check
+who built it, and put it on your `PATH`:
 
-Before it caches a new bundle under `~/.cache/estate-release/<ref>/`, the
-launcher checks `SHA256SUMS` and the bundle's signed build provenance with
-`gh attestation verify`. It runs only a bundle that this repository's publish
-workflow built from the numbered tag on a GitHub-hosted runner. A bundle
-anyone else uploaded is refused with `release-provenance-unverified`, even
-when its checksum file matches. The check needs `gh` signed in with
-`gh auth login` or a `GH_TOKEN`; it runs once per version. Releases
-`v0.1.0` to `v0.3.0` predate attestations and are pinned to their known
-hashes in the launcher instead.
+```sh
+tag=v1.4.0 platform=linux-x64   # or linux-arm64, darwin-arm64
+curl -fsSLO "https://github.com/Automancer-Ltd/estate-release/releases/download/$tag/release-$platform"
+gh attestation verify "release-$platform" --repo Automancer-Ltd/estate-release \
+  --signer-workflow Automancer-Ltd/estate-release/.github/workflows/release.yml --source-ref "refs/tags/$tag"
+install -m 755 "release-$platform" ~/.local/bin/release
+```
 
-After the check passes, the launcher records the bundle's digest beside it.
-It runs a cached bundle only while the bundle still matches that digest. A
-copy cached by an older launcher has no record, so the launcher fetches and
-checks it again before running it. Offline, such a copy is refused with
-`release-assets-unavailable`; run once online to record it. A bundle started
-by an older launcher from the cache adds `"launcher": "outdated"` to its
-result and says on stderr where to get the current launcher. Replace that
-launcher with [launcher/release](launcher/release).
+Then run `release plan` from the project checkout. Whichever version is installed, it runs the one the project pins in
+`machine`: `v1` for the current release, a numbered tag, or a full commit SHA. `RELEASE_MACHINE_REF` overrides the pin.
+`v1` is looked up each time, and when GitHub cannot be reached the last version it stood for is used.
+
+A pinned version is downloaded once to `~/.cache/estate-release/`. It is kept only if `gh attestation verify` says that
+this repository's publish workflow built it from its tag on a GitHub-hosted runner; otherwise the command is refused with
+`release-provenance-unverified`. That check needs `gh` signed in with `gh auth login`, or a `GH_TOKEN`. A kept copy runs
+only while it still matches the digest that was checked.
+
+Versions before 1.4.0 are Node programs, so a project that pins one needs Node.js 24 or later. **The older shell launcher
+still works.** It runs the same program through `release.mjs`, with Node, and can be replaced at any time. A result with
+`"launcher": "outdated"` came through a launcher that does not check its cache: replace that one now.
 
 ### In a workflow
 
-Set `runs_in` to `github-actions` and install Node.js 24 in the job. The action
-uses the ref after `@` for its bundle. Use the same ref in `release.machine`.
-It checks the bundle's provenance with the job's own token, which the bundle
-and the project steps never receive.
+Set `runs_in` to `github-actions`. The action uses the program that belongs to the
+ref after `@`. Use the same ref in `release.machine`.
+It checks who built the program with the job's own token, which the project's steps
+never receive.
 
 ```yaml
 steps:
   - uses: actions/checkout@v7
-  - uses: actions/setup-node@v6
-    with:
-      node-version: 24
   - uses: Automancer-Ltd/estate-release@v1
     id: plan
     with:
@@ -93,7 +96,7 @@ towards the time to live.
 
 #### What a rehearsal proves
 
-Run rehearsal through the same launcher, on the same machine, and with the
+Run rehearsal on the same machine, and with the
 same environment as the real release. The probes prove that the configured
 steps can run there and reach their providers with the tools, credentials and
 network access available to the release. Run it again if that setup changes.
@@ -130,7 +133,7 @@ directory with mode `0600`. The usual journal locks still apply.
 | 4 | Rollback had a named failure, refused, or did not match its saved rollback point. |
 | 5 | The machine or a named step crashed. |
 | 10 | The command or step refused. Read `reason` and run the command in `next`. |
-| 75 | The journal is busy, a step exhausted its temporary retries, or a status wait timed out. |
+| 75 | The journal is busy, an earlier `do` may still be running, a step exhausted its temporary retries, or a status wait timed out. |
 
 A command rejected before execution leaves the journal untouched. A project step
 that refuses leaves the provider unchanged for that call. Its refusal is recorded
@@ -184,7 +187,7 @@ Migration and rollback default to 120 seconds each. Backoff doubles from
 `retry_delay_ms` (default 1,000 ms, allowed 10 to 5,000 ms) and caps at
 15 seconds or the remaining time, whichever is shorter. A later resume
 gets a fresh wait budget. `write_settle_ms` defaults to 20,000 ms. It sets
-the minimum wait before a check can authorise another `do`.
+the wait, from the end of a `do`, before a check can authorise another one.
 `write_attempt_limit` defaults to three `do` calls per writing step and
 release ID, including attempts that lost their reply.
 `rehearsal_max_age_seconds` defaults to 900. Set it to 0 to run probes again
@@ -277,6 +280,19 @@ on stdin, followed by a newline.
   If the reply was lost or the process died before saving it, use the release ID
   as a provider request key when supported. Return pending when the provider
   cannot distinguish a missing write from an in-flight write.
+- `do` runs under a keeper, a second process that outlives the release. If the
+  release is killed, the keeper still holds the step to its time limit and
+  saves its reply, and `resume` takes that reply up. While the call may still
+  run, nothing else on the route writes: a command waits, then exits 75 with
+  a reason such as `upload-still-running`. The wait always ends, because the
+  call is ended at its time limit.
+- When a `do` fails or runs out of time, everything it started is ended. When
+  it answers with exit 0, helpers it left running are left alone. It can see
+  one extra variable, `ESTATE_RELEASE_CALL`, which marks what it starts.
+- The machine cannot always know that an earlier `do` has ended: the journal
+  came from another machine, the machine restarted, or the keeper was killed.
+  Then it waits out that call's full time limit and the settle time before it
+  writes again.
 - After issuing `do`, the machine treats a “not started” check as pending
   during the settle window. It can issue another `do` only after that window
   and below the configured limit. If the window has passed and the check still
@@ -414,6 +430,8 @@ The machine writes one record per release ID under `.release-records/` or
 `RELEASE_JOURNAL_DIR`. The sequence advances with every saved transition
 and every checkpoint around `do`. `status --route ROUTE` reads the newest
 created record for that route across release IDs in the directory.
+Hidden files beside the records hold locks and the replies of running calls.
+Leave them there, and do not copy them to another machine.
 Keep the directory on the same host for fleet resumes and use one journal
 directory for the same route. Resume from a checkout of the recorded commit.
 The file-backed stage records admission as `file-only`. Route ownership is local
@@ -423,7 +441,7 @@ path. The verifier appends stdout and stderr to `<release-id>.verify.log` in
 the journal directory with mode `0600`. Use `status ID` to read the saved
 verification or rollback result.
 
-In GitHub Actions, use the composite action on a Linux runner with Node 24.
+In GitHub Actions, use the composite action on a Linux or Apple silicon runner.
 The action exposes `json` and `exit-code`, logs each saved move as
 `RELEASE_RECORD_JSON=`, and uploads the journal as a uniquely named
 `release-record-*` artifact even when the command fails. Set a workflow
@@ -437,50 +455,29 @@ handoff between jobs in the same run. For a later run, take the ID from the
 earlier run's URL. The action saves the updated artifact to the current run.
 You can also restore a journal yourself and pass its `record-directory`.
 
-To test a candidate before it has published assets, check out its commit
-into the disposable consumer's workspace, build `dist/release.mjs` there,
-then point a local `uses: ./path/to/estate-release` step at that checkout.
-For this repository's release, `gh workflow run ci.yml --ref main -f
-candidate=<full-candidate-sha>` runs the maintained disposable consumer. It
-checks out that exact candidate, builds it, and exercises plan, ship, verify
-and recovery against a separate fake project. Start it as soon as the candidate
-exists, in parallel with candidate CI. Both must pass before `v1` moves. The
-tagged release still runs its own tests and publishes an attested bundle.
+A runner that dies before its artifact is uploaded takes the journal with it.
+The log keeps every saved record, but a new `ship` then has only `check` to
+tell it what the lost one did.
 
-To check a published pin, dispatch the same workflow with `published=<ref>`
-instead of `candidate`, where the ref is `v1`, a numbered tag such as
-`v1.3.0`, or the full commit SHA of a published release. A `uses:` step
-cannot take an expression for its ref, so the job cannot point the action at
-a dispatch input. Instead it checks out that ref and runs its own
-`launcher/release` against a disposable fake project pinned to the same ref,
-the same fallback the action takes when its checkout has no
-`dist/release.mjs`. It exercises plan, ship, verify, a refused ship and
-resume, then compares the cached bundle's digest with the published attested
-`release.mjs` and `SHA256SUMS` and proves a tampered cache entry is replaced.
-Pins whose launcher predates the verified-cache digest (before `v1.3.0`) run
-the same release flow but skip the tamper check with a notice. Use this
-dispatch instead of a throwaway `consumer/*` branch.
+## Go back to an earlier version
 
-## Develop and publish
+Set `machine` to the earlier tag, or `uses:` in a workflow. Versions within major version 1 read each other's records, so
+this works part-way through a release too: stop the command, then
+`RELEASE_MACHINE_REF=v1.3.5 release resume ID`. If a `do` is still running, the earlier version answers
+`release-journal-busy` until it ends. If its keeper was killed as well, wait out the step's time limit first.
 
-- `pnpm install --frozen-lockfile` installs pinned dependencies.
-- `pnpm check` runs the Effect TypeScript checker and lint.
-- `pnpm test` runs model, store, and process recovery tests against a fake project.
-- `pnpm build` creates the self-contained `dist/release.mjs`.
-- `pnpm dev plan` runs the source CLI. For a different project, run
-  `node /path/to/estate-release/src/cli.ts plan` from its checkout.
+## Develop
 
-- `launcher/test.sh` exercises the launcher without a network. It alone uses
-  `ESTATE_RELEASE_TEST_ASSETS` to supply assets from a local directory.
-  A stand-in `gh` refuses forged bundles there, so the provenance check
-  still runs.
-- Workflows and the action pin every external action to a full commit SHA,
-  with the version in a comment. The publish job holds release and signing
-  permissions, so a moved upstream tag must not change what it runs.
+The program is written in [Blood](https://blood-lang.org) and pinned to one compiler in `workspace.blood`.
 
-The bundle records the version from `package.json`. The publish workflow
-requires the numbered tag to match that version with a `v` prefix. Records
-from releases through `v0.3.0` were stamped `1.0.0` and remain compatible
-with bundles on major version 1.
+- `blood check`, `blood lint` and `blood test` check it. The tests hold a model of every order of events around a write,
+  and a simulated release that is cut at every disk operation.
+- `blood build release.main --release -o dist/release` builds the program, and
+  `blood build trial.main --release -o dist/trial` the one that tries it from outside.
+- `dist/trial check "$PWD/dist/release"` plays the commands in [scenarios.json](contract/scenarios.json) and compares
+  every answer with what v1.3.5 gave. `ONLY=verify` picks scenarios by name.
+- `dist/trial kill "$PWD/dist/release"` kills real releases, keepers and steps at every stage and carries them on. Add
+  `-- node /path/to/v1.3.5/release.mjs` to carry them on with another version.
 
-See [AGENTS.md](AGENTS.md#publish-and-move-v1) for the release procedure.
+[contract.json](contract/contract.json) lists every result field, reason, state and limit. See
+[AGENTS.md](AGENTS.md) for how to publish.
