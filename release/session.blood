@@ -213,7 +213,7 @@ priv fn Session.take_route(s: Session, p: Project) -> Held needs { Working } fai
     }
 }
 
-priv fn Session.release(mut s: Session, command: Command, saved: Option<Record>, p: Project, mut acked: bool) -> Answered
+pub fn Session.release(mut s: Session, command: Command, saved: Option<Record>, p: Project, mut acked: bool) -> Answered
     needs { Working } fails { Refusal, Busy, StillRunning, Unreadable, std.sys.IoError } {
     let on_github = p.config.runs_in is .GithubActions
     if s.journal.github != on_github { fail Refusal.new("wrong-run-place", if on_github { "gh workflow run --repo ${p.name}" } else { "release status" }) }

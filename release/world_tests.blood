@@ -36,8 +36,12 @@ struct Acme.State {
     check_ms: i64 = 0
     /// The artifact was built from another commit.
     wrong_artifact: bool = false
+    /// The next step hangs before it writes anything, and its keeper is gone.
+    hangs: bool = false
     /// Something a call started still runs, until it is ended.
     orphan: bool = false
+    /// `read_live` finds no service at all.
+    nothing_live: bool = false
     /// How often a keeper ended what a step had left running.
     cleared: u64 = 0
     newer_arrives: bool = false
@@ -76,10 +80,13 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "end unsure" => a.end_unsure = true,
                 "deployed elsewhere" => a.elsewhere = true,
                 "cleared up" => { a.cleared += 1; a.orphan = false },
+                "hangs" => a.hangs = true,
+                "is hanging" => { a.hangs = false; a.orphan = true },
                 "leaves an orphan" => a.orphan = true,
                 "wrong artifact" => a.wrong_artifact = true,
                 "unsaid" => a.unsaid = true,
                 "another commit is deployed" => a.mixed_up = true,
+                "nothing is live" => a.nothing_live = true,
                 "unlocked" => a.unlocked = true,
                 "somebody else deploys" => a.live = "elsewhere",
                 "newer arrives" => a.newer_arrives = true,
@@ -117,7 +124,7 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
         "plan" => say_done(true, "{\"hash\":\"${a.plan}\",\"change\":\"update\",\"schema\":\"additive\"}"),
         "migrate" => say_done(a.migrated, "{\"migrations\":[\"one\"]}"),
         "upload" => say_done(a.live == release && !release.is_empty(), "{\"deployments\":{\"web\":\"$release\"}}"),
-        "read_live" => say_done(true, if a.live.is_empty() { services(BEFORE, "first") } else { services(if a.mixed_up { BEFORE } else { commit_named(a.commit) }, if a.elsewhere { "elsewhere" } else { a.live.clone() }) }),
+        "read_live" => say_done(true, if a.nothing_live { "{\"services\":{}}" } else if a.live.is_empty() { services(BEFORE, "first") } else { services(if a.mixed_up { BEFORE } else { commit_named(a.commit) }, if a.elsewhere { "elsewhere" } else { a.live.clone() }) }),
         "verify" => say_done(true, "{\"checks\":{\"health\":\"${a.health}\"}}"),
         _ => say_done(a.rolled_back, "{\"restored\":{\"web\":\"$BEFORE\"}}"),
     }
@@ -164,6 +171,9 @@ layer Keeper.Acme: Keeper needs { Acme, Steps, std.sys.Fs, std.sys.Env, std.sys.
             if Acme.look().keeper_dies {
                 save_progress(order.journal, order.call, .Running)?
                 let _ = Acme.call(order.program, "do", release_in(order.input))
+            } else if Acme.look().hangs {
+                save_progress(order.journal, order.call, .Running)?
+                Acme.set("is hanging")
             } else if Acme.look().end_unsure {
                 let _ = Acme.call(order.program, "do", release_in(order.input))
                 save_progress(order.journal, order.call, .Ended { at: Moment.now(), ending: .Exited { code: 75, said: "" }, certain: false })?
@@ -573,8 +583,7 @@ test "a rollback writes only once an unseen upload can no longer land" {
 test "an orphan of this step or an earlier one is waited for until its limit, and then ended" {
     provide { World } {
         set_up()?
-        Acme.set("keeper dies")
-        Acme.set("leaves an orphan")
+        Acme.set("hangs")
         let from = Moment.now()
         let _ = command(["ship"])
         assert carry_on().output.state == "live" && !Acme.look().orphan && Moment.now().after(from) >= 60_000
@@ -690,12 +699,15 @@ test "a release is verified by one command at a time" {
         set_up()?
         let _ = command(["ship"])
         let r = saved(saved_id() ?? "")?
+        assert r.ask(.Verify, Moment.now())
         let j = Journal { dir: JOURNAL, github: true }
+        j.save(r)?
         let other = j.hold(j.verify_key(r.id))?
         defer Held.release(move other)
+        let asked = Acme.look().calls.len()
         let s = session_for(["verify", r.id.clone()])
         let refused = try { s.verify(the_project()?, r)?; false } catch { Busy {} => true, _ => ? }
-        assert refused
+        assert refused && Acme.look().calls.len() == asked
     }
 }
 
@@ -755,6 +767,29 @@ test "supersede frees the route only once the failed write can no longer land" {
         // What is live is at the failed commit itself, so this is refused, but not before the wait.
         assert command(["supersede", id]).output.reason == .Some("live-not-a-descendant")
         assert Moment.now().after(failed_at) >= 19_000
+    }
+}
+
+test "supersede refuses when it cannot see what is live" {
+    provide { World } {
+        set_up()?
+        Acme.set("upload fails")
+        let _ = command(["ship"])
+        Acme.set("nothing is live")
+        assert command(["supersede", saved_id() ?? ""]).output.reason == .Some("live-state-unreadable")
+    }
+}
+
+test "a command goes on from what the record says once it has the route, not from before" {
+    provide { World } {
+        set_up()?
+        let _ = command(["ship"])
+        let before = saved(saved_id() ?? "")?
+        // While this command waits for the route, another one verifies the release.
+        assert command(["verify", before.id.clone()]).output.state == "verified"
+        let s = session_for(["rollback", before.id.clone()])
+        let acked = false
+        assert s.release(.Rollback { id: .Some(before.id.clone()), detach: false }, .Some(before), the_project()?, mut acked)?.output.state == "rolledBack"
     }
 }
 
@@ -819,8 +854,9 @@ test "only one of two commands can move a release from the same place" {
         // A verification that starts from an old copy stops as well.
         let s = session_for(["verify", stale.id.clone()])
         let p = the_project()?
+        let asked = Acme.look().calls.len()
         let stopped = try { s.verify(p, stale)?; false } catch { Busy {} => true, _ => ? }
-        assert stopped
+        assert stopped && Acme.look().calls.len() == asked
         // And so does a detached worker whose release has moved on without it.
         let w = session_for(["resume", stale.id.clone()])
         w.worker = .Some(Worker { id: stale.id.clone(), seq: stale.seq })

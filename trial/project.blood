@@ -39,6 +39,8 @@ fn Project.make(m: Machine, name: str, program: Vec<str>, github: bool, release:
     std.sys.write_text("$dir/detach", "#!/bin/sh\necho launched >> launched.log\nexec \"$$@\"\n")?
     make_executable("$dir/notify")?
     make_executable("$dir/detach")?
+    std.sys.write_text("$dir/broken-detach", "#!/bin/sh\necho launched >> launched.log\nexit 1\n")?
+    make_executable("$dir/broken-detach")?
     let place = if github { "github-actions" } else { "fleet" }
     let extra = if release.is_empty() { "" } else { ",$release" }
     let block = "\"machine\":\"v1\",\"route\":\"acme/web:test\",\"runs_in\":\"$place\",\"verify_minutes\":1,\"step_timeout_seconds\":3,\"retry_delay_ms\":25,\"write_settle_ms\":300$extra"

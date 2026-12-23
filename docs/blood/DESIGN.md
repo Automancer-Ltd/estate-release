@@ -209,7 +209,7 @@ in both directions.
 
 | Promise | How | Result |
 |---|---|---|
-| P1: no write twice, beside another, or after a later one | Model check of an upload, its rollback and the next release's upload on one route, with kills, power cuts, failed saves, lost and late requests, late and hung keepers, hidden orphans, a moved journal and the Node version | Proved in four worlds, about 2.6 million states |
+| P1: no write twice, beside another, or after a later one | Model check of an upload, its rollback and the next release's upload on one route, with kills, power cuts, failed saves, lost and late requests, late and hung keepers, hidden orphans, a moved journal and the Node version | Proved in four worlds, about 2.3 million states |
 | Every release finishes or stops by name | The same model, checked for progress | Proved |
 | P1, D1: a crash at any point | A simulated ship cut before and after every one of its 199 disk operations, then resumed. The real keeper runs in it | 796 power cuts, none wrong |
 | P1: a failing disk | 250 ships, each with one failed disk operation | None wrote unrecorded |
@@ -217,9 +217,9 @@ in both directions.
 | P2, P3, P4 | Model check that drives `release/journey` itself, with a planted mistake | Proved over 149 places |
 | P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 62 of 62 |
 | Going back and forth | `trial kill` with v1.3.5 finishing what this began, and the other way round | 40 of 40, 33 of 33 |
-| The contract | `trial check`: 114 scenarios, compared with what v1.3.5 answered | 114 of 114 |
+| The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115 |
 | P6 | Properties: no listed value survives in any form, split at any byte | 900 random cases |
-| P8 | The launcher against a made-up GitHub and forged programs; then against the real `v1` | Refused, and 114 of 114 |
+| P8 | The launcher against a made-up GitHub and forged programs; then against the real `v1` | Refused, and 115 of 115 |
 | D2 | Real records in 24 states, byte for byte, and records that only hold a count | Same bytes |
 
 v1.3.5 fails five of the 33 kills it can be put through, all of them orphans that write twice or after a rollback.
@@ -239,7 +239,7 @@ It does **not** run the code around them, and its copy of that code proves nothi
 | Who may touch the route (`release/session`, `release/journal`) | The simulated world and the scenarios |
 
 Every guard in `write`, `watch`, `call`, `steps`, `drive`, `journal`, `session` and `journey` that protects P1 to P5 has
-been taken out, one at a time, to see something fail: PLANTS mistakes in all. A new guard needs the same.
+been taken out, one at a time, to see something fail: 119 mistakes in all. A new guard needs the same.
 
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
 within the settle time, and an orphan that nobody can find ends by its time limit.
@@ -297,7 +297,7 @@ proof is skipped if it has already passed for exactly the code it protects.
 | Tests on the simulated world, disk and clock | P1 to P8 around the rules: saving, locks, who may write, records, credentials, pins | Always | Yes | Yes |
 | Model of the writes (`@tag("model")`) | P1, P5 and an end by name, in any order of events | When its code changed | Yes | Yes |
 | Model of the journey | P2, P4 | Always | Yes | Yes |
-| `trial check`, 114 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
+| `trial check`, 115 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
 | `trial kill`, 62 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
 | The action, in one job | W2, W3 | When its code changed | No, only GitHub can | |
 | The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Linux x86-64 |

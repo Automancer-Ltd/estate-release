@@ -111,6 +111,7 @@
   {"name": "fleet: ship, then checks after live", "github": false, "release": {"pass_env": ["ACME_TOKEN"], "pass_env_prefixes": ["ACME_FLEET_"]}, "runs": [{"args": ["ship"], "until": "verified", "controls": {"show_env": true}}, {"args": ["status"]}]},
   {"name": "fleet: detached ship", "github": false, "runs": [{"args": ["ship", "--detach"], "until": "verified"}, {"args": ["status"]}, {"args": ["rollback", "--detach"], "until": "rolledBack"}, {"args": ["status", "@1"]}]},
   {"name": "fleet: detached ship that cannot start", "github": false, "runs": [{"args": ["ship"], "controls": {"behaviour": {"uploading": "failed with a reason"}}}, {"args": ["ship", "--detach"]}]},
+  {"name": "fleet: a detach hook that starts nothing", "github": false, "release": {"detach": "broken-detach"}, "runs": [{"args": ["ship", "--detach"]}]},
   {"name": "fleet: a detach hook", "github": false, "release": {"detach": "detach"}, "runs": [{"args": ["ship"], "until": "verified"}, {"args": ["rollback", "--detach"], "until": "rolledBack"}]},
   {"name": "fleet: wrong place", "github": false, "release": {"runs_in": "github-actions"}, "runs": [{"args": ["ship"]}]}
 ]
