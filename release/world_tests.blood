@@ -446,12 +446,12 @@ test "only one of two commands can move a release from the same place" {
         j.save(first)?
         let second = stale.clone()
         second.touch(Moment.now())
-        let refused = try { j.save(second)?; false } catch { Busy {} => true, _ => false }
+        let refused = try { j.save(second)?; false } catch { Busy {} => true, _ => ? }
         assert refused
         // A verification that starts from an old copy stops as well.
         let s = session_for(["verify", stale.id.clone()])
         let p = the_project()?
-        let stopped = try { s.verify(p, stale)?; false } catch { Busy {} => true, _ => false }
+        let stopped = try { s.verify(p, stale)?; false } catch { Busy {} => true, _ => ? }
         assert stopped
         // And so does a detached worker whose release has moved on without it.
         let w = session_for(["resume", stale.id.clone()])

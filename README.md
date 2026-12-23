@@ -472,8 +472,13 @@ The program is written in [Blood](https://blood-lang.org) and pinned to one comp
 
 - `blood check`, `blood lint` and `blood test` check it. The tests hold a model of every order of events around a write,
   and a simulated release that is cut at every disk operation.
-- `blood build release.main --release -o dist/release` builds the program, and
-  `blood build trial.main --release -o dist/trial` the one that tries it from outside.
+- `blood build release.main --release -o dist/release` builds the program for this machine, and
+  `blood build trial.main --dev -o dist/trial` the one that tries it from outside.
+- To build what is published, on Linux: install `musl-dev` and `lld`, and run
+  `BLOOD_CPU=generic blood build release.main --release --target x86_64-unknown-linux-musl -o dist/release`
+  (`aarch64-unknown-linux-musl` on arm64). That is one static file for any distribution and any processor of its kind.
+  Without root, unpack the `musl-dev` package anywhere and point `BLOOD_MUSL_SYSROOT` at the folder that holds its
+  `usr`. On a Mac, `BLOOD_CPU=generic` with the plain command is the published build.
 - `dist/trial check "$PWD/dist/release"` plays the commands in [scenarios.json](contract/scenarios.json) and compares
   every answer with what v1.3.5 gave. `ONLY=verify` picks scenarios by name.
 - `dist/trial kill "$PWD/dist/release"` kills real releases, keepers and steps at every stage and carries them on. Add

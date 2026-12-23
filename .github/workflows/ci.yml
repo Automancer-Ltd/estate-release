@@ -32,6 +32,8 @@ jobs:
       actions: read
     env:
       BLOOD_CPU: generic
+      # The models are the slowest tests, and a small runner needs longer than the usual limit.
+      BLOOD_TEST_TIMEOUT_MS: "240000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,11 +85,122 @@ jobs:
           jq -e '.state == "live"' <<< "$SHIP"
           jq -e --argjson ship "$SHIP" '.state == "verified" and .release == $ship.release' <<< "$VERIFY"
 
+  # A candidate is tried before it is tagged. Nothing below can write to the repository: the token
+  # only reads, there are no secrets, and publishing lives in `release.yml`, which only a tag starts.
   candidate:
     if: github.event_name == 'workflow_dispatch' && inputs.candidate != ''
     uses: ./.github/workflows/build.yml
     with:
       ref: ${{ inputs.candidate }}
+
+  # The action as a project uses it. This job ships twice: once to live, and once with an upload
+  # that the provider accepts and the step then reports as failed.
+  candidate-ship:
+    needs: candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      live: ${{ steps.live.outputs.json }}
+      failed: ${{ steps.failed.outputs.json }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{program,trial}-linux-x64"
+          path: dist
+          merge-multiple: true
+      # The action uses the program it finds here instead of a published one.
+      - run: mv dist/release-linux-x64 dist/release && chmod +x dist/release dist/trial
+      - run: |
+          dist/trial project live
+          dist/trial project failing
+          echo '{"behaviour":{"uploading":"failed readback"}}' > failing/controls.json
+      - uses: ./
+        id: live
+        with: { command: ship, project-directory: live, record-directory: live/.release-records }
+      - uses: ./
+        id: failed
+        continue-on-error: true
+        with: { command: ship, project-directory: failing, record-directory: failing/.release-records }
+      - name: Check both answers
+        env:
+          LIVE: ${{ steps.live.outputs.json }}
+          FAILED: ${{ steps.failed.outputs.json }}
+          CODES: ${{ steps.live.outputs.exit-code }} ${{ steps.failed.outputs.exit-code }} ${{ steps.failed.outcome }}
+        run: |
+          [[ "$CODES" == '0 1 failure' ]]
+          jq -e '.state == "live"' <<< "$LIVE"
+          jq -e '.state == "failed" and .failedAt == "uploading"' <<< "$FAILED"
+      # The two projects stand for a repository and a provider, which outlive a job. Their journals
+      # stay behind.
+      - run: tar -cf projects.tar --exclude=.release-records live failing
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: made-up-projects
+          path: projects.tar
+          if-no-files-found: error
+
+  # Another machine, with nothing of the first one's journal but what the action uploaded.
+  candidate-continue:
+    needs: candidate-ship
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{program,trial}-linux-x64"
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: made-up-projects
+      - run: |
+          mv dist/release-linux-x64 dist/release && chmod +x dist/release dist/trial
+          tar -xf projects.tar
+          echo '{}' > failing/controls.json
+          test ! -e live/.release-records && test ! -e failing/.release-records
+      - uses: ./
+        id: verify
+        with:
+          command: verify
+          release-id: ${{ fromJSON(needs.candidate-ship.outputs.live).release }}
+          project-directory: live
+          record-directory: live/.release-records
+          record-run-id: ${{ github.run_id }}
+      - uses: ./
+        id: resume
+        with:
+          command: resume
+          release-id: ${{ fromJSON(needs.candidate-ship.outputs.failed).release }}
+          project-directory: failing
+          record-directory: failing/.release-records
+          record-run-id: ${{ github.run_id }}
+      - name: Check that both carried on, and that nothing was written twice
+        env:
+          LIVE: ${{ needs.candidate-ship.outputs.live }}
+          FAILED: ${{ needs.candidate-ship.outputs.failed }}
+          VERIFY: ${{ steps.verify.outputs.json }}
+          RESUME: ${{ steps.resume.outputs.json }}
+          CODES: ${{ steps.verify.outputs.exit-code }} ${{ steps.resume.outputs.exit-code }}
+        run: |
+          [[ "$CODES" == '0 0' ]]
+          jq -e --argjson before "$LIVE" '.state == "verified" and .release == $before.release' <<< "$VERIFY"
+          jq -e --argjson before "$FAILED" '.state == "live" and .release == $before.release' <<< "$RESUME"
+          for project in live failing; do
+            [[ "$(cut -d' ' -f1 "$project/writes.log" | tr '\n' ' ')" == 'migrate upload ' ]]
+          done
 
   # Runs a published version the way a machine does: the launcher finds it, checks who built it,
   # keeps it and becomes it. Then every scenario runs through that.
@@ -122,7 +235,7 @@ jobs:
         run: |
           plan() { RELEASE_MACHINE_REF="$PIN" ESTATE_RELEASE_GH_TOKEN="$GH_TOKEN" "$GITHUB_WORKSPACE/dist/release" plan; }
           GITHUB_ACTIONS=true plan | jq -e '.state == "planned"'
-          kept=$(ls "$HOME"/.cache/estate-release/v*/release "$HOME"/.cache/estate-release/v*/release.mjs 2>/dev/null | head -1)
+          kept=$(find "$HOME/.cache/estate-release" -path '*/v*' \( -name release -o -name release.mjs \) | head -1)
           genuine=$(sha256sum < "$kept")
           printf 'echo CHANGED; exit 42\n' > "$kept"
           GITHUB_ACTIONS=true plan | jq -e '.state == "planned"'

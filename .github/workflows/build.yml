@@ -27,6 +27,8 @@ jobs:
     env:
       # Any processor, not only one as new as the runner's.
       BLOOD_CPU: generic
+      # The models are the slowest tests, and a small runner needs longer than the usual limit.
+      BLOOD_TEST_TIMEOUT_MS: "240000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,4 +49,11 @@ jobs:
         with:
           name: program-${{ matrix.platform }}
           path: dist/release-${{ matrix.platform }}
+          if-no-files-found: error
+      # For the candidate's trial of the action. Never published.
+      - if: matrix.platform == 'linux-x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-linux-x64
+          path: dist/trial
           if-no-files-found: error

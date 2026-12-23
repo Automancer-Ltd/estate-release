@@ -6,8 +6,9 @@ protocol, and [DESIGN.md](docs/blood/DESIGN.md) says why a write is made the way
 
 The repository is public, so keep client details and credentials out of it.
 
-- `release/write.blood` decides every write. Change it only together with `write_model_tests.blood`, and plant a mistake
-  to see the model catch it.
+- `release/write.blood` decides every write, and `release/watch.blood` what may be known of an earlier one. The model in
+  `write_model_tests.blood` runs both. A guard belongs in one of them, or needs a test of its own: remove it, and see
+  something fail.
 - Projects rely on `contract/`. `expected.jsonl` is what v1.3.5 answered: a difference is a break, unless DESIGN.md
   says that it is meant.
 - A saved intent comes before its `do`, and evidence comes from the step's `check`. Resume depends on both.
@@ -22,8 +23,9 @@ Moving `v1` changes the production releases of every project that pins it. A mer
 
 The version is in the three `package.blood` files and in `VERSION`. A test holds them together.
 
-1. Build and drive the candidate on every platform, alongside candidate CI:
-   `gh workflow run ci.yml --ref main -f candidate=<full-sha>`. Both pass before anything is tagged or moved.
+1. Build and drive the candidate on every platform, and use its action across two jobs, alongside candidate CI:
+   `gh workflow run ci.yml --ref main -f candidate=<full-sha>`. Both pass before anything is tagged or moved. This run
+   only reads: it holds no secret and cannot publish.
 2. Record the current `v1` SHA for rollback: `git ls-remote --tags origin refs/tags/v1`.
 3. Push a lightweight numbered tag at the candidate. When the publish workflow finishes, check the three programs,
    `release.mjs` and `SHA256SUMS` with `gh release view <tag>`, and verify a download with

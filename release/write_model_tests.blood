@@ -97,6 +97,8 @@ enum Rule {
 struct Writes {
     rule: Rule = .Sound
     faults: u8 = 2
+    /// The Node version takes turns on the same journal.
+    node: bool = true
     /// The time limit of a call, in ticks. The settle time is one.
     limit: u8 = 1
     /// Keepers hang for ever: only a release can end their calls.
@@ -132,8 +134,9 @@ fn Side.until(s: Side) -> i64 { NOW + s.left.to_i64() - s.over.to_i64() }
 fn Side.look(s: Side) -> (Fate, Side) {
     let j = judge(Facts {
         now: NOW, until: s.until(), word: s.word(), here: !s.away
-        lock: if s.alive() && (s.keeper || !s.hidden) { .Held } else { .Free }
-        survivors: s.alive() && !s.hidden
+        // Elsewhere, a copied lock file is free and none of the call's processes can be seen.
+        lock: if !s.away && s.alive() && (s.keeper || !s.hidden) { .Held } else { .Free }
+        survivors: !s.away && s.alive() && !s.hidden
         looked: if s.looked is .Some(n) { .Some(NOW - n.to_i64()) } else { .None }
     })
     let after = s
@@ -278,7 +281,7 @@ impl verify.Model<Route, Event> for Writes {
             .NodeWrites => {
                 // Node waits for a keeper, and an operator waits out an orphan it cannot see.
                 let s = r.a
-                if !(r.run is .Down) || r.b.started > 0 || r.b.finished || r.c.started > 0 || s.finished || s.started >= 2 { return .None }
+                if !m.node || !(r.run is .Down) || r.b.started > 0 || r.b.finished || r.c.started > 0 || s.finished || s.started >= 2 { return .None }
                 if s.may_land() || s.proc is .Prepared || s.request is .Seen || (s.started > 0 && s.elapsed(m) < 1) { return .None }
                 .Some(Route { a: Side { started: s.started + 1, proc: .Running, away: true, left: m.limit }, ..r })
             },
@@ -458,18 +461,19 @@ fn story(proof: verify.Proof<Event>) -> str {
     told.replace("Event.", "")
 }
 
-test "no write lands twice, beside another or after a later one, whatever is killed" {
-    let whole = explored(Writes {})
+/// Proves that nothing lands twice, beside another write or after a later one.
+fn proved(m: Writes) needs { std.test.Asserts } {
+    let whole = explored(m)
     if whole.verdict is .Proved { stats: .Graph { states, edges, depth, .. } } { dbg("$states states, $edges moves, depth $depth") }
     dbg(story(whole.verdict))
     whole.verdict.assert_proved()
 }
 
-test "a frozen keeper is ended, and nothing lands twice" {
-    let whole = explored(Writes { frozen: true, faults: 1 })
-    dbg(story(whole.verdict))
-    whole.verdict.assert_proved()
-}
+// One question, asked of four worlds, because all of it at once takes too long to be asked often.
+test "no write lands twice, beside another or late, with two things going wrong" { proved(Writes { node: false }) }
+test "no write lands twice, beside another or late, with the Node version taking turns" { proved(Writes { faults: 1 }) }
+test "no write lands twice, beside another or late, when calls may take longer than writes settle" { proved(Writes { faults: 1, limit: 2 }) }
+test "no write lands twice, beside another or late, when a keeper hangs and has to be ended" { proved(Writes { faults: 1, frozen: true }) }
 
 test "every release finishes or stops by name once nothing more goes wrong" {
     for m in [Writes { faults: 1, prompt: true }, Writes { faults: 1, frozen: true, prompt: true }] {
@@ -479,6 +483,10 @@ test "every release finishes or stops by name once nothing more goes wrong" {
         dbg(story(lively))
         lively.assert_proved()
     }
+}
+
+test "a running call is never clear, however long ago its limit was" {
+    for confirmed in [true, false] { assert !all_clear([Call { fate: .Running(0), confirmed }], 1_000_000, PATIENCE) }
 }
 
 /// The shortest order in which a mistake does harm.
