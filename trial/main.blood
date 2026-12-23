@@ -53,5 +53,3 @@ fn check(program: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.ta
     std.sys.Stdio.write_out("${answers.len() - wrong} of ${answers.len()} scenarios answered as expected\n")?
     if wrong == 0 && answers.len() > 0 { 0 } else { 1 }
 }
-
-fn kill_all(_programs: Vec<str>, _m: Machine, _only: str) -> u8 needs { Outside } fails { std.sys.IoError } { fail std.sys.io(.Invalid, "") }
