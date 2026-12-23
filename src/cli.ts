@@ -549,7 +549,7 @@ async function startRelease(
   const retry = moveRelease(record, { type: "retry" })
   if (retry !== record) await saveRecord(s, retry)
   acknowledge(s, retry)
-  const driven = await driveRelease(s.cwd, config, retry, command === "rehearse" ? "rehearsed" : "live", next => saveRecord(s, next))
+  const driven = await driveRelease(s.cwd, config, retry, command === "rehearse" ? "rehearsed" : "live", next => saveRecord(s, next), undefined, s.directory)
   s.latest = driven
   await notifyFinal(s, driven, config)
 }
@@ -572,7 +572,7 @@ async function continueRelease(
   if (moved !== record) await saveRecord(s, moved)
   acknowledge(s, moved)
   const resumeGoal = record.context.goal === "rehearse" ? "rehearsed" : "live"
-  const driven = await driveRelease(s.cwd, config, moved, command === "resume" ? resumeGoal : "settled", next => saveRecord(s, next))
+  const driven = await driveRelease(s.cwd, config, moved, command === "resume" ? resumeGoal : "settled", next => saveRecord(s, next), undefined, s.directory)
   s.latest = driven
   if (driven.state !== "verifying") await notifyFinal(s, driven, config)
 }
@@ -632,7 +632,7 @@ async function verifyRelease(
         }
         const rollback = moveRelease(verifying, event)
         await saveRecord(s, rollback)
-        const driven = await driveRelease(s.cwd, config, rollback, "settled", next => saveRecord(s, next))
+        const driven = await driveRelease(s.cwd, config, rollback, "settled", next => saveRecord(s, next), undefined, s.directory)
         s.latest = driven
         await notifyFinal(s, driven, config)
       })
@@ -695,6 +695,11 @@ async function main() {
   const session: Session = {
     store, directory, cwd, checkout, github, worker, log, invokedAt, argv,
     latest: undefined, args: undefined, activeConfig: undefined, started: false,
+  }
+  if (argv[0] === "--keep") {
+    const { keepFromStdin } = await import("./watch.ts")
+    await keepFromStdin()
+    return
   }
   let outcome: Outcome
   try {

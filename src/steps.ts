@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import { resolve } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { Duration, Effect, Schedule, Schema } from "effect"
 import {
   Artifact, LiveEvidence, MigrationEvidence, PlanEvidence, RollbackEvidence,
@@ -7,6 +8,7 @@ import {
   type IssuedWrite, type RehearsalProbe, type ReleaseConfig, type ReleaseOutput, type ReleaseRecord, type WritingStep,
 } from "./contract.ts"
 import { lineRedactor, redactText, secretsFrom, type Secret } from "./redact.ts"
+import { callState, endCall, latestCall, liveCall, startWatcher, type Reply } from "./watch.ts"
 
 export class Refusal extends Schema.TaggedError<Refusal>()("Refusal", {
   reason: Schema.NonEmptyString,
@@ -156,7 +158,8 @@ export async function notifyRelease(
 }
 
 export function projectSteps(
-  cwd: string, config: Config, record: ReleaseRecord, saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>,
+  cwd: string, config: Config, record: ReleaseRecord,
+  saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>, journal?: string,
 ) {
   const context = record.context
   const env = stepEnvironment(config)
@@ -326,6 +329,94 @@ export function projectSteps(
     return typeof saved === "number" ? { count: saved, at: record.updatedAt } : saved
   }
 
+  // A `do` from an earlier command of this release. It has to have ended before this one writes.
+  function earlierCall(step: WritingStep, issue: IssuedWrite | undefined, deadline: number) {
+    return Effect.gen(function* () {
+      if (!journal) return undefined
+      const count = issue?.count
+        ?? (yield* Effect.promise(() => latestCall(journal, record.id, step)))
+        ?? liveCall(record.id, step)
+      if (count === undefined) return undefined
+      const seen = yield* Effect.promise(() => callState(journal, record.id, step, count))
+      // No note, but a worker marked for this step is still running. The write has not ended.
+      if (seen.kind === "clear" && liveCall(record.id, step) !== undefined) {
+        yield* Effect.promise(() => delay(Math.min(1000, Math.max(0, deadline - performance.now()))))
+        return yield* new Temporary({ reason: `${step}-still-running`, pending: true, next: `release resume ${record.id}` })
+      }
+      if (seen.kind === "clear" || seen.kind === "helper") {
+        // A finished failure is not a write to adopt. The next attempt may write again.
+        return seen.reply?.code === 0 ? seen.reply : undefined
+      }
+      const overdue = seen.until !== undefined && Date.now() >= seen.until
+      if (overdue && (yield* Effect.promise(() => endCall(journal, record.id, step, count)))) {
+        return undefined
+      }
+      // The step died, but something it started is still writing. Wait out its own time limit.
+      const wait = Math.min(deadline - performance.now(), Math.max(0, (seen.until ?? deadline) - Date.now()))
+      if (wait > 0) yield* Effect.promise(() => delay(Math.min(wait, 1000)))
+      return yield* new Temporary({ reason: `${step}-still-running`, pending: true, next: `release resume ${record.id}` })
+    })
+  }
+
+  function adopt(reply: Reply, step: Step) {
+    return Effect.gen(function* () {
+      // The watcher stops a step that does not answer within its own limit. That is a timeout.
+      if (reply.code === null) return yield* deadlineError(step)
+      const redacted = redactText(reply.output, env.secrets)
+      if (redacted.found.length > 0) {
+        process.stderr.write(`release: removed the value of ${redacted.found.join(", ")} from the ${step} step's output. `
+          + "Keep credentials out of step output.\n")
+      }
+      const line = redacted.text.replace(/\r?\n$/, "")
+      if (/[\r\n]/.test(line)) return yield* Effect.die(Error("Step wrote more than one output line"))
+      if (reply.code === 75) {
+        const diagnostic = decodeDiagnostic(line).valueOrUndefined
+        return yield* new Temporary({ reason: diagnostic?.reason ?? `${step}-temporary`, next: diagnostic?.fix })
+      }
+      if (reply.code === 10) {
+        const refusal = decodeDiagnostic(line).valueOrUndefined ?? parseRefusal(line)
+        return yield* new Refusal({ reason: refusal.reason, next: refusal.fix })
+      }
+      if (reply.code === 0) return parseOutput(line)
+      const diagnostic = decodeDiagnostic(line).valueOrUndefined
+      if (!diagnostic) parseOutput(line)
+      return yield* new StepFailure({ reason: diagnostic?.reason ?? `${step}-exit-${reply.code}`, next: diagnostic?.fix })
+    })
+  }
+
+  // Runs `do` under a watcher that outlives this command, and adopts the reply the watcher saved.
+  function watched(step: WritingStep, count: number, attempt: number, deadline: number) {
+    return Effect.gen(function* () {
+      const command = config.steps[step]
+      if (!command || !journal) return yield* call(step, "do", attempt, deadline)
+      const input = yield* stepInput(step, attempt)
+      const remaining = deadline - performance.now()
+      if (remaining <= 0) return yield* deadlineError(step)
+      yield* Effect.promise(() => startWatcher({
+        journal, release: record.id, step, count, command, input: `${input}\n`,
+        limitMs: Math.max(1, Math.round(Math.min(callTimeout, remaining))), cwd, env: env.env,
+        secretNames: env.secrets.map(secret => secret.name),
+      }))
+      while (performance.now() < deadline) {
+        const seen = yield* Effect.promise(() => callState(journal, record.id, step, count))
+        if (seen.kind === "running") {
+          yield* Effect.promise(() => delay(50))
+          continue
+        }
+        if (!seen.reply) return yield* Effect.die(Error("Step terminated by signal"))
+        return yield* adopt(seen.reply, step)
+      }
+      // The wait is over. A reply that has already arrived is still this write, so take it.
+      const grace = Date.now() + 1000
+      while (Date.now() < grace) {
+        const late = yield* Effect.promise(() => callState(journal, record.id, step, count))
+        if (late.kind !== "running" && late.reply) return yield* adopt(late.reply, step)
+        yield* Effect.promise(() => delay(50))
+      }
+      return yield* deadlineError(step)
+    })
+  }
+
   function write<K extends WritingStep>(step: K) {
     let issued = lastIssue(step)
     const settleMs = config.write_settle_ms ?? 20_000
@@ -334,6 +425,8 @@ export function projectSteps(
     const waitMs = (config.step_wait_seconds?.[step] ?? (step === "upload" ? 300 : 120)) * 1000
 
     return attemptStep(waitMs, (attempt, deadline) => Effect.gen(function* () {
+      // The earlier write, and everything it started, ends before this command writes again.
+      const carried = yield* earlierCall(step, issued, deadline)
       const before = yield* call(step, "check", attempt, deadline, { issued })
       if (before.done) return Schema.decodeUnknownSync(evidenceSchemas[step])(before.evidence)
       if (before.pending || (issued && Date.now() - Date.parse(issued.at) < settleMs)) {
@@ -343,10 +436,20 @@ export function projectSteps(
         return yield* new StepFailure({ reason: `${step}-write-not-visible` })
       }
 
+      // A saved success whose readback has not settled is the write that already happened.
+      // Once it has settled and the check still cannot see it, that attempt is spent and the next
+      // one may write. A saved failure was not returned, so this attempt writes.
+      if (carried && issued && Date.now() - Date.parse(issued.at) < settleMs) {
+        const adopted = yield* adopt(carried, step)
+        const accepted = { ...issued, evidence: adopted.evidence }
+        yield* Effect.promise(() => saveIssue(step, accepted))
+        issued = accepted
+        return yield* pending
+      }
       const request = { count: (issued?.count ?? 0) + 1, at: new Date().toISOString() }
       yield* Effect.promise(() => saveIssue(step, request))
       issued = request
-      const reply = yield* call(step, "do", attempt, deadline)
+      const reply = yield* watched(step, request.count, attempt, deadline)
 
       const accepted = { ...request, evidence: reply.evidence }
       yield* Effect.promise(() => saveIssue(step, accepted))

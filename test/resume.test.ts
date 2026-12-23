@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -80,7 +80,11 @@ async function project(t: TestContext, place: "github-actions" | "fleet" = "gith
       await writeFile(path, JSON.stringify({ ...deploy, release: { ...deploy.release, ...patch } }))
     },
     async history() {
-      return (await readFile(join(cwd, "calls.jsonl"), "utf8")).trim().split("\n").map(line => calls(line))
+      const lines = (await readFile(join(cwd, "calls.jsonl"), "utf8")).trim().split("\n")
+      // A kill can cut the step off while it is recording the call. The last line is then unfinished.
+      const parsed = lines.slice(0, -1).map(line => calls(line))
+      try { parsed.push(calls(lines.at(-1) ?? "")) } catch { /* cut mid-write */ }
+      return parsed
     },
   }
 }
@@ -1224,6 +1228,69 @@ test("supersede refuses when live is not a descendant of the failed commit", asy
   assert.equal((await app.store.read(failed.release))?.context.supersededBy, undefined)
   await app.control({})
   assert.equal(verdict(app.run("ship"), 10, "refused").reason, "resume-interrupted-release")
+})
+
+async function killDuringSlowWrite(app: Awaited<ReturnType<typeof project>>, step: "upload" | "rollback") {
+  await app.configure({ step_timeout_seconds: 30 })
+  await app.control({ slowWrite: step, verify: step === "rollback" ? "failed" : "ok" })
+  const child = spawn(process.execPath, [cli, step === "rollback" ? "rollback" : "ship",
+    ...(step === "rollback" ? [verdict(app.run("ship"), 0, "live").release ?? ""] : [])], {
+    cwd: app.cwd, env: app.env, stdio: ["ignore", "pipe", "pipe"], detached: true,
+  })
+  let shown = ""
+  child.stdout?.on("data", (chunk: Buffer) => { shown += chunk.toString() })
+  child.stderr?.on("data", (chunk: Buffer) => { shown += chunk.toString() })
+  const started = join(app.cwd, "slow-started.json")
+  for (let i = 0; i < 200; i++) {
+    try { await stat(started); break } catch { await delay(100) }
+    if (i === 199) assert.fail(`the slow write never started\n${shown.slice(-2000)}`)
+  }
+  const owner = JSON.parse(await readFile(started, "utf8")) as { owner: number }
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
+    assert.fail(`release ended before the kill\n${await readFile(join(app.cwd, "calls.jsonl"), "utf8").catch(() => "")}`)
+  }
+  // The release leads its own group. The worker the step detached leads another and survives.
+  process.kill(-child.pid, "SIGKILL")
+  const [code, signal] = await once(child, "exit")
+  const deploy = await readFile(join(app.cwd, "deploy.json"), "utf8").catch(() => "")
+  assert.equal(signal, "SIGKILL", `exit ${code} signal ${signal}\n${deploy}`)
+  void owner
+  void shown
+  let saved
+  try {
+    saved = await app.store.latest("acme/web:test")
+  } catch (error) {
+    const names = await readdir(join(app.cwd, ".release-records")).catch(() => [] as string[])
+    assert.fail(`${String(error)}\n${names.join(" ")}`)
+  }
+  assert.ok(saved)
+  return saved
+}
+
+test("a killed slow write resumes once, after the worker it started has ended", async t => {
+  const app = await project(t)
+  const saved = await killDuringSlowWrite(app, "upload")
+  assert.equal(saved.state, "uploading")
+  const before = await app.history()
+  assert.equal(before.filter(row => row.step === "upload" && row.mode === "do").length, 1)
+
+  // The worker is still writing. Resume waits until it has ended, then carries on without a second write.
+  verdict(app.run("resume", saved.id), 0, "live")
+  assert.equal((await app.history()).filter(row => row.step === "upload" && row.mode === "do").length, 1)
+  const provider = JSON.parse(await readFile(join(app.cwd, "provider.json"), "utf8")) as Record<string, unknown>
+  assert.equal(Object.entries(provider).filter(([key, value]) => key.endsWith(":upload") && value === true).length, 1)
+})
+
+test("a killed slow rollback resumes once, after the worker it started has ended", async t => {
+  const app = await project(t)
+  const saved = await killDuringSlowWrite(app, "rollback")
+  assert.equal(saved.state, "rollingBack")
+  const before = await app.history()
+  assert.equal(before.filter(row => row.step === "rollback" && row.mode === "do").length, 1)
+
+  // The worker is still writing. Resume waits until it has ended, then carries on without a second write.
+  verdict(app.run("resume", saved.id), 0, "rolledBack")
+  assert.equal((await app.history()).filter(row => row.step === "rollback" && row.mode === "do").length, 1)
 })
 
 test("supersede refuses a write whose outcome is uncertain or still pending", async t => {
