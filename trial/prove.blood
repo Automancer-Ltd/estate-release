@@ -101,6 +101,8 @@ fn prove(changed: bool, env: Vec<str>, outputs: str) -> u8 needs { Outside, std.
     // Everything a proof needs is built once. A full proof builds what would be published.
     let build = Task { name: "build", program: "blood", args: ["build", "release.main", if changed { "--dev" } else { "--release" }, "-o", "dist/release"], env: env.clone() }
     if !run_in_turn([build]) { return 1 }
+    let size = std.sys.Fs.read(program)?.len()
+    std.sys.Stdio.write_out("size    ${size / 1000} kB${if changed { ", before the optimised build" } else { "" }}\n")?
 
     let blood_env = env.clone()
     if !changed { blood_env.push("BLOOD_NO_VERDICT_CACHE=1") }
