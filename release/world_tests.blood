@@ -1,0 +1,299 @@
+/// A whole release against a made-up provider, with simulated disk, clock and processes. Nothing
+/// here waits or leaves the test, so a release can be cut at every point it touches the disk.
+namespace release
+
+priv const FOLDER: str = "/app"
+priv const JOURNAL: str = "/app/.release-records"
+priv const COMMIT: str = "1111111111111111111111111111111111111111"
+priv const BEFORE: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const DEPLOY: str = r#"{"project":"acme/web","release":{"machine":"v1","route":"acme/web:production","runs_in":"github-actions","verify_minutes":1,"steps":{"identify":"identify","plan":"plan","migrate":"migrate","upload":"upload","read_live":"read_live","verify":"verify","rollback":"rollback"}}}"#
+
+/// What the provider has received, and how it is told to behave.
+struct Acme.State {
+    /// Every `do` that reached it, as `STEP`.
+    writes: Vec<str> = []
+    migrated: bool = false
+    live: str = ""
+    /// `check` only sees a write this long after it landed, as with a real provider.
+    lag_ms: i64 = 0
+    landed_at: i64 = 0
+    rolled_back: bool = false
+    health: str = "ok"
+    plan: str = "same"
+    /// The upload's `do` answers this instead of success.
+    upload_code: u8 = 0
+    /// The keeper dies after the write and before its reply is saved.
+    keeper_dies: bool = false
+    calls: Vec<str> = []
+}
+
+service Acme {
+    fn call(step: str, mode: str, release: str) -> Ending;
+    fn set(change: str);
+    fn look() -> Acme.State;
+}
+
+layer Acme.Memory: Acme needs { std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<Acme.State>> = std.sync.Shared.new_mutex<Acme.State>(Acme.State {})
+    fn call(step: str, mode: str, release: str) -> Ending {
+        let now = Moment.now().ms
+        std.sync.Shared.with_mutex(state) { mut a => a.answer(step, mode, release, now) }
+    }
+    fn set(change: str) {
+        std.sync.Shared.with_mutex(state) { mut a =>
+            match change {
+                "unhealthy" => a.health = "failed",
+                "unsure" => a.health = "unknown",
+                "healthy" => a.health = "ok",
+                "another plan" => a.plan = "other",
+                "upload fails" => a.upload_code = 1,
+                "upload works" => a.upload_code = 0,
+                "keeper dies" => a.keeper_dies = true,
+                "slow to show" => a.lag_ms = 10_000,
+                _ => a = Acme.State {},
+            }
+        }
+    }
+    fn look() -> Acme.State { std.sync.Shared.with_mutex(state) { mut a => a.clone() } }
+}
+
+fn say_done(done: bool, evidence: str) -> Ending { .Exited { code: 0, said: "{\"done\":$done,\"evidence\":$evidence}\n" } }
+
+fn services(commit: str, deployment: str) -> str {
+    "{\"services\":{\"web\":{\"commit\":\"$commit\",\"deployment\":\"$deployment\",\"activatedAt\":\"2026-01-01T00:00:00.000Z\"}}}"
+}
+
+fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now: i64) -> Ending {
+    a.calls.push("$step $mode")
+    if mode == "do" {
+        a.writes.push(step.clone())
+        a.landed_at = now
+        match step { "migrate" => a.migrated = true, "upload" => a.live = release.clone(), _ => { a.live = ""; a.rolled_back = true } }
+        if step == "upload" && a.upload_code != 0 { return .Exited { code: a.upload_code, said: "{\"reason\":\"provider-error\",\"fix\":\"release resume\"}\n" } }
+        return say_done(true, "{\"operation\":\"${a.writes.len()}\"}")
+    }
+    if mode == "check" && now < a.landed_at + a.lag_ms { return say_done(false, "{}") }
+    match step {
+        "identify" => say_done(true, "{\"commit\":\"$COMMIT\",\"digest\":\"sha256:1\",\"location\":\"./artifact\"}"),
+        "plan" => say_done(true, "{\"hash\":\"${a.plan}\",\"change\":\"update\",\"schema\":\"additive\"}"),
+        "migrate" => say_done(a.migrated, "{\"migrations\":[\"one\"]}"),
+        "upload" => say_done(a.live == release && !release.is_empty(), "{\"deployments\":{\"web\":\"$release\"}}"),
+        "read_live" => say_done(true, if a.live.is_empty() { services(BEFORE, "first") } else { services(COMMIT, a.live) }),
+        "verify" => say_done(true, "{\"checks\":{\"health\":\"${a.health}\"}}"),
+        _ => say_done(a.rolled_back, "{\"restored\":{\"web\":\"$BEFORE\"}}"),
+    }
+}
+
+/// The release ID in a step's input.
+fn release_in(input: str) -> str {
+    let value: Option<str> = try { std.json.Cursor.new(input).field("release")?.as_str()? }
+    value ?? ""
+}
+
+layer Steps.Acme: Steps needs { Acme } {
+    fn run(program: str, argument: str, input: str, _limit_ms: u64, _environment: StepEnvironment) -> Ending { Acme.call(program, argument, release_in(input)) }
+}
+
+/// Does what [[keep_watch]] does, to the same files, without a process.
+layer Keeper.Acme: Keeper needs { Acme, std.sys.Fs, std.sys.Clock } {
+    fn run(order: Order, _environment: StepEnvironment) {
+        let _ = progress(order.journal, order.call) ?? Progress.Running
+        let started: Option<()> = try { save_progress(order.journal, order.call, .Running)? }
+        if started is .None { return }
+        let ending = Acme.call(order.program, "do", release_in(order.input))
+        if Acme.look().keeper_dies { return }
+        let _: Option<()> = try { save_progress(order.journal, order.call, .Ended { at: Moment.now(), ending, certain: true })? }
+    }
+}
+
+/// One machine where nothing outlives its keeper. Its address locks are files.
+layer keep.Keep.Quiet: keep.Keep needs { std.sys.Fs } {
+    fn here() -> str { "boot/space" }
+    fn adopt_orphans() {}
+    fn share(_fd: i32, _with_children: bool) {}
+    fn survivors(_call: str, _lock: str) -> Vec<u32> { [] }
+    fn end_all(_call: str, _lock: str) -> bool { true }
+    fn node_lock(key: str) -> Option<std.os.Fd> { try_lock("/address-${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(key)))}", .ReadWriteCreateNoFollow) ?? .None }
+    fn become(_path: str, _args: Vec<str>, _env: Vec<str>) {}
+}
+
+layer Checkout.Fixed: Checkout {
+    fn commit() -> Option<str> { .Some(COMMIT) }
+    fn origin() -> Option<str> { .None }
+    fn contains(later: str, earlier: str) -> bool { later != earlier }
+}
+
+bundle World = {
+    std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Random.Fixed, std.sys.Process.Test,
+    Acme.Memory, Steps.Acme, Keeper.Acme, keep.Keep.Quiet, Checkout.Fixed
+}
+
+fn set_up() needs { std.sys.Fs, Acme } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(FOLDER)?
+    std.sys.write_text("$FOLDER/deploy.json", DEPLOY)?
+    Acme.set("start again")
+}
+
+fn command(words: Vec<str>) -> Answered needs { Working } {
+    let s = Session {
+        folder: FOLDER, journal: Journal.at(JOURNAL, true), argv: words.clone(), started_at: Moment.now(), log: .None, worker: .None, ack: .None
+        outdated_launcher: false, latest: .None, telling: .None, command: ""
+    }
+    s.run()
+}
+
+/// The release in the journal, if one was saved.
+fn saved_id() -> Option<str> needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list(JOURNAL) ?? [] { if entry.name.starts_with("rel_") { return .Some(entry.name[0..40].clone()) } }
+    .None
+}
+
+test "a ship goes live, writes each step once, and says so" {
+    provide { World } {
+        set_up()?
+        let a = command(["ship"])
+        assert a.code == 0 && a.output.state == "live"
+        assert a.output.next == .Some("release verify ${saved_id() ?? ""}")
+        assert Acme.look().writes == ["migrate", "upload"]
+        assert command(["status"]).output.state == "live"
+    }
+}
+
+/// Carries on the way an operator would: resume what is there, or ship if nothing is.
+fn carry_on() -> Answered needs { World } {
+    let last = Answered { code: 99, output: Output.of(.None, true, .None) }
+    for _ in 0..4 {
+        last = if saved_id() is .Some(id) { command(["resume", id]) } else { command(["ship"]) }
+        if last.code == 0 { return last }
+    }
+    last
+}
+
+/// Cuts the power at one disk operation of `words`, loses what was not flushed, and carries on.
+/// Answers what went wrong, if anything did.
+fn cut_and_carry_on(words: Vec<str>, at: u64, before: bool, seed: u64) -> Option<str> needs { World } fails { std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    set_up()?
+    Acme.set("slow to show")
+    let _ = std.sim.Disk.run(.Cut { at, before })?
+    let _ = command(words)
+    let _ = std.sim.Disk.run(.CutCrash { seed })?
+    let a = carry_on()
+    let writes = Acme.look().writes
+    let where_ = "cut ${if before { "before" } else { "after" }} operation $at, seed $seed"
+    if a.code != 0 || a.output.state != "live" { return .Some("$where_: ended ${a.output.state} ${a.output.reason ?? ""}") }
+    if writes != ["migrate", "upload"] { return .Some("$where_: wrote ${std.text.join(writes, ", ")}") }
+    .None
+}
+
+test "a ship cut at any disk operation is resumed to live, and nothing is written twice" {
+    provide { World } {
+        set_up()?
+        Acme.set("slow to show")
+        let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+        let _ = command(["ship"])
+        let edges: u64 = match std.sim.Disk.run(.CutState)? { .Cut { edges, .. } => edges, _ => 0 }
+        dbg("$edges disk operations")
+        assert edges > 100
+        let wrong: Vec<str> = []
+        for at in 1..=edges {
+            for before in [true, false] {
+                for seed in [at, at + 1000] { if cut_and_carry_on(["ship"], at, before, seed)? is .Some(why) { wrong.push(why) } }
+            }
+        }
+        dbg("${wrong.len()} wrong: ${std.text.join(wrong, "; ")}")
+        assert wrong.is_empty()
+    }
+}
+
+test "a full disk or a failed flush never lets a write start unrecorded" {
+    provide { World } {
+        for eio_at in 1..=250 {
+            let _ = std.sim.Disk.run(.Reset)?
+            set_up()?
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: std.u64.MAX })
+            let _ = command(["ship"])
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: std.u64.MAX })
+            let a = carry_on()
+            assert a.output.state == "live" && Acme.look().writes == ["migrate", "upload"]
+        }
+    }
+}
+
+test "a keeper that dies after the write is not asked to write again" {
+    provide { World } {
+        set_up()?
+        Acme.set("keeper dies")
+        let a = command(["ship"])
+        assert a.output.state == "live" && Acme.look().writes == ["migrate", "upload"]
+    }
+}
+
+test "a measured failure rolls back and exits 2, and the rollback is written once" {
+    provide { World } {
+        set_up()?
+        let _ = command(["ship"])
+        Acme.set("unhealthy")
+        let id = saved_id() ?? ""
+        let a = command(["verify", id.clone()])
+        assert a.code == 2 && a.output.state == "rolledBack"
+        assert Acme.look().writes == ["migrate", "upload", "rollback"]
+        assert command(["rollback", id.clone()]).code == 2
+        assert Acme.look().writes.len() == 3
+    }
+}
+
+test "an unknown result holds, and verify can be asked again" {
+    provide { World } {
+        set_up()?
+        let _ = command(["ship"])
+        Acme.set("unsure")
+        let id = saved_id() ?? ""
+        let held = command(["verify", id.clone()])
+        assert held.code == 3 && held.output.reason == .Some("verification-unknown") && held.output.next == .Some("release verify $id")
+        Acme.set("healthy")
+        assert command(["verify", id.clone()]).output.state == "verified"
+    }
+}
+
+test "a plan that changed since the rehearsal refuses before any write" {
+    provide { World } {
+        set_up()?
+        assert command(["rehearse"]).output.state == "rehearsed"
+        assert Acme.look().writes.is_empty()
+        Acme.set("another plan")
+        let a = command(["ship"])
+        assert a.code == 10 && a.output.reason == .Some("plan-changed") && Acme.look().writes.is_empty()
+    }
+}
+
+test "a rehearsal is reused while it is fresh, and repeated once it is old" {
+    provide { World } {
+        set_up()?
+        let _ = command(["rehearse"])
+        assert command(["ship"]).output.preflight == .Some(.Reused)
+    }
+    provide { World } {
+        set_up()?
+        let _ = command(["rehearse"])
+        std.sys.Clock.TestControl.advance(std.time.seconds(901))
+        assert command(["ship"]).output.preflight == .Some(.Ran)
+    }
+}
+
+test "a failed upload blocks a new ship, and rolls back only once its call can no longer land" {
+    provide { World } {
+        set_up()?
+        Acme.set("upload fails")
+        let failed = command(["ship"])
+        assert failed.code == 1 && failed.output.reason == .Some("provider-error")
+        let blocked = command(["ship"])
+        assert blocked.code == 10 && blocked.output.reason == .Some("resume-interrupted-release")
+        let from = Moment.now()
+        let back = command(["rollback", saved_id() ?? ""])
+        assert back.code == 0 && back.output.state == "rolledBack"
+        // The upload answered with a failure, so what it sent may take the settle time to land.
+        assert Moment.now().after(from) >= 19_000
+        assert Acme.look().writes == ["migrate", "upload", "rollback"]
+    }
+}
