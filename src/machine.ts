@@ -173,12 +173,12 @@ export function moveRelease(record: Record, event: Event, now = Date.now()): Rec
 const ActorInput = Schema.Struct({ cwd: Schema.NonEmptyString, config: ReleaseConfig, record: ReleaseRecord, phase: Phase })
 
 const releaseStep = (
-  saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>, fallbackNext: string,
+  saveIssue: (step: WritingStep, issue: IssuedWrite) => Promise<void>, fallbackNext: string, journal?: string,
 ) => createEffectLogic({
   id: "releaseStep",
   schemas: { input: ActorInput },
   effect: ({ input: { cwd, config, record, phase } }) => {
-    const steps = projectSteps(cwd, config, record, saveIssue)
+    const steps = projectSteps(cwd, config, record, saveIssue, journal)
     const complete = (patch: Partial<Context>): StepEvent => ({ type: "complete", patch })
     const probeResult = (step: WritingStep | "verify", outcome: RehearsalProbe["outcome"], started: number) => ({
       ...record.context.rehearsalProbes,
@@ -301,7 +301,7 @@ export type Save = (record: Record) => Promise<void>
 
 export async function runReleaseStep(
   cwd: string, config: typeof ReleaseConfig.Type, record: Record, phase: Phase, save: Save,
-  fallbackNext = `release resume ${record.id}`,
+  fallbackNext = `release resume ${record.id}`, journal?: string,
 ) {
   const actor = releaseStep(async (step, issue) => {
     const checkpoint: Record = {
@@ -315,7 +315,7 @@ export async function runReleaseStep(
     }
     await save(checkpoint)
     record = checkpoint
-  }, fallbackNext)
+  }, fallbackNext, journal)
   const event = await Effect.runPromise(
     createEffectActor(actor, { input: { cwd, config, record, phase } }).pipe(
       Effect.flatMap(join),
@@ -343,7 +343,7 @@ export function hasIssuedWrite(record: Record) {
 
 export async function driveRelease(
   cwd: string, config: typeof ReleaseConfig.Type, record: Record, goal: "plan" | "rehearsed" | "live" | "settled", save: Save,
-  fallbackNext?: string,
+  fallbackNext?: string, journal?: string,
 ): Promise<Record> {
   const probeSteps: (WritingStep | "verify")[] = ["migrate", "upload", "rollback", "verify"]
   const probed = new Set<WritingStep | "verify">()
@@ -380,7 +380,8 @@ export async function driveRelease(
       }
       await save(record)
     }
-    const step = Schema.is(Phase)(phase) ? await runReleaseStep(cwd, config, record, phase, save, fallbackNext) : undefined
+    const step = Schema.is(Phase)(phase)
+      ? await runReleaseStep(cwd, config, record, phase, save, fallbackNext, journal) : undefined
     record = step?.record ?? record
     const probedStep = probeSteps[index]
     if (step?.event.type === "complete" && probedStep) probed.add(probedStep)

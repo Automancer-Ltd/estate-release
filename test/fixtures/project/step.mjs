@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs"
 import { basename } from "node:path"
 
@@ -151,6 +151,27 @@ if (mode === "do") {
   if (issued === 0) throw Error("Missing write checkpoint")
   if (target === "lost-before-start" && input.attempt === 1) process.exit(75)
   if (provider[flag] && !(controls.hideWrite && step === "upload")) throw Error("Duplicate write")
+  // A slow write the release can be killed during. The step starts a worker, then waits.
+  if (controls.slowWrite === step && !read("slow-started.json", false)) {
+    writeFileSync("slow-started.json", JSON.stringify({ owner: Number(process.env.ESTATE_RELEASE_OWNER) || process.ppid }))
+    const worker = spawn(process.execPath, [
+      new URL("./worker.mjs", import.meta.url).pathname, flag, input.commit, input.release,
+    ], {
+      detached: true, stdio: "ignore",
+      env: { ...process.env, ESTATE_RELEASE_CALL: process.env.ESTATE_RELEASE_CALL },
+    })
+    worker.unref()
+    setInterval(() => {}, 1000)
+    await new Promise(() => {})
+  }
+  // The step has finished, but a helper it started keeps a file open for a long time.
+  if (controls.leaveHelper === step) {
+    const helper = spawn(process.execPath, ["-e", "const fs=require('node:fs'); const fd=fs.openSync('helper-holds','a'); setInterval(()=>{},1000)"], {
+      detached: true, stdio: "ignore",
+    })
+    helper.unref()
+    writeFileSync("helper-started.json", String(helper.pid))
+  }
   provider[flag] = true
   if (step === "upload") {
     provider.live = { commit: input.commit, deployment: input.release, activatedAt: new Date().toISOString() }
@@ -163,7 +184,9 @@ if (mode === "do") {
 const killReadback = controls.killReadback && step === "upload" && mode === "check" && input.issued?.evidence?.deploymentId
 if ((killReadback || (controls.kill === state && (input.rehearsal || mode !== "check"))) && !read("crash-fired.json", false)) {
   writeFileSync("crash-fired.json", "true")
-  process.kill(process.ppid, "SIGKILL")
+  // The watcher names the release that started it. Kill that, not the watcher.
+  const owner = Number(process.env.ESTATE_RELEASE_OWNER)
+  process.kill(owner > 1 ? owner : process.ppid, "SIGKILL")
   process.exit(0)
 }
 if (target === "lost-reply" && mode === "do") process.exit(75)
