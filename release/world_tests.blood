@@ -30,6 +30,8 @@ struct Acme.State {
     end_unsure: bool = false
     /// What is live came from somewhere else: the right commit, but not what was uploaded.
     elsewhere: bool = false
+    /// The deployment is the uploaded one, but it runs another commit.
+    mixed_up: bool = false
     /// How long a `check` takes to give its answer, which holds for when it began.
     check_ms: i64 = 0
     /// How often a keeper ended what a step had left running.
@@ -71,6 +73,7 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "deployed elsewhere" => a.elsewhere = true,
                 "cleared up" => a.cleared += 1,
                 "unsaid" => a.unsaid = true,
+                "another commit is deployed" => a.mixed_up = true,
                 "unlocked" => a.unlocked = true,
                 "somebody else deploys" => a.live = "elsewhere",
                 "newer arrives" => a.newer_arrives = true,
@@ -108,7 +111,7 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
         "plan" => say_done(true, "{\"hash\":\"${a.plan}\",\"change\":\"update\",\"schema\":\"additive\"}"),
         "migrate" => say_done(a.migrated, "{\"migrations\":[\"one\"]}"),
         "upload" => say_done(a.live == release && !release.is_empty(), "{\"deployments\":{\"web\":\"$release\"}}"),
-        "read_live" => say_done(true, if a.live.is_empty() { services(BEFORE, "first") } else { services(commit_named(a.commit), if a.elsewhere { "elsewhere" } else { a.live.clone() }) }),
+        "read_live" => say_done(true, if a.live.is_empty() { services(BEFORE, "first") } else { services(if a.mixed_up { BEFORE } else { commit_named(a.commit) }, if a.elsewhere { "elsewhere" } else { a.live.clone() }) }),
         "verify" => say_done(true, "{\"checks\":{\"health\":\"${a.health}\"}}"),
         _ => say_done(a.rolled_back, "{\"restored\":{\"web\":\"$BEFORE\"}}"),
     }
@@ -250,6 +253,15 @@ fn carry_on() -> Answered needs { World } {
     last
 }
 
+/// A call's lock is made before its intent is saved, and removed once the record holds its end.
+fn forgotten_too_soon(id: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let r = saved(id)?
+    for step in [WritingStep.Migrate, .Upload] {
+        if r.issue(step) is .Some(i) && i.ended is .None && !std.sys.Fs.exists(lock_of(JOURNAL, call_name(id, step, i.count)))? { return true }
+    }
+    false
+}
+
 /// Cuts the power at one disk operation of `words`, loses what was not flushed, and carries on.
 /// Answers what went wrong, if anything did.
 fn cut_and_carry_on(words: Vec<str>, at: u64, before: bool, seed: u64) -> Option<str> needs { World } fails { std.sys.IoError } {
@@ -259,13 +271,14 @@ fn cut_and_carry_on(words: Vec<str>, at: u64, before: bool, seed: u64) -> Option
     let _ = std.sim.Disk.run(.Cut { at, before })?
     let _ = command(words)
     let _ = std.sim.Disk.run(.CutCrash { seed })?
+    let where_ = "cut ${if before { "before" } else { "after" }} operation $at, seed $seed"
+    if saved_id() is .Some(id) && (forgotten_too_soon(id) ?? false) { return .Some("$where_: forgot a call before the record had its end") }
     let replied: Vec<WritingStep> = []
     if saved_id() is .Some(id) {
         for step in [WritingStep.Migrate, .Upload] { if heard_from(JOURNAL, call_name(id, step, 1)) is .Some(_) { replied.push(step) } }
     }
     let a = carry_on()
     let writes = Acme.look().writes
-    let where_ = "cut ${if before { "before" } else { "after" }} operation $at, seed $seed"
     if a.code != 0 || a.output.state != "live" { return .Some("$where_: ended ${a.output.state} ${a.output.reason ?? ""}") }
     if writes != ["migrate", "upload"] { return .Some("$where_: wrote ${std.text.join(writes, ", ")}") }
     let r: Option<Record> = try { saved(saved_id() ?? "")? }
@@ -406,10 +419,12 @@ test "a keeper says that it starts and holds its call's lock while the step runs
 }
 
 test "a release is live only once what it uploaded is what is live" {
-    provide { World } {
-        set_up()?
-        Acme.set("deployed elsewhere")
-        assert command(["ship"]).output.state == "failed" && saved(saved_id() ?? "")?.context.failure is .Some(f) && f.at is .Promoting
+    for mistake in ["deployed elsewhere", "another commit is deployed"] {
+        provide { World } {
+            set_up()?
+            Acme.set(mistake)
+            assert command(["ship"]).output.state == "failed" && saved(saved_id() ?? "")?.context.failure is .Some(f) && f.at is .Promoting
+        }
     }
 }
 
@@ -563,6 +578,40 @@ test "a release of another major version is not taken up" {
         let _ = command(["rehearse"])
         let id = rewrite({ mut r => r.machine_version = "2.0.0" })?
         assert command(["resume", id]).output.reason == .Some("incompatible-machine-version")
+    }
+}
+
+test "a new ship does not start past one that was killed while writing" {
+    provide { World } {
+        set_up()?
+        Acme.set("upload fails")
+        let _ = command(["ship"])
+        // As a kill leaves it: in the middle of the write, and with no failure to say so.
+        let id = rewrite({ mut r => { r.state = .Doing(.Uploading); r.context.failure = .None } })?
+        let a = command(["ship"])
+        assert a.output.reason == .Some("resume-interrupted-release") && a.output.next == .Some("release resume $id")
+    }
+}
+
+test "what an earlier rehearsal tried is forgotten when it is tried again" {
+    provide { World } {
+        set_up()?
+        let _ = command(["rehearse"])
+        let r = saved(saved_id() ?? "")?
+        assert r.context.rehearsal_probes is .Some(_) && r.ask(.RefreshProbes, Moment.now()) && r.context.rehearsal_probes is .None
+    }
+}
+
+test "a step that failed its rehearsal is tried again before anything is written" {
+    provide { World } {
+        set_up()?
+        let _ = command(["rehearse"])
+        let _ = rewrite({ mut r =>
+            if r.context.rehearsal_probes is .Some(tried) && tried.upload is .Some(old) {
+                r.context.rehearsal_probes = .Some(Probes { upload: .Some(Probe { outcome: .Failed, ..old }), ..tried })
+            }
+        })?
+        assert command(["ship"]).output.preflight == .Some(.Ran)
     }
 }
 

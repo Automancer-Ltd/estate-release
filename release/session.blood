@@ -377,10 +377,10 @@ priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<
     if !conclusive { fail Refusal.new("not-a-conclusive-write-failure", here) }
     if !(writer is .Some(w) && w.id == r.id) { fail Refusal.new("not-the-latest-writer", "release status") }
     let site = s.site(p, .None, here)
-    // Freeing the route lets another release write, so every call on it must be clear first.
+    // Freeing the route lets another release write, so every call on it must be clear first. None can
+    // still be running: this release waited for all of them before it wrote, and its own has ended.
     let until = std.sys.Clock.now() + p.config.waits().upload * 1_000_000_000
     while site.unclear_call(r)? is .Some(step) {
-        let _ = site.end_overdue_call()?
         if std.sys.Clock.now() >= until { fail StillRunning { step } }
         std.sys.Clock.sleep(std.time.millis(200))
     }

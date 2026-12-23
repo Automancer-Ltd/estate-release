@@ -254,8 +254,8 @@ Each of these would have been built in otherwise:
 4. A release waiting for its own keeper waited for ever if that keeper hung.
 5. A `check` that kept answering pending, because its own `do` hung, was never recognised as overdue.
 
-Taking the guards out one at a time found two more: `supersede` waited for an overdue orphan instead of ending it, and a
-process that could not be ended was written down as gone. Now it still counts as running, and the command stops by name.
+Taking the guards out one at a time found one more: a process that could not be ended was written down as gone. Now it
+still counts as running, and the command stops by name.
 
 ### Not shown
 

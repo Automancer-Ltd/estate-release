@@ -29,6 +29,17 @@ test "no input can add an output or change one" {
     }
 }
 
+test "a result that names no valid release cannot add an output either" {
+    provide { std.sys.Env.Test } {
+        for v in [("COMMAND", "status"), ("RELEASE_ID", "x\njournal=/etc"), ("GITHUB_WORKSPACE", "/work"), ("RECORD_DIRECTORY", "journal")] { std.sys.Env.TestControl.set(v.0, v.1) }
+        let output = Output { state: "refused", store: "github", release: .Some("x\njournal=/etc") }
+        let i = Inputs.read("/work/project")
+        assert i.release is .None
+        let text = i.outputs_text(std.json.encode(output), 10, output, "unique")
+        assert names(text) == ["json", "exit-code", "artifact", "journal"] && text.contains("\nartifact=release-record-refused-unique\n")
+    }
+}
+
 test "a journal path or run ID that is not one is refused before it is used" {
     for path in ["journal\njson={}", "journal\rx"] {
         provide { std.sys.Env.Test } { assert told([("COMMAND", "ship"), ("RECORD_DIRECTORY", path.clone())]) == "record-directory is not a path" }
