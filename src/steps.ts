@@ -344,8 +344,10 @@ export function projectSteps(
         return yield* new Temporary({ reason: `${step}-still-running`, pending: true, next: `release resume ${record.id}` })
       }
       if (seen.kind === "clear" || seen.kind === "helper") {
-        // A finished failure is not a write to adopt. The next attempt may write again.
-        return seen.reply?.code === 0 ? seen.reply : undefined
+        // A finished failure is not a write to keep. A success is kept only once its evidence
+        // was recorded, because the saved line is the step's own reply, not that evidence.
+        if (seen.reply?.code !== 0 || !issue?.evidence) return undefined
+        return seen.reply
       }
       const overdue = seen.until !== undefined && Date.now() >= seen.until
       if (overdue && (yield* Effect.promise(() => endCall(journal, record.id, step, count)))) {
