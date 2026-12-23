@@ -1,0 +1,132 @@
+/// The journal: a folder with one file per release. Every save replaces the whole file, is flushed
+/// to disk before it counts, and must follow the save it was based on.
+namespace release
+
+pub struct Journal {
+    /// The folder's real path, which is part of every lock's name.
+    pub dir: str
+    /// On GitHub each save is also a line in the log.
+    pub github: bool
+}
+
+/// Another program holds the route or the record, or saved it first.
+pub struct Busy {}
+
+/// A record that cannot be read. Guessing past it could write twice.
+pub struct Unreadable { pub path: str }
+
+/// A held lock. The kernel frees it however this program ends.
+pub linear struct Held {
+    file: std.os.Fd
+    /// The Node version locks an address instead of a file, so on Linux both are held.
+    address: Option<std.os.Fd>
+}
+
+pub fn Held.release(move h: Held) needs { std.sys.Fs } {
+    let Held { file, address } = move h
+    if move address is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// The descriptor of the Node version's lock, for a keeper to hold as well.
+pub fn Held.address_fd(h: Held) -> Option<i32> {
+    match h.address { .Some(fd) => .Some(fd.borrow().raw_fd()), .None => .None }
+}
+
+/// The journal at `path`, which may not exist yet.
+pub fn Journal.at(path: str, github: bool) -> Journal needs { std.sys.Fs } {
+    Journal { dir: std.path.resolve(path) catch { std.sys.IoError { .. } => path.clone() }, github }
+}
+
+/// Makes the folder if it is missing, private to this user.
+pub fn Journal.create(mut j: Journal) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(j.dir)? { return }
+    let parent = std.path.parent(j.dir) ?? "."
+    std.sys.Fs.make_dir_all(parent)?
+    std.sys.Fs.create_dir_mode(j.dir, 0o700) catch { std.sys.IoError { kind: .Exists, .. } => (), e => fail e }
+    // A power cut must not lose the folder once something in it counts.
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(parent))?
+    j.dir = std.path.resolve(j.dir)?
+}
+
+priv fn Journal.path_of(j: Journal, id: str) -> str { "${j.dir}/$id.json" }
+
+/// The key both versions lock a route by.
+pub fn Journal.route_key(j: Journal, route: str) -> str { "${j.dir}/route/$route" }
+
+pub fn Journal.verify_key(j: Journal, id: str) -> str { "${j.dir}/verify/$id" }
+
+/// Takes a lock, or fails at once if another program has it.
+pub fn Journal.hold(j: Journal, key: str) -> Held needs { std.sys.Fs, keep.Keep } fails { std.sys.IoError, Busy } {
+    let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(key)))
+    let .Some(file) = try_lock("${j.dir}/.lock-${digest[0..16].clone()}", .ReadWriteCreateNoFollow)? else { fail Busy {} }
+    if !(std.os.target() is .Linux) { return Held { file: move file, address: .None } }
+    let .Some(address) = keep.Keep.node_lock(key) else {
+        std.sys.Fs.close_quiet(move file)
+        fail Busy {}
+    }
+    Held { file: move file, address: .Some(move address) }
+}
+
+/// The same, but nothing instead of a failure when another program has it.
+pub fn Journal.hold_if_free(j: Journal, key: str) -> Option<Held> needs { std.sys.Fs, keep.Keep } fails { std.sys.IoError } {
+    let held = j.hold(key) catch { Busy {} => return .None, _ => ? }
+    .Some(move held)
+}
+
+pub fn Journal.read(j: Journal, id: str) -> Option<Record> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    let path = j.path_of(id)
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.Malformed { .. } => fail Unreadable { path },
+        std.sys.IoError { kind, path: at } => fail std.sys.IoError { kind, path: at },
+    }
+    let r = std.json.decode<Record>(text) catch { std.json.Bad { .. } => fail Unreadable { path } }
+    if r.id != id { fail Unreadable { path } }
+    .Some(r)
+}
+
+/// Every release of a route, the newest first.
+pub fn Journal.route(j: Journal, route: str) -> Vec<Record> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    let found: Vec<Record> = []
+    let entries = std.sys.Fs.list(j.dir) catch { std.sys.IoError { kind: .NotFound, .. } => return found, e => fail e }
+    for entry in entries {
+        if !(entry.kind is .File) || !entry.name.ends_with(".json") { continue }
+        let id = entry.name[0..entry.name.len() - 5].clone()
+        if !is_release_id(id) { continue }
+        if j.read(id)? is .Some(r) && r.route == route { found.push(r.clone()) }
+    }
+    found.sort_by { a, b => if a.created_at == b.created_at { b.id.cmp(a.id) } else { b.created_at.ms.cmp(a.created_at.ms) } }
+    found
+}
+
+/// The release that most recently began to write.
+pub fn latest_writer(route: Vec<Record>) -> Option<Record> {
+    let latest: Option<Record> = .None
+    for r in route {
+        let .Some(started) = r.context.write_started_at else { continue }
+        let newer = match latest {
+            .None => true,
+            .Some(l) => {
+                let other = l.context.write_started_at ?? Moment { ms: 0 }
+                started > other || (started == other && r.id > l.id)
+            },
+        }
+        if newer { latest = .Some(r.clone()) }
+    }
+    latest
+}
+
+/// Saves the record as the one after the save it was read from. When this returns, the record is
+/// on the disk; when it fails, nobody can say whether it is.
+pub fn Journal.save(j: Journal, r: Record) needs { std.sys.Fs, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable, Busy } {
+    let lock = j.hold("${j.dir}/record/${r.id}")?
+    defer Held.release(move lock)
+    let before = j.read(r.id)?
+    let expected: Option<u64> = if r.seq == 0 { .None } else { .Some(r.seq - 1) }
+    let found: Option<u64> = if before is .Some(b) { .Some(b.seq) } else { .None }
+    if found != expected { fail Busy {} }
+    let text = std.json.encode(r)
+    note(j.path_of(r.id), "$text\n")?
+    if j.github { complain("RELEASE_RECORD_JSON=$text\n") }
+}

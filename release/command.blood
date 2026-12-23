@@ -1,0 +1,148 @@
+/// The command line, and the one line of JSON every command answers with.
+namespace release
+
+/// Takes a commit live through a project's own steps, and carries on after a crash.
+@derive(cli.Command)
+@cli.Command(name: "release", version: "1.4.0")
+priv struct Arguments {
+    @cli.Command(positional: true, help: "plan, rehearse, ship, status, resume, rollback, verify or supersede, and a release ID")
+    words: Vec<str>
+    @cli.Command(help: "Environment from deploy.json")
+    env: Option<str>
+    @cli.Command(help: "status: the route to read")
+    route: Option<str>
+    @cli.Command(help: "ship: what asked for this release")
+    instruction_ref: Option<str>
+    @cli.Command(help: "ship: when it was asked for")
+    instruction_at: Option<str>
+    @cli.Command(help: "ship, resume, rollback: carry on after this command returns")
+    detach: bool = false
+    @cli.Command(help: "status: seconds to wait for the release to stop moving")
+    wait: Option<u64>
+}
+
+/// What was asked for. Only the forms in the contract can be written down.
+pub enum Command {
+    Plan
+    Rehearse
+    Ship { reference: Option<str>, asked_at: Option<str>, detach: bool }
+    Status { id: Option<str>, route: Option<str>, wait: Option<u64> }
+    Resume { id: str, detach: bool }
+    Rollback { id: Option<str>, detach: bool }
+    Verify { id: str }
+    Supersede { id: str }
+}
+
+pub fn Command.name(c: Command) -> str {
+    match c {
+        .Plan => "plan", .Rehearse => "rehearse", .Ship { .. } => "ship", .Status { .. } => "status", .Resume { .. } => "resume"
+        .Rollback { .. } => "rollback", .Verify { .. } => "verify", .Supersede { .. } => "supersede"
+    }
+}
+
+pub fn Command.id(c: Command) -> Option<str> {
+    match c {
+        .Resume { id, .. } | .Verify { id } | .Supersede { id } => .Some(id.clone()),
+        .Status { id, .. } | .Rollback { id, .. } => id.clone(),
+        .Plan | .Rehearse | .Ship { .. } => .None,
+    }
+}
+
+pub fn Command.detaches(c: Command) -> bool { c is .Ship { detach: true, .. } | .Resume { detach: true, .. } | .Rollback { detach: true, .. } }
+
+/// A command, and the environment it names.
+pub struct Wanted { pub command: Command, pub env: Option<str> }
+
+/// Reads the arguments, or nothing if they are not one of the documented forms.
+pub fn Wanted.parse(argv: Vec<str>) -> Option<Wanted> {
+    let a = cli.parse<Arguments>(argv) catch { _ => return .None }
+    if a.words.is_empty() || a.words.len() > 2 { return .None }
+    if a.env == .Some("") || a.route == .Some("") || a.instruction_ref == .Some("") { return .None }
+    if a.instruction_at is .Some(at) { let _ = Moment.parse(at) catch { std.Malformed { .. } => return .None } }
+    let id: Option<str> = if a.words.len() == 2 { .Some(a.words[1].clone()) } else { .None }
+    if id is .Some(text) && !is_release_id(text) { return .None }
+    let name = a.words[0]
+    let instructed = a.instruction_ref is .Some(_) || a.instruction_at is .Some(_)
+    if (instructed && name != "ship") || (a.wait is .Some(_) && name != "status") || (a.route is .Some(_) && (name != "status" || id is .Some(_))) { return .None }
+    if a.detach && !(name == "ship" || name == "resume" || name == "rollback") { return .None }
+    let command: Command = match name {
+        "plan" if id is .None => .Plan,
+        "rehearse" if id is .None => .Rehearse,
+        "ship" if id is .None => .Ship { reference: a.instruction_ref.clone(), asked_at: a.instruction_at.clone(), detach: a.detach },
+        "status" => .Status { id, route: a.route.clone(), wait: a.wait },
+        "rollback" => .Rollback { id, detach: a.detach },
+        "resume" => .Resume { id: id?, detach: a.detach },
+        "verify" => .Verify { id: id? },
+        "supersede" => .Supersede { id: id? },
+        _ => return .None,
+    }
+    .Some(Wanted { command, env: a.env.clone() })
+}
+
+/// The help and version text, when that is what was asked for.
+pub fn help_for(argv: Vec<str>) -> Option<str> {
+    let _ = cli.parse<Arguments>(argv) catch { u => return if u.code == 0 { .Some(cli.show(move u)) } else { .None } }
+    .None
+}
+
+/// The result line, in the order of the contract.
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Output {
+    pub release: Option<str> = .None
+    pub project: Option<str> = .None
+    pub commit: Option<str> = .None
+    pub state: str
+    pub failed_at: Option<Phase> = .None
+    pub reason: Option<str> = .None
+    pub retry_safe: bool = false
+    pub to_live_ms: Option<u64> = .None
+    pub over_ceiling: bool = false
+    pub store: str
+    pub next: Option<str> = .None
+    @std.Json(omit_empty: true) pub log: Option<str> = .None
+    @std.Json(omit_empty: true) pub verify_log: Option<str> = .None
+    @std.Json(omit_empty: true) pub preflight: Option<Preflight> = .None
+    @std.Json(omit_empty: true) pub notify: Option<Sent> = .None
+    @std.Json(omit_empty: true) pub plan: Option<Plan> = .None
+    @std.Json(omit_empty: true) pub artifact: Option<Artifact> = .None
+    @std.Json(omit_empty: true) pub rehearsal_probes: Option<Probes> = .None
+    @std.Json(omit_empty: true) pub launcher: Option<str> = .None
+}
+
+/// Describes a record, or a stop before there was one. `state` overrides the record's own.
+pub fn Output.of(r: Option<Record>, github: bool, state: Option<str>) -> Output {
+    let store = if github { "github" } else { "file" }
+    let .Some(record) = r else { return Output { state: state.clone() ?? "refused", store } }
+    let shown = state.clone() ?? record.state.name()
+    let c = record.context
+    let superseded = c.superseded_by is .Some(_)
+    let failure = c.failure
+    let sent: Option<Sent> = if c.notifications is .Some(all) { all.lookup(shown) } else { .None }
+    let next: Option<str> = if superseded { .Some("release ship") } else if failure is .Some(f) { .Some(f.next.clone()) } else if record.state is .Live { .Some("release verify ${record.id}") } else { .None }
+    Output {
+        release: .Some(record.id.clone()), project: .Some(record.project.clone()), commit: .Some(record.commit.clone())
+        failed_at: if failure is .Some(f) { .Some(f.at) } else { .None }
+        reason: if superseded { .Some("superseded") } else if failure is .Some(f) { .Some(f.reason.clone()) } else { .None }
+        retry_safe: !superseded && failure is .Some(f) && !(f.kind is .Refused)
+        to_live_ms: record.to_live_ms, over_ceiling: record.over_ceiling, store, next, notify: sent
+        preflight: c.preflight, plan: c.plan.clone(), artifact: c.artifact.clone(), rehearsal_probes: c.rehearsal_probes
+        state: shown
+    }
+}
+
+/// The exit code of a command that ended with this record.
+pub fn exit_code(r: Record, command: Command) -> u8 {
+    if command is .Status { .. } { return 0 }
+    if r.context.failure is .Some(f) {
+        if f.kind is .Crash { return 5 }
+        if f.kind is .Temporary { return 75 }
+    }
+    match r.state {
+        .RollbackFailed => 4,
+        .Refused => 10,
+        .Failed => 1,
+        .Held => 3,
+        .RolledBack => if r.context.verification_failed { 2 } else { 0 },
+        _ => 0,
+    }
+}

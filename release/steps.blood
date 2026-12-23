@@ -1,0 +1,155 @@
+/// Runs one of the project's own programs and says how it ended.
+namespace release
+
+@derive(Copy, Eq, Show)
+pub enum Step { Identify, Plan, Migrate, Upload, ReadLive, Verify, Rollback }
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Read, Check, Do }
+
+pub fn Step.name(s: Step) -> str {
+    match s {
+        .Identify => "identify", .Plan => "plan", .Migrate => "migrate", .Upload => "upload"
+        .ReadLive => "read_live", .Verify => "verify", .Rollback => "rollback"
+    }
+}
+
+pub fn WritingStep.step(s: WritingStep) -> Step { match s { .Migrate => .Migrate, .Upload => .Upload, .Rollback => .Rollback } }
+
+pub fn Mode.name(m: Mode) -> str { match m { .Read => "read", .Check => "check", .Do => "do" } }
+
+/// How a program ended, with everything it wrote to stdout already cleaned.
+@derive(std.Json, Eq, Show)
+pub enum Ending {
+    Exited { code: u8, said: str }
+    Signalled
+    OutOfTime
+    /// More than [[MOST_OUTPUT]] on stdout.
+    TooMuch
+    NotStarted
+}
+
+pub const MOST_OUTPUT: u64 = 65_536
+
+/// Runs a step's `read` or `check`, or a hook. A `do` goes through [[Keeper]].
+pub service Steps {
+    fn run(program: str, argument: str, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending;
+}
+
+/// What a step may see of this program's environment, and which of it must stay hidden.
+pub struct StepEnvironment { pub entries: Vec<str>, pub hidden: Vec<str> }
+
+priv const ALWAYS: [str; 37] = [
+    "PATH", "HOME", "TMPDIR", "LANG", "SYSTEMROOT", "CI"
+    "GITHUB_ACTION", "GITHUB_ACTIONS", "GITHUB_ACTION_PATH", "GITHUB_ACTION_REPOSITORY"
+    "GITHUB_ACTOR", "GITHUB_ACTOR_ID", "GITHUB_API_URL", "GITHUB_BASE_REF", "GITHUB_EVENT_NAME"
+    "GITHUB_EVENT_PATH", "GITHUB_GRAPHQL_URL", "GITHUB_HEAD_REF", "GITHUB_JOB", "GITHUB_REF"
+    "GITHUB_REF_NAME", "GITHUB_REF_PROTECTED", "GITHUB_REF_TYPE", "GITHUB_REPOSITORY"
+    "GITHUB_REPOSITORY_ID", "GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY_OWNER_ID"
+    "GITHUB_RETENTION_DAYS", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER"
+    "GITHUB_SERVER_URL", "GITHUB_SHA", "GITHUB_TRIGGERING_ACTOR", "GITHUB_WORKFLOW"
+    "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA"
+]
+priv const FLEET: [str; 6] = [
+    "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR"
+    "LANE_MACHINE_HOME", "LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS", "LANE_MACHINE_XDG_RUNTIME_DIR"
+]
+
+pub fn StepEnvironment.read(c: Config) -> StepEnvironment needs { std.sys.Env } {
+    let plain: Vec<str> = ["GITHUB_WORKSPACE"]
+    for n in ALWAYS { plain.push(n.clone()) }
+    let listed = c.pass_env.clone()
+    let prefixes: Vec<str> = []
+    if c.runs_in is .Fleet {
+        for n in FLEET { plain.push(n.clone()) }
+        // It can name a credential helper, so its value is hidden like a listed one.
+        listed.push("GIT_CONFIG_PARAMETERS")
+        prefixes = c.pass_env_prefixes.clone()
+    }
+    let out = StepEnvironment { entries: [], hidden: [] }
+    for v in std.sys.Env.vars() {
+        let is_plain = plain.contains(v.0)
+        let is_listed = listed.contains(v.0) || prefixes.any({ p => v.0.starts_with(p) })
+        if is_plain || is_listed { out.entries.push("${v.0}=${v.1}") }
+        if is_listed && !is_plain { out.hidden.push(v.0.clone()) }
+    }
+    out
+}
+
+pub fn StepEnvironment.redactor(e: StepEnvironment) -> Redactor {
+    let listed: Vec<(str, str)> = []
+    for entry in e.entries {
+        let at = std.text.find(entry, "=") ?? 0
+        if e.hidden.contains(entry[0..at].clone()) { listed.push((entry[0..at].clone(), entry[at + 1..entry.len()].clone())) }
+    }
+    Redactor.new(listed)
+}
+
+pub layer Steps.Live(move checkout: str): Steps needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    fn run(program: str, argument: str, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending {
+        let command = step_command(checkout, program, argument, environment.entries)
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return .NotStarted }
+        attend(move child, input, limit_ms, environment.redactor(), argument_label(program))
+    }
+}
+
+priv fn argument_label(program: str) -> str { std.path.file_name(program) ?? program.clone() }
+
+pub fn step_command(checkout: str, program: str, argument: str, environment: Vec<str>) -> std.sys.Command {
+    let command = std.sys.command(std.path.join(checkout, program))
+    std.sys.arg(mut command, argument)
+    std.sys.in_dir(mut command, checkout)
+    command.env = .Some(environment.clone())
+    command
+}
+
+/// Feeds a program its input, passes on what it writes to stderr, and waits until it exits or its
+/// time is up. Then its whole process group is ended, unless it exited by itself.
+pub fn attend(move child: std.sys.IoChild, input: str, limit_ms: u64, redactor: Redactor, label: str) -> Ending
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let until = std.sys.Clock.now() + limit_ms * 1_000_000
+    // A program may exit without reading its input.
+    let _ = child.write_all(std.bytes.of_str(input)) catch { std.sys.IoError { .. } => () }
+    child.close_stdin()
+    let said = std.bytes.Bytes.new()
+    let errors = Redactor.Stream.new()
+    let piece = std.bytes.Bytes.new()
+    let exited: Option<std.sys.Exit> = .None
+    let slice: u64 = 20_000_000
+    while exited is .None && std.sys.Clock.now() < until && said.len() <= MOST_OUTPUT {
+        // Each read also drains the other pipe, and both end when the program does, unless
+        // something it started keeps them open.
+        piece.clear()
+        let more = child.read_stderr_within(mut piece, slice) catch { std.sys.IoError { .. } => 0 }
+        if more > 0 { complain(errors.push(redactor, piece)) }
+        let _ = child.read_stdout_within(mut said, 0) catch { std.sys.IoError { .. } => 0 }
+        exited = child.wait_within(if more > 0 { 0 } else { slice }) catch { std.sys.IoError { .. } => .None }
+    }
+    piece.clear()
+    while (child.read_stderr_within(mut piece, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+    complain(errors.push(redactor, piece))
+    complain(errors.finish(redactor))
+    while said.len() <= MOST_OUTPUT && (child.read_stdout_within(mut said, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+    if exited is .Some(_) {
+        let _ = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+    } else {
+        std.sys.IoChild.abort(move child)
+    }
+    if said.len() > MOST_OUTPUT { return .TooMuch }
+    match exited {
+        .Some(.Code { code }) => {
+            let clean = redactor.clean(std.text.from_utf8_lossy(said))
+            if !clean.found.is_empty() {
+                complain("release: removed the value of ${std.text.join(clean.found, ", ")} from the $label step's output. Keep credentials out of step output.\n")
+            }
+            .Exited { code, said: clean.text }
+        },
+        .Some(_) => .Signalled,
+        .None => .OutOfTime,
+    }
+}
+
+/// Writes to stderr. A reader that has gone away is not this program's concern.
+pub fn complain(text: str) needs { std.sys.Stdio } {
+    if !text.is_empty() { std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) catch { std.sys.IoError { .. } => () } }
+}

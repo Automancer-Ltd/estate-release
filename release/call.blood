@@ -1,0 +1,232 @@
+/// Watches one `do` from start to end, and tells a later release what became of it.
+///
+/// A `do` runs under a keeper: this program again, in a session of its own, so that it outlives a
+/// killed release. The keeper holds the call's lock, keeps to the time limit in the journal, saves
+/// what the step said, and leaves nothing of a failed step running.
+///
+/// Hidden files beside the record hold what is known. For the call `ID.STEP.COUNT`: `.CALL.lock`,
+/// made before the intent is saved; `.CALL.reply`, how far it got; and `.CALL.looked`, when a
+/// release first found that it could not tell.
+namespace release
+
+/// How far a call got.
+@derive(std.Json)
+pub enum Progress {
+    Running
+    /// `certain` when nothing the step started can still be running, or the step answered.
+    Ended { at: Moment, ending: Ending, certain: bool }
+    /// A later release found it unstarted. No keeper may start it now.
+    Closed { at: Moment }
+    /// Its keeper was killed, and what it had started was gone by `at`.
+    Gone { at: Moment }
+}
+
+/// What a keeper is told, on its stdin.
+@derive(std.Json)
+pub struct Order {
+    pub journal: str
+    pub call: str
+    pub checkout: str
+    pub program: str
+    pub input: str
+    pub until: Moment
+    /// The variables whose values must not be written anywhere.
+    pub hidden: Vec<str>
+    /// A descriptor of the Node version's route lock, held for as long as the call runs.
+    pub address: Option<i32>
+}
+
+/// Runs a call under a keeper and returns when that keeper has ended, or should have.
+pub service Keeper {
+    fn run(order: Order, environment: StepEnvironment);
+}
+
+pub fn call_name(id: str, step: WritingStep, count: u64) -> str { "$id.${step.name()}.$count" }
+
+priv fn lock_of(journal: str, call: str) -> str { "$journal/.$call.lock" }
+priv fn reply_of(journal: str, call: str) -> str { "$journal/.$call.reply" }
+priv fn looked_of(journal: str, call: str) -> str { "$journal/.$call.looked" }
+
+/// Where calls made now are made from. Empty when the system will not say, which no call matches.
+pub fn place(journal: str) -> str needs { keep.Keep } {
+    let here = keep.Keep.here()
+    if here.is_empty() { "" } else { "$here:$journal" }
+}
+
+priv fn progress(journal: str, call: str) -> Option<Progress> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(reply_of(journal, call)) ?? return .None
+    (try std.json.decode<Progress>(text)).ok()
+}
+
+priv fn note(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    file.write_all(std.bytes.of_str(text)) catch { e => { std.sys.AtomicFile.abort(move file); fail e } }
+    std.sys.AtomicFile.commit_durable(move file, .Stable)?
+}
+
+priv fn save_progress(journal: str, call: str, p: Progress) needs { std.sys.Fs } fails { std.sys.IoError } {
+    note(reply_of(journal, call), std.json.encode(p))?
+}
+
+/// Takes a lock if it is free. The descriptor closes on exec, so no child inherits it.
+pub fn try_lock(path: str, how: std.sys.OpenHow) -> Option<std.os.Fd> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, 0o600)?
+    let held: Result<(), std.sys.IoError> = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+    if held is .Ok(_) { return .Some(move fd) }
+    std.sys.Fs.close_quiet(move fd)
+    if held is .Err(e) && !(e.kind is .WouldBlock) { fail e }
+    .None
+}
+
+/// Made before the intent is saved, so that afterwards a missing lock means "cannot tell".
+pub fn prepare_call(journal: str, call: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(lock_of(journal, call)), .ReadWriteCreateNoFollow, 0o600)?
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// What the step of an ended call said.
+pub fn heard_from(journal: str, call: str) -> Option<Ending> needs { std.sys.Fs } {
+    if progress(journal, call) is .Some(.Ended { ending, .. }) { .Some(ending) } else { .None }
+}
+
+/// What this machine can know of a call. `limit_ms` is the time limit of a call that names none.
+pub fn fate(journal: str, call: str, issue: Issue, limit_ms: u64) -> Fate
+    needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError } {
+    if issue.ended is .Some(at) { return .Ended(at.ms) }
+    let until = if issue.until is .Some(m) { m.ms } else { issue.at.ms + limit_ms.to_i64() }
+    // What a keeper wrote stays true wherever the journal goes.
+    let saved = progress(journal, call)
+    if saved is .Some(p) && told(p, until) is .Some(f) { return f }
+    let lock = lock_of(journal, call)
+    let here = place(journal)
+    if here.is_empty() || issue.on != .Some(here) || !std.sys.Fs.exists(lock)? { return cannot_tell(journal, call, until)? }
+    let .Some(held) = try_lock(lock, .ReadWriteNoFollow)? else { return .Running { until } }
+    defer std.sys.Fs.close_quiet(move held)
+    // The keeper may have ended between the two looks. With the lock in hand, this one is final.
+    let last = progress(journal, call)
+    if last is .Some(p) && told(p, until) is .Some(f) { return f }
+    let now = Moment.now()
+    let ended: Progress = if last is .Some(.Running) {
+        if keep.Keep.survivors(call, lock).len() > 0 { return .Running { until } }
+        .Gone(now)
+    } else { .Closed(now) }
+    save_progress(journal, call, ended)?
+    told(ended, until) ?? .Unknown { until }
+}
+
+/// The fate a saved progress proves, if it proves one.
+priv fn told(p: Progress, until: i64) -> Option<Fate> {
+    match p {
+        .Running => .None,
+        .Closed { at } | .Ended { at, certain: true, .. } => .Some(.Ended(at.ms)),
+        .Gone { at } | .Ended { at, certain: false, .. } => .Some(.Unknown(std.num.max(until, at.ms))),
+    }
+}
+
+/// The settle time of a call whose end nobody can prove counts from its limit, or from the first
+/// time a release looked, whichever is later. The first look is saved, so that resuming again does
+/// not start the wait again. A call long past its limit needs no note.
+priv fn cannot_tell(journal: str, call: str, until: i64) -> Fate needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let now = Moment.now()
+    if until + 600_000 < now.ms { return .Unknown { until } }
+    let path = looked_of(journal, call)
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let first = Moment.parse(text) catch { std.Malformed { .. } => { note(path, now.text())?; now } }
+    .Unknown(std.num.max(until, first.ms))
+}
+
+/// Ends whatever still holds a call that is past its limit.
+pub fn end_call(journal: str, call: str) needs { std.sys.Fs, keep.Keep, std.sys.Clock } fails { std.sys.IoError } {
+    let _ = keep.Keep.end_all(call, lock_of(journal, call))
+    if progress(journal, call) is .Some(.Running) | .None { save_progress(journal, call, .Gone(Moment.now()))? }
+}
+
+/// Forgets a call once the journal itself holds its reply and its end.
+pub fn forget_call(journal: str, call: str) needs { std.sys.Fs } {
+    for path in [lock_of(journal, call), reply_of(journal, call), looked_of(journal, call)] {
+        std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => () }
+    }
+}
+
+pub layer Keeper.Live: Keeper needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, keep.Keep } {
+    fn run(order: Order, environment: StepEnvironment) {
+        let command = std.sys.command(std.sys.Process.self_path() catch { std.sys.IoError { .. } => return })
+        std.sys.arg(mut command, KEEP)
+        command.env = .Some(environment.entries.clone())
+        share_address(order.address, true)
+        let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true, detached: true }
+        let started = try std.sys.spawn_io(command, options)
+        share_address(order.address, false)
+        if move started is .Ok(keeper) { wait_for(move keeper, order) }
+    }
+}
+
+/// The hidden command that makes this program a keeper.
+pub const KEEP: str = "--keep"
+
+priv fn share_address(address: Option<i32>, with_children: bool) needs { keep.Keep } {
+    if address is .Some(raw) { keep.Keep.share(raw, with_children) }
+}
+
+/// Passes on what the keeper writes until it ends, but no longer than the call may take.
+priv fn wait_for(move keeper: std.sys.IoChild, order: Order) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let _ = keeper.write_all(std.bytes.of_str(std.json.encode(order))) catch { std.sys.IoError { .. } => () }
+    keeper.close_stdin()
+    let allowed = std.num.max(order.until.ms - Moment.now().ms, 0).to_u64() + GRACE_MS
+    let until = std.sys.Clock.now() + allowed * 1_000_000
+    let exited = false
+    while !exited && std.sys.Clock.now() < until {
+        let piece = std.bytes.Bytes.new()
+        let more = keeper.read_stderr_within(mut piece, 50_000_000) catch { std.sys.IoError { .. } => 0 }
+        if more > 0 { complain(std.text.from_utf8_lossy(piece)) } else {
+            exited = (keeper.wait_within(50_000_000) catch { std.sys.IoError { .. } => .None }) is .Some(_)
+        }
+    }
+    let_go(move keeper)
+}
+
+/// Stops watching a child without ending it.
+pub fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => (),
+        .Err(std.sys.IoDetachError { child, error: _ }) => std.sys.IoChild.abort(move child),
+    }
+}
+
+/// How long a keeper gets to clear up after its step's time limit.
+pub const GRACE_MS: u64 = 5000
+
+/// A keeper's whole life.
+pub fn keep_watch(order: Order) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError } {
+    std.sys.Process.ignore_sigpipe()
+    share_address(order.address, false)
+    keep.Keep.adopt_orphans()
+    let path = lock_of(order.journal, order.call)
+    let .Some(lock) = try_lock(path, .ReadWriteNoFollow)? else { return }
+    defer std.sys.Fs.close_quiet(move lock)
+    // A later release has closed this call, or it already ran.
+    if progress(order.journal, order.call) is .Some(_) { return }
+    let now = Moment.now()
+    // The limit counts from the saved intent, so a keeper that comes too late runs nothing.
+    if now >= order.until { return save_progress(order.journal, order.call, .Closed(now))? }
+    save_progress(order.journal, order.call, .Running)?
+
+    let environment = StepEnvironment { entries: ["${v.0}=${v.1}" for v in std.sys.Env.vars()], hidden: order.hidden.clone() }
+    let redactor = environment.redactor()
+    environment.entries.push("${keep.MARK}=${order.call}")
+    // The step holds the lock as well, in case this keeper is killed.
+    keep.Keep.share(lock.borrow().raw_fd(), true)
+    let started = try std.sys.spawn_io(step_command(order.checkout, order.program, "do", environment.entries), std.sys.SpawnOptions.piped())
+    keep.Keep.share(lock.borrow().raw_fd(), false)
+    let ending: Ending = match move started {
+        .Ok(child) => attend(move child, order.input, order.until.after(Moment.now()), redactor, argument_label(order.program)),
+        .Err(_) => .NotStarted,
+    }
+    // A step that succeeded may leave helpers. After any other end, what is left could still write.
+    let certain = match ending {
+        .Exited { code: 0, .. } | .NotStarted => true,
+        .Exited { .. } => { let _ = keep.Keep.end_all(order.call, path); true },
+        _ => keep.Keep.end_all(order.call, path),
+    }
+    save_progress(order.journal, order.call, .Ended { at: Moment.now(), ending, certain })?
+}

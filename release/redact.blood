@@ -1,0 +1,169 @@
+/// Keeps listed credentials out of everything a step writes: the journal, the result, the logs,
+/// the artifact and the notify hook. Values under 8 characters are left alone, because words such
+/// as "true" or a region would match ordinary text.
+namespace release
+
+priv const HIDDEN: str = "[redacted]"
+priv const SHORTEST: u64 = 8
+/// A line longer than this is cleaned in parts.
+priv const LONGEST_LINE: u64 = 65_536
+
+priv struct Secret {
+    name: str
+    value: str
+    /// Every way the value may be written, longest first.
+    forms: Vec<str>
+}
+
+pub struct Redactor { priv secrets: Vec<Secret> }
+
+pub struct Cleaned { pub text: str, pub found: Vec<str> }
+
+priv fn percent(text: str, form: bool) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '*'
+        let also_plain = !form && (c == '!' || c == '~' || c == '\'' || c == '(' || c == ')')
+        if plain || also_plain { out.push_byte(c) } else if form && c == ' ' { out.push("+") } else {
+            out.push("%")
+            std.enc.push_hex_in(mut out, [c], 1, .Upper)
+        }
+    }
+    out
+}
+
+priv fn Secret.of(name: str, value: str) -> Secret {
+    let bytes = std.bytes.of_str(value)
+    let quoted = std.json.encode(value)
+    let base64 = std.enc.base64_str(bytes, .Standard)
+    let url_safe = base64.replace("+", "-").replace("/", "_")
+    let forms: Vec<str> = []
+    for form in [value.clone(), quoted[1..quoted.len() - 1].clone(), percent(value, true), base64.clone(), base64.replace("=", ""), url_safe.replace("=", ""), url_safe.clone()] {
+        // A link can carry an already encoded value in a query.
+        for f in [form.clone(), percent(form, false)] { if !forms.contains(f) { forms.push(f.clone()) } }
+    }
+    forms.sort_by { a, b => b.len().cmp(a.len()) }
+    Secret { name: name.clone(), value: value.clone(), forms }
+}
+
+/// Hides the values of `listed`, given as name and value.
+pub fn Redactor.new(listed: Vec<(str, str)>) -> Redactor {
+    Redactor { secrets: [Secret.of(v.0, v.1) for v in listed if v.1.len() >= SHORTEST] }
+}
+
+/// The text without any listed value, and the names of those it held.
+pub fn Redactor.clean(r: Redactor, text: str) -> Cleaned {
+    let found: Vec<str> = []
+    if r.secrets.is_empty() { return Cleaned { text: text.clone(), found } }
+    let clean = r.without_basic(text, mut found)
+    // Longest first over all of them, so a value that contains another goes whole.
+    let forms: Vec<(str, str)> = []
+    for s in r.secrets { for f in s.forms { forms.push((f.clone(), s.name.clone())) } }
+    forms.sort_by { a, b => b.0.len().cmp(a.0.len()) }
+    for f in forms {
+        if !clean.contains(f.0) { continue }
+        clean = clean.replace(f.0, HIDDEN)
+        if !found.contains(f.1) { found.push(f.1.clone()) }
+    }
+    Cleaned { text: clean, found }
+}
+
+/// HTTP Basic encodes the user and password together, which shifts the password's Base64. So each
+/// token is decoded and looked into.
+priv fn Redactor.without_basic(r: Redactor, text: str, mut found: Vec<str>) -> str {
+    let out = ""
+    let done: u64 = 0
+    let at: u64 = 0
+    while at + 6 < text.len() {
+        let start = after_basic(text, at)
+        if start == 0 { at += 1; continue }
+        let token = std.bytes.Bytes.new()
+        let end = basic_token(text, start, mut token)
+        let plain = std.enc.base64_decode_vec_with(token, .Standard, .Lenient) ?? []
+        let decoded = std.text.from_utf8_lossy(plain)
+        for s in r.secrets {
+            if decoded.contains(s.value) {
+                out.push(text[done..start].clone())
+                out.push(HIDDEN)
+                done = end
+                if !found.contains(s.name) { found.push(s.name.clone()) }
+                break
+            }
+        }
+        at = std.num.max(end, at + 1)
+    }
+    out.push(text[done..text.len()].clone())
+    out
+}
+
+/// Where the token starts if `Basic` and a separator are at `at`, or 0.
+priv fn after_basic(text: str, at: u64) -> u64 {
+    let word: str = "basic"
+    for i in 0..5 { if text.byte(at + i) | 0x20 != word.byte(i) { return 0 } }
+    let next = at + 5
+    if text.byte(next) == '+' { return next + 1 }
+    if std.text.matches_at(text, next, "%20") { return next + 3 }
+    let i = next
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+    if i > next { i } else { 0 }
+}
+
+/// Collects a Base64 token whose `+`, `/` and `=` may be percent-encoded, and answers its end.
+priv fn basic_token(text: str, start: u64, mut token: std.bytes.Bytes) -> u64 {
+    let i = start
+    while i < text.len() {
+        let c = text.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=' {
+            token.push_byte(c)
+            i += 1
+        } else if c == '%' && i + 2 < text.len() {
+            let code = text[i + 1..i + 3].clone()
+            if code == "2b" || code == "2B" { token.push_byte('+') } else if code == "2f" || code == "2F" { token.push_byte('/') } else if code == "3d" || code == "3D" { token.push_byte('=') } else { break }
+            i += 3
+        } else { break }
+    }
+    i
+}
+
+/// Cleans text that arrives in pieces. A line is held until it ends, so a value split between two
+/// writes is still found.
+pub struct Redactor.Stream { priv held: std.bytes.Bytes }
+
+pub fn Redactor.Stream.new() -> Redactor.Stream { Redactor.Stream { held: std.bytes.Bytes.new() } }
+
+pub fn Redactor.Stream.push(mut s: Redactor.Stream, r: Redactor, piece: [u8]) -> str {
+    s.held.push_bytes(piece)
+    let end: u64 = 0
+    let bytes = s.held.view_of()
+    for i in 0..bytes.len() { if bytes[i] == '\n' || bytes[i] == '\r' { end = i + 1 } }
+    // A value may itself span lines, and then only the end of the text is safe.
+    if r.spans_lines() { end = 0 }
+    let longest: u64 = LONGEST_LINE
+    for secret in r.secrets { for f in secret.forms { longest = std.num.max(longest, f.len()) } }
+    if end == 0 && s.held.len() <= LONGEST_LINE + longest { return "" }
+    if end == 0 {
+        // Clean first and keep a tail, so that no value is cut in two.
+        let clean = r.clean(std.text.from_utf8_lossy(s.held)).text
+        let cut = clean.floor_char_boundary(clean.len() - std.num.min(clean.len(), longest))
+        s.held.clear()
+        s.held.push_str(clean[cut..clean.len()].clone())
+        return clean[0..cut].clone()
+    }
+    let out = r.clean(std.text.from_utf8_lossy(s.held.view_of()[0..end])).text
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(s.held.view_of()[end..s.held.len()])
+    s.held = rest
+    out
+}
+
+pub fn Redactor.Stream.finish(mut s: Redactor.Stream, r: Redactor) -> str {
+    let out = r.clean(std.text.from_utf8_lossy(s.held)).text
+    s.held.clear()
+    out
+}
+
+priv fn Redactor.spans_lines(r: Redactor) -> bool {
+    for s in r.secrets { if s.value.contains("\n") || s.value.contains("\r") { return true } }
+    false
+}

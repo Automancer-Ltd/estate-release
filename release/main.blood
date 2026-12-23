@@ -1,0 +1,59 @@
+/// The program: a release command, or, started by itself, the keeper of one `do`.
+namespace release
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, keep.OnThisSystem } {
+        let argv = std.os.args()
+        if argv.len() == 1 && argv[0] == KEEP { return keep_as_told() }
+        if help_for(argv) is .Some(text) { return say(text, 0) }
+        let folder = std.path.resolve(".") ?? "."
+        provide { Steps.Live(folder.clone()), Keeper.Live, Checkout.Live(folder.clone()) } { obey(argv, folder) }
+    }
+}
+
+/// Writes to stdout and answers the exit code to end with.
+priv fn say(text: str, code: u8) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => () }
+    code
+}
+
+priv fn keep_as_told() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, keep.Keep } {
+    let text = std.bytes.Bytes.new()
+    try {
+        while std.sys.Stdio.read_in(mut text)? > 0 {}
+        keep_watch(std.json.decode_bytes<Order>(text)?)?
+        0
+    } catch { _ => 5 }
+}
+
+/// Runs one command and prints its one line.
+priv fn obey(argv: Vec<str>, folder: str) -> u8 needs { Working } {
+    let on_github = std.sys.Env.var("GITHUB_ACTIONS")
+    let dir = std.sys.Env.var("RELEASE_JOURNAL_DIR")
+    let worker: Option<Worker> = .None
+    let command = argv.clone()
+    let ack = std.sys.Env.var("ESTATE_RELEASE_CHILD_ACK")
+    if ack is .Some(_) && argv.len() > 3 && argv[0] == "--release-worker" {
+        worker = .Some(Worker { id: argv[1].clone(), seq: std.num.parse_u64(argv[2]) ?? 0 })
+        command = argv.slice(3, argv.len())
+    }
+    let session = Session {
+        folder: folder.clone(), journal: Journal.at(std.path.join(folder, dir ?? ".release-records"), on_github == .Some("true")), argv: command
+        started_at: Moment.now(), log: std.sys.Env.var("ESTATE_RELEASE_CHILD_LOG"), worker, ack, outdated_launcher: false
+        latest: .None, telling: .None, command: "unknown"
+    }
+    let done = if !(on_github is .None | .Some("true") | .Some("false")) || dir == .Some("") {
+        let out = Output.of(.None, false, .None)
+        out.reason = .Some("invalid-release-environment")
+        out.next = .Some("release status")
+        Answered { code: 10, output: out }
+    } else {
+        // The checks after live only have to say that they have begun.
+        if session.worker is .None {
+            session.acknowledge(Answered { code: 0, output: Output.of(.None, false, .Some("started")) })
+            session.ack = .None
+        }
+        session.run()
+    }
+    say("${std.json.encode(done.output)}\n", done.code)
+}

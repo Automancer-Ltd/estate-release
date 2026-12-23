@@ -1,0 +1,184 @@
+/// The step protocol: one JSON object in, one line out, and what each exit code means.
+namespace release
+
+@derive(std.Json)
+priv struct Issued {
+    count: u64
+    at: Moment
+    @std.Json(raw: true, omit_empty: true) evidence: str
+}
+
+@derive(std.Json)
+priv struct Evidence {
+    @std.Json(omit_empty: true) identify: Option<Artifact>
+    @std.Json(omit_empty: true) plan: Option<Plan>
+    @std.Json(omit_empty: true) migrate: Option<Migrations>
+    @std.Json(omit_empty: true) upload: Option<Deployments>
+    @std.Json(omit_empty: true) verify: Option<Checks>
+    @std.Json(omit_empty: true) read_live: Option<Live>
+}
+
+@derive(std.Json)
+priv struct StepInput {
+    release: str
+    project: str
+    env: str
+    commit: str
+    artifact: Option<Artifact>
+    evidence: Evidence
+    @std.Json(omit_empty: true) issued: Option<Issued>
+    @std.Json(omit_empty: true) rehearsal: Option<bool>
+    attempt: u64
+}
+
+/// What a step reads on its stdin.
+pub fn Record.input(r: Record, step: Step, attempt: u64, issue: Option<Issue>, rehearsal: bool) -> str {
+    let c = r.context
+    let live = if step is .Verify && !rehearsal { c.live.clone() } else if c.rollback_point is .Some(_) { c.rollback_point.clone() } else { c.rehearsal_live.clone() }
+    let input = StepInput {
+        release: r.id.clone(), project: r.project.clone(), env: r.env.clone(), commit: r.commit.clone()
+        artifact: c.artifact.clone()
+        evidence: Evidence { identify: c.artifact.clone(), plan: c.plan.clone(), migrate: c.migrate.clone(), upload: c.upload.clone(), verify: c.verify.clone(), read_live: live }
+        issued: if issue is .Some(i) { .Some(Issued { count: i.count, at: i.at, evidence: i.evidence.clone() }) } else { .None }
+        rehearsal: if rehearsal { .Some(true) } else { .None }
+        attempt
+    }
+    "${std.json.encode(input)}\n"
+}
+
+@derive(std.Json)
+pub struct Reply {
+    pub done: bool
+    @std.Json(omit_empty: true) pub pending: Option<bool>
+    @std.Json(raw: true) pub evidence: str
+}
+
+@derive(std.Json) priv struct Diagnostic { reason: str, fix: str }
+
+/// Why a step did not give what was asked.
+@derive(Show)
+pub enum Stop {
+    Refused { reason: str, next: str }
+    /// Worth trying again. `pending` when it is only a matter of waiting.
+    Temporary { reason: str, next: Option<str>, pending: bool }
+    Failed { reason: str, next: Option<str> }
+    /// The step broke the protocol. A rehearsal says how.
+    Crashed { reason: Option<str> }
+}
+
+pub fn Stop.waiting(reason: str) -> Stop { .Temporary { reason: reason.clone(), next: .None, pending: true } }
+
+pub fn Reply.parse(line: str) -> Option<Reply> {
+    let r = std.json.decode<Reply>(line) catch { std.json.Bad { .. } => return .None }
+    if (r.done && r.pending == .Some(true)) || !r.evidence.starts_with("{") { .None } else { .Some(r) }
+}
+
+priv fn Diagnostic.parse(line: str) -> Option<Diagnostic> {
+    let d = std.json.decode<Diagnostic>(line) catch { std.json.Bad { .. } => return .None }
+    if d.reason.is_empty() || d.fix.is_empty() { .None } else { .Some(d) }
+}
+
+/// Reads how a call ended. `cut_short` when it had less time than a call normally gets, which is
+/// the release's doing and not the step's.
+pub fn interpret(step: Step, ending: Ending, cut_short: bool) -> Result<Reply, Stop> {
+    let name = step.name()
+    let .Exited { code, said } = ending else {
+        return .Err(if ending is .OutOfTime && cut_short { .Temporary { reason: "$name-deadline-expired", next: .None, pending: false } } else { .Crashed { reason: .None } })
+    }
+    let line = one_line(said)
+    let diagnostic: Option<Diagnostic> = if line is .Some(l) && code != 0 { Diagnostic.parse(l) } else { .None }
+    if code == 75 { return .Err(temporary(name, diagnostic)) }
+    let .Some(text) = line else { return .Err(.Crashed { reason: .None }) }
+    let reply = Reply.parse(text)
+    match code {
+        0 => if reply is .Some(r) { .Ok(r.clone()) } else { .Err(.Crashed { reason: .None }) },
+        10 => if diagnostic is .Some(d) { .Err(.Refused { reason: d.reason.clone(), next: d.fix.clone() }) } else { .Err(.Crashed { reason: .None }) },
+        // A failing step must still speak the protocol.
+        _ => if diagnostic is .None && reply is .None { .Err(.Crashed { reason: .None }) } else { .Err(failed(name, code, diagnostic)) },
+    }
+}
+
+/// The same for a rehearsal, which names each way a step can break.
+pub fn interpret_rehearsal(step: Step, ending: Ending) -> Result<Reply, Stop> {
+    let name = step.name()
+    let invalid = Stop.Crashed { reason: .Some("$name-invalid-response") }
+    let (code, said) = match ending {
+        .Exited { code, said } => (code, said.clone()),
+        .OutOfTime => return .Err(.Crashed { reason: .Some("$name-timed-out") }),
+        .Signalled => return .Err(.Crashed { reason: .Some("$name-terminated-by-signal") }),
+        .TooMuch | .NotStarted => return .Err(.Crashed { reason: .Some("$name-probe-crashed") }),
+    }
+    let .Some(line) = one_line(said) else { return .Err(invalid) }
+    let diagnostic: Option<Diagnostic> = if code != 0 { Diagnostic.parse(line) } else { .None }
+    let reply = Reply.parse(line)
+    let speaks = diagnostic is .Some(_) || reply is .Some(_)
+    if code == 0 && reply is .Some(r) { return .Ok(r.clone()) }
+    if code == 10 && diagnostic is .Some(d) { return .Err(.Refused { reason: d.reason.clone(), next: d.fix.clone() }) }
+    if code == 75 && (line.is_empty() || speaks) { return .Err(temporary(name, diagnostic)) }
+    if code != 0 && code != 10 && code != 75 && speaks { return .Err(failed(name, code, diagnostic)) }
+    .Err(invalid)
+}
+
+priv fn temporary(name: str, d: Option<Diagnostic>) -> Stop {
+    match d {
+        .Some(d) => .Temporary { reason: d.reason.clone(), next: .Some(d.fix.clone()), pending: false },
+        .None => .Temporary { reason: "$name-temporary", next: .None, pending: false },
+    }
+}
+
+priv fn failed(name: str, code: u8, d: Option<Diagnostic>) -> Stop {
+    match d {
+        .Some(d) => .Failed { reason: d.reason.clone(), next: .Some(d.fix.clone()) },
+        .None => .Failed { reason: "$name-exit-$code", next: .None },
+    }
+}
+
+/// The text without its line ending, if it is one line.
+priv fn one_line(text: str) -> Option<str> {
+    let line = text.clone()
+    if line.ends_with("\n") { line = line[0..line.len() - 1].clone() }
+    if line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
+    if line.contains("\n") || line.contains("\r") { .None } else { .Some(line) }
+}
+
+/// Evidence as its step's own type, held to the contract.
+pub fn Reply.artifact(r: Reply) -> Option<Artifact> {
+    let a = std.json.decode<Artifact>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    if is_commit(a.commit) && !a.digest.is_empty() && !a.location.is_empty() { .Some(a) } else { .None }
+}
+
+pub fn Reply.plan(r: Reply) -> Option<Plan> {
+    let p = std.json.decode<Plan>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    if p.hash.is_empty() { .None } else { .Some(p) }
+}
+
+pub fn Reply.live(r: Reply) -> Option<Live> {
+    let l = std.json.decode<Live>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    for s in l.services.values_view() {
+        let _ = Moment.parse(s.activated_at) catch { std.Malformed { .. } => return .None }
+        if !is_commit(s.commit) || s.deployment.is_empty() { return .None }
+    }
+    .Some(l)
+}
+
+pub fn Reply.migrations(r: Reply) -> Option<Migrations> {
+    let m = std.json.decode<Migrations>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    if m.migrations.any({ name => name.is_empty() }) { .None } else { .Some(m) }
+}
+
+pub fn Reply.deployments(r: Reply) -> Option<Deployments> {
+    let d = std.json.decode<Deployments>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    if any_empty(d.deployments) { .None } else { .Some(d) }
+}
+
+pub fn Reply.restored(r: Reply) -> Option<Restored> {
+    let d = std.json.decode<Restored>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    if any_empty(d.restored) { .None } else { .Some(d) }
+}
+
+pub fn Reply.checks(r: Reply) -> Option<Checks> { (try std.json.decode<Checks>(r.evidence)).ok() }
+
+priv fn any_empty(ids: Map<str, str>) -> bool {
+    for id in ids.values_view() { if id.is_empty() { return true } }
+    false
+}

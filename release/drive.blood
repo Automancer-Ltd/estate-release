@@ -1,0 +1,503 @@
+/// Takes a release from state to state: runs what each phase asks for, saves, and goes on until
+/// the command's goal or a stop. Every save happens before anything that depends on it.
+namespace release
+
+/// Where the release is being run, and on whose rules.
+pub struct Site {
+    pub config: Config
+    pub journal: Journal
+    pub checkout: str
+    pub environment: StepEnvironment
+    /// The Node version's route lock, which a keeper holds as well.
+    pub address: Option<i32>
+    /// What to run next when a step does not say.
+    pub next: str
+}
+
+/// How far a command wants to go.
+@derive(Copy, Eq)
+pub enum Until { Planned, Rehearsed, Live, Settled }
+
+/// Tries within one phase of one command.
+priv struct Tries { until: u64, attempt: u64 = 1, backoff: schedule.Driver }
+
+priv const LONGEST_PAUSE_NS: u64 = 15_000_000_000
+priv const MOST_ATTEMPTS: u64 = 3
+
+priv fn Site.tries(s: Site, wait_ms: u64) -> Tries needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    Tries { until: now + wait_ms * 1_000_000, backoff: schedule.Driver.new_at(schedule.exponential(s.config.retry_delay_ms * 1_000_000), now) }
+}
+
+priv fn Tries.left_ms(t: Tries) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= t.until { 0 } else { (t.until - now + 999_999) / 1_000_000 }
+}
+
+/// Pauses before another try, or answers false when there is to be none. Waiting for something to
+/// finish does not spend an attempt.
+priv fn Tries.again(mut t: Tries, waiting: bool, no_longer_than_ms: u64) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= t.until || (!waiting && t.attempt >= MOST_ATTEMPTS) { return false }
+    if !waiting { t.attempt += 1 }
+    let pause = LONGEST_PAUSE_NS
+    if t.backoff.step(now, 0, .None) is .Continue { delay_ns, .. } { pause = std.num.min(pause, delay_ns) }
+    if no_longer_than_ms > 0 { pause = std.num.min(pause, no_longer_than_ms * 1_000_000) }
+    std.sys.Clock.sleep(std.time.nanos(std.num.min(pause, t.until - now)))
+    true
+}
+
+priv fn Site.call_ms(s: Site) -> u64 { s.config.step_timeout_seconds * 1000 }
+
+priv fn Site.program(s: Site, step: Step) -> str {
+    let p = s.config.steps
+    match step {
+        .Identify => p.identify.clone(), .Plan => p.plan.clone(), .Migrate => p.migrate.clone() ?? "", .Upload => p.upload.clone()
+        .ReadLive => p.read_live.clone(), .Verify => p.verify.clone(), .Rollback => p.rollback.clone()
+    }
+}
+
+// Reading
+
+priv fn not_ready(step: Step, pending: bool) -> Stop { .Temporary { reason: "${step.name()}-not-ready", next: .None, pending } }
+
+/// Asks a step to read until it is done, trying again when that can help. For `read_live` during
+/// promotion, `expected` holds the deployments that must be live first.
+priv fn Site.read(s: Site, r: Record, step: Step, expected: Option<Deployments>) -> Result<Reply, Stop> needs { Steps, std.sys.Clock } {
+    let wait_ms = if expected is .Some(_) { s.config.waits().promoting * 1000 } else if step is .Verify { s.config.verify_minutes * 60_000 } else { s.call_ms() * 3 + 30_000 }
+    let tries = s.tries(wait_ms)
+    loop {
+        let left = tries.left_ms()
+        let limit = if step is .Verify { left } else { std.num.min(s.call_ms(), left) }
+        let outcome: Result<Reply, Stop> = if left == 0 {
+            .Err(.Temporary { reason: "${step.name()}-deadline-expired", next: .None, pending: false })
+        } else {
+            interpret(step, Steps.run(s.program(step), "read", r.input(step, tries.attempt, .None, false), limit, s.environment), step is .Verify || limit < s.call_ms())
+        }
+        if outcome is .Ok(reply) {
+            if !reply.done { outcome = .Err(not_ready(step, expected is .Some(_))) } else if expected is .Some(d) {
+                let .Some(live) = reply.live() else { return .Err(.Crashed { reason: .None }) }
+                if !is_live(live, d, r.commit) { outcome = .Err(not_ready(step, true)) }
+            }
+        }
+        match outcome {
+            .Err(.Temporary { pending, .. }) => if !tries.again(pending, 0) { return outcome },
+            _ => return outcome,
+        }
+    }
+}
+
+priv fn is_live(live: Live, expected: Deployments, commit: str) -> bool {
+    for name in expected.deployments.keys_view() {
+        let same = match live.services.get_view(name) {
+            .Some(s) => s.commit == commit && expected.deployments.lookup(name) == Option.Some(s.deployment.clone()),
+            .None => false,
+        }
+        if !same { return false }
+    }
+    true
+}
+
+/// Tries a step the way the release will use it, without letting it write.
+priv fn Site.probe(s: Site, r: Record, step: Step) -> Result<Probed, Stop> needs { Steps, std.sys.Clock } {
+    let tries = s.tries(s.call_ms() * 3 + 30_000)
+    let mode = if step is .Verify { "read" } else { "check" }
+    loop {
+        let outcome = interpret_rehearsal(step, Steps.run(s.program(step), mode, r.input(step, tries.attempt, .None, true), s.call_ms(), s.environment))
+        if outcome is .Ok(reply) {
+            if !(step is .Verify) { return .Ok(if reply.done { .Done } else if reply.pending == .Some(true) { .Pending } else { .NotDone }) }
+            if reply.done { return if reply.checks() is .Some(_) { .Ok(.Done) } else { .Err(.Crashed { reason: .Some("verify-invalid-response") }) } }
+            outcome = .Err(not_ready(step, false))
+        }
+        match outcome {
+            .Err(.Temporary { reason, next, pending }) => if !tries.again(pending, 0) { return .Err(.Temporary { reason: reason.clone(), next: next.clone(), pending }) },
+            .Err(stop) => return .Err(stop.clone()),
+            .Ok(_) => (),
+        }
+    }
+}
+
+// Writing
+
+/// A call on this route that may still matter.
+priv struct Earlier { name: str, step: WritingStep, issue: Issue, confirmed: bool }
+
+priv fn earlier_calls(r: Record, but: Option<WritingStep>) -> Vec<Earlier> {
+    let calls: Vec<Earlier> = []
+    for step in [WritingStep.Migrate, .Upload, .Rollback] {
+        if but == .Some(step) { continue }
+        if r.issue(step) is .Some(issue) {
+            calls.push(Earlier { name: call_name(r.id, step, issue.count), step, issue: issue.clone(), confirmed: r.confirmed(step) })
+        }
+    }
+    calls
+}
+
+/// Every other call on the route: this release's other steps, and all steps of earlier releases.
+priv fn Site.others(s: Site, r: Record, but: Option<WritingStep>) -> Vec<Earlier> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    let calls = earlier_calls(r, but)
+    for old in s.journal.route(r.route)? { if old.id != r.id { calls.append_move(earlier_calls(old, .None)) } }
+    calls
+}
+
+priv fn Site.fate_of(s: Site, call: Earlier) -> Fate needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError } {
+    fate(s.journal.dir, call.name, call.issue, s.call_ms())?
+}
+
+/// The step of a call on the route that could still write, if there is one.
+pub fn Site.unclear_call(s: Site, r: Record) -> Option<WritingStep> needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable } {
+    for c in s.others(r, .None)? {
+        if !all_clear([Call { fate: s.fate_of(c)?, confirmed: c.confirmed }], Moment.now().ms, s.config.patience()) { return .Some(c.step) }
+    }
+    .None
+}
+
+/// Looks for a call on the route that is still running, and ends it if it is past its limit.
+pub fn Site.end_overdue_call(s: Site) -> Option<WritingStep> needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable } {
+    for r in s.journal.route(s.config.route)? {
+        for c in earlier_calls(r, .None) {
+            let .Running { until } = s.fate_of(c)? else { continue }
+            if Moment.now().ms > until + s.config.patience().grace { end_call(s.journal.dir, c.name)? }
+            return .Some(c.step)
+        }
+    }
+    .None
+}
+
+/// What the project's own `read_live` says now, asked once and outside any release.
+pub fn Site.read_live_now(s: Site, r: Record) -> Option<Reply> needs { Steps } {
+    let bare = r.clone()
+    bare.context = Context { goal: r.context.goal, artifact: r.context.artifact.clone() }
+    let reply = interpret(.ReadLive, Steps.run(s.program(.ReadLive), "read", bare.input(.ReadLive, 1, .None, false), s.call_ms(), s.environment), false)
+    if reply is .Ok(said) && said.done { .Some(said.clone()) } else { .None }
+}
+
+/// Makes one write: asks `check`, and calls `do` only when [[next]] says so. `r` is saved with
+/// each intent and each reply.
+priv fn Site.write(s: Site, mut r: Record, step: WritingStep) -> Result<Reply, Stop>
+    needs { Steps, Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy } {
+    let waits = s.config.waits()
+    let seconds = match step { .Migrate => waits.migrate, .Upload => waits.upload, .Rollback => waits.rollback }
+    let tries = s.tries(seconds * 1000)
+    let others = s.others(r, .Some(step))?
+    let heard: Option<Heard> = .None
+    let found: Option<Reply> = .None
+    s.recover_reply(mut r, step)?
+    loop {
+        let settling: Vec<Call> = []
+        let blocker = step
+        for c in others {
+            let known = Call { fate: s.fate_of(c)?, confirmed: c.confirmed }
+            if known.fate is .Running { .. } { blocker = c.step }
+            settling.push(known)
+        }
+        let issue = r.issue(step)
+        let own: Option<Call> = if issue is .Some(i) {
+            .Some(Call { fate: fate(s.journal.dir, call_name(r.id, step, i.count), i, s.call_ms())?, confirmed: false })
+        } else { .None }
+        let started = if issue is .Some(i) { i.count } else { 0 }
+        let now = Moment.now()
+        let known = Known { now: now.ms, patience: s.config.patience(), others: settling, own, started, limit: s.config.write_attempt_limit, heard }
+        match next(known) {
+            .Ask => match s.check(r, step, issue, tries) {
+                .Ok(reply) => {
+                    heard = .Some(Heard { answer: if reply.done { .Done } else if reply.pending == .Some(true) { .Pending } else { .Nothing }, at: now.ms })
+                    found = .Some(reply.clone())
+                },
+                .Err(.Temporary { reason, next, pending }) => {
+                    if !tries.again(false, 0) { return .Err(.Temporary { reason: reason.clone(), next: next.clone(), pending }) }
+                },
+                .Err(stop) => return .Err(stop.clone()),
+            },
+            .Adopt => return .Ok(found ?? fail Unreadable { path: "" }),
+            .Wait(why) => {
+                heard = .None
+                let reason = if why is .StillRunning { "${blocker.name()}-still-running" } else { "${step.name()}-readback-pending" }
+                let most = if why is .Settling { until } { std.num.max(until - now.ms, 1).to_u64() } else { 0 }
+                if !tries.again(true, most) { return .Err(Stop.waiting(reason)) }
+            },
+            .EndOverdue => {
+                heard = .None
+                for c in others { if s.fate_of(c)? is .Running { .. } { end_call(s.journal.dir, c.name)? } }
+                if own is .Some(Call { fate: .Running { .. }, .. }) { end_call(s.journal.dir, call_name(r.id, step, started))? }
+            },
+            .GiveUp => return .Err(.Failed { reason: "${step.name()}-write-not-visible", next: .None }),
+            .Write => {
+                heard = .None
+                let left = tries.left_ms()
+                if left == 0 { return .Err(.Temporary { reason: "${step.name()}-deadline-expired", next: .None, pending: false }) }
+                let limit = std.num.min(s.call_ms(), left)
+                if s.make_call(mut r, step, started + 1, limit, tries.attempt)? is .Some(ending) {
+                    match interpret(step.step(), ending, limit < s.call_ms()) {
+                        .Ok(_) => (),
+                        .Err(.Temporary { reason, next, pending }) => {
+                            if !tries.again(false, 0) { return .Err(.Temporary { reason: reason.clone(), next: next.clone(), pending }) }
+                        },
+                        .Err(stop) => return .Err(stop.clone()),
+                    }
+                }
+            },
+        }
+    }
+}
+
+priv fn Site.check(s: Site, r: Record, step: WritingStep, issue: Option<Issue>, tries: Tries) -> Result<Reply, Stop> needs { Steps, std.sys.Clock } {
+    let left = tries.left_ms()
+    if left == 0 { return .Err(.Temporary { reason: "${step.name()}-deadline-expired", next: .None, pending: false }) }
+    let limit = std.num.min(s.call_ms(), left)
+    interpret(step.step(), Steps.run(s.program(step.step()), "check", r.input(step.step(), tries.attempt, issue, false), limit, s.environment), limit < s.call_ms())
+}
+
+/// Saves the intent, has a keeper make the call, and saves what came of it. Answers how the step
+/// ended, or nothing when that is not known.
+priv fn Site.make_call(s: Site, mut r: Record, step: WritingStep, count: u64, limit_ms: u64, attempt: u64) -> Option<Ending>
+    needs { Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy } {
+    let call = call_name(r.id, step, count)
+    let input = r.input(step.step(), attempt, .None, false)
+    let at = Moment.now()
+    let until = Moment { ms: at.ms + limit_ms.to_i64() }
+    prepare_call(s.journal.dir, call)?
+    let on = place(s.journal.dir)
+    r.set_issue(step, Issue { count, at, on: if on.is_empty() { .None } else { .Some(on) }, until: .Some(until), ended: .None })
+    s.save(mut r)?
+    let order = Order {
+        journal: s.journal.dir.clone(), call: call.clone(), checkout: s.checkout.clone(), program: s.program(step.step())
+        input, until, hidden: s.environment.hidden.clone(), address: s.address
+    }
+    Keeper.run(order, s.environment)
+    s.recover_reply(mut r, step)?
+}
+
+/// Takes a keeper's saved reply into the record, if the record does not have it yet. This is how
+/// a release that was killed during a `do` still learns what the step said.
+priv fn Site.recover_reply(s: Site, mut r: Record, step: WritingStep) -> Option<Ending>
+    needs { keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy } {
+    let .Some(issue) = r.issue(step) else { return .None }
+    let call = call_name(r.id, step, issue.count)
+    if issue.ended is .Some(_) { return .None }
+    let .Some(ending) = heard_from(s.journal.dir, call) else { return .None }
+    let ended = fate(s.journal.dir, call, issue, s.call_ms())?
+    if ended is .Ended { at } { issue.ended = .Some(Moment { ms: at }) }
+    if interpret(step.step(), ending, false) is .Ok(reply) { issue.evidence = reply.evidence.clone() }
+    let finished = issue.ended is .Some(_)
+    r.set_issue(step, move issue)
+    s.save(mut r)?
+    if finished { forget_call(s.journal.dir, call) }
+    .Some(ending)
+}
+
+/// Saves the record as it stands, as its next version.
+pub fn Site.save(s: Site, mut r: Record) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable, Busy } {
+    r.touch(Moment.now())
+    s.journal.save(r)?
+}
+
+// Phases
+
+/// Runs the phase the release is in and moves it on. The caller saves.
+pub fn Site.run_phase(s: Site, mut r: Record, phase: Phase)
+    needs { Steps, Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy } {
+    let result = s.perform(mut r, phase)?
+    let now = Moment.now()
+    match result {
+        .Ok(how) => {
+            let held: Option<Failure> = if how is .Held { .Some(Failure { kind: .Held, at: phase, reason: "verification-unknown", next: "release verify ${r.id}" }) } else { .None }
+            r.finish(how, held, now)
+        },
+        .Err(stop) => {
+            let (how, failure) = s.stopped(r, phase, stop)
+            r.finish(how, .Some(failure), now)
+        },
+    }
+}
+
+priv fn Site.stopped(s: Site, r: Record, phase: Phase, stop: Stop) -> (Outcome, Failure) {
+    let (how, kind, reason, next): (Outcome, Fault, str, Option<str>) = match stop {
+        .Refused { reason, next } => (.Refused, .Refused, reason.clone(), .Some(next.clone())),
+        .Temporary { reason, next, .. } => (.Failed, .Temporary, reason.clone(), next.clone()),
+        .Failed { reason, next } => (.Failed, .Failed, reason.clone(), next.clone()),
+        .Crashed { reason } => (.Crashed, .Crash, reason.clone() ?? "${phase.name()}-crashed", .None),
+    }
+    // A verification that did not happen says nothing about the release, so it holds.
+    if phase is .Verifying && how is .Failed {
+        return (.Held, Failure { kind: .Held, at: phase, reason, next: next ?? "release verify ${r.id}" })
+    }
+    (how, Failure { kind, at: phase, reason, next: next ?? s.next.clone() })
+}
+
+priv fn Site.perform(s: Site, mut r: Record, phase: Phase) -> Result<Outcome, Stop>
+    needs { Steps, Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy } {
+    let broken = Result<Outcome, Stop>.Err(.Crashed { reason: .None })
+    match phase {
+        .Identifying => {
+            let reply = s.read(r, .Identify, .None)?
+            let .Some(a) = reply.artifact() else { return broken }
+            if a.commit != r.commit { return .Err(.Refused { reason: "artifact-commit-mismatch", next: "release rehearse" }) }
+            r.context.artifact = .Some(a)
+        },
+        .Planning => {
+            let reply = s.read(r, .Plan, .None)?
+            let .Some(p) = reply.plan() else { return broken }
+            r.context.plan = .Some(p)
+        },
+        .ReadingRehearsalLive => {
+            let reply = s.read(r, .ReadLive, .None)?
+            let .Some(l) = reply.live() else { return broken }
+            r.context.rehearsal_live = .Some(l)
+        },
+        .CheckingRehearsalMigrate => if s.config.steps.migrate is .Some(_) { return s.run_probe(mut r, .Migrate) },
+        .CheckingRehearsalUpload => return s.run_probe(mut r, .Upload),
+        .CheckingRehearsalRollback => return s.run_probe(mut r, .Rollback),
+        .ReadingRehearsalVerify => return s.run_probe(mut r, .Verify),
+        .PreparingPlan => {
+            let reply = s.read(r, .Plan, .None)?
+            let .Some(p) = reply.plan() else { return broken }
+            if r.context.plan != .Some(p.clone()) { return .Err(.Refused { reason: "plan-changed", next: "release rehearse" }) }
+            if p.change is .NeedsApproval { return .Err(.Refused { reason: "plan-needs-approval", next: "release rehearse" }) }
+        },
+        .PreparingLive => {
+            let reply = s.read(r, .ReadLive, .None)?
+            let .Some(l) = reply.live() else { return broken }
+            r.context.rollback_point = .Some(l)
+        },
+        .Migrating => {
+            if s.config.steps.migrate is .None { r.context.migrate = .Some(Migrations { migrations: [] }) } else {
+                match s.write(mut r, .Migrate)? {
+                    .Ok(reply) => {
+                        let .Some(m) = reply.migrations() else { return broken }
+                        r.context.migrate = .Some(m)
+                    },
+                    .Err(stop) => return .Err(stop.clone()),
+                }
+            }
+        },
+        .Uploading => match s.write(mut r, .Upload)? {
+            .Ok(reply) => {
+                let .Some(d) = reply.deployments() else { return broken }
+                r.context.upload = .Some(d)
+            },
+            .Err(stop) => return .Err(stop.clone()),
+        },
+        .Promoting => {
+            let expected = r.context.upload.clone() ?? Deployments { deployments: Map.new() }
+            if expected.deployments.len() == 0 { return .Err(.Failed { reason: "no-deployments-to-promote", next: .None }) }
+            let reply = s.read(r, .ReadLive, .Some(expected))?
+            r.context.live = reply.live()
+        },
+        .Verifying => {
+            let reply = s.read(r, .Verify, .None)?
+            let .Some(c) = reply.checks() else { return broken }
+            let health = c.checks.values()
+            r.context.verify = .Some(c)
+            if health.contains(.Failed) {
+                r.context.verification_failed = true
+                return .Ok(.MeasuredFailure)
+            }
+            if health.is_empty() || health.contains(.Unknown) { return .Ok(.Held) }
+        },
+        .RollingBack => {
+            let .Some(point) = r.context.rollback_point.clone() else { return broken }
+            match s.write(mut r, .Rollback)? {
+                .Ok(reply) => {
+                    let .Some(d) = reply.restored() else { return broken }
+                    if !matches_point(d, point) { return .Err(.Failed { reason: "rollback-readback-mismatch", next: .None }) }
+                    r.context.rollback = .Some(d)
+                },
+                .Err(stop) => return .Err(stop.clone()),
+            }
+        },
+    }
+    .Ok(.Completed)
+}
+
+priv fn matches_point(d: Restored, point: Live) -> bool {
+    if d.restored.len() != point.services.len() { return false }
+    for name in point.services.keys_view() {
+        let commit = point.services.get_view(name)
+        if !(commit is .Some(s) && d.restored.lookup(name) == Option.Some(s.commit.clone())) { return false }
+    }
+    true
+}
+
+priv fn Site.run_probe(s: Site, mut r: Record, step: Step) -> Result<Outcome, Stop> needs { Steps, std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    let result = s.probe(r, step)
+    let outcome: Probed = match result {
+        .Ok(p) => p,
+        .Err(.Refused { .. }) => .Refused,
+        .Err(.Temporary { .. }) => .Temporary,
+        .Err(.Failed { .. }) => .Failed,
+        .Err(.Crashed { .. }) => .Crash,
+    }
+    let probe: Option<Probe> = .Some(Probe { duration_ms: (std.sys.Clock.now() - started) / 1_000_000, checked_at: .Some(Moment.now()), outcome })
+    let all = r.context.rehearsal_probes ?? Probes {}
+    match step { .Migrate => all.migrate = probe, .Upload => all.upload = probe, .Rollback => all.rollback = probe, _ => all.verify = probe }
+    r.context.rehearsal_probes = .Some(all)
+    match result { .Ok(_) => .Ok(.Completed), .Err(stop) => .Err(stop.clone()) }
+}
+
+// The whole way
+
+priv fn Probes.of(p: Probes, step: Step) -> Option<Probe> {
+    match step { .Migrate => p.migrate, .Upload => p.upload, .Rollback => p.rollback, _ => p.verify }
+}
+
+priv const PROBES: [(Phase, Step); 4] = [
+    (.CheckingRehearsalMigrate, .Migrate), (.CheckingRehearsalUpload, .Upload)
+    (.CheckingRehearsalRollback, .Rollback), (.ReadingRehearsalVerify, .Verify)
+]
+
+/// Whether a step was tried, passed, and recently enough. `run_now` lists those this command tried.
+priv fn Site.is_fresh(s: Site, r: Record, step: Step, run_now: Vec<Step>, now: Moment) -> bool {
+    if step is .Migrate && s.config.steps.migrate is .None { return true }
+    let .Some(p) = (r.context.rehearsal_probes ?? Probes {}).of(step) else { return false }
+    let passed = if step is .Verify { p.outcome is .Done } else { p.outcome is .Done | .NotDone | .Pending }
+    if !passed { return false }
+    if run_now.contains(step) { return true }
+    p.checked_at is .Some(at) && at <= now && now.after(at) < s.config.rehearsal_max_age_seconds * 1000
+}
+
+/// Drives the release until `goal` or a stop, saving every move. `keep_record` is false for `plan`.
+pub fn Site.drive(s: Site, mut r: Record, goal: Until, keep_record: bool)
+    needs { Steps, Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy } {
+    let run_now: Vec<Step> = []
+    loop {
+        let arrived = match goal {
+            .Planned => r.state is .Doing { phase: .ReadingRehearsalLive },
+            .Rehearsed => r.state is .Rehearsed,
+            .Live => r.state is .Live,
+            .Settled => false,
+        }
+        if arrived || r.state is .Doing { phase: .Verifying } { return }
+        let now = Moment.now()
+        let reached: u64 = 0
+        let probing: Option<Step> = .None
+        for row in PROBES {
+            if r.state == .Doing(row.0) { probing = .Some(row.1); break }
+            reached += 1
+        }
+        // Nothing is written until every step has been tried here, and recently.
+        let guarded = goal is .Live && !r.has_issued() && r.state is .Rehearsed | .Prepared | .Migrated | .Doing { phase: .Migrating | .Uploading | .RollingBack }
+        let must_be_fresh = if guarded { 4 } else if probing is .Some(_) { reached } else { 0 }
+        let stale = false
+        for i in 0..must_be_fresh { if !s.is_fresh(r, PROBES[i].1, run_now, now) { stale = true } }
+        if stale {
+            let _ = r.ask(.RefreshProbes, now)
+            if keep_record { s.journal.save(r)? }
+            run_now.clear()
+            continue
+        }
+        let preflight: Option<Preflight> = if goal is .Live && (r.state is .Doing { phase: .ReadingRehearsalLive } || probing is .Some(_)) { .Some(.Ran) }
+            else if guarded { .Some(if run_now.is_empty() { .Reused } else { .Ran }) } else { .None }
+        if preflight is .Some(_) && r.context.preflight != preflight {
+            r.context.preflight = preflight
+            r.touch(now)
+            if keep_record { s.journal.save(r)? }
+        }
+        if r.state is .Doing { phase } {
+            s.run_phase(mut r, phase)?
+            if probing is .Some(step) && r.context.failure is .None { run_now.push(step) }
+        } else if !r.ask(.Advance, now) { return }
+        if keep_record { s.journal.save(r)? }
+    }
+}

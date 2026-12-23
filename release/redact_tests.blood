@@ -1,0 +1,68 @@
+namespace release
+
+priv fn alphabet_text(mut t: std.Tape, alphabet: str, least: u64, most: u64) -> str {
+    let out = ""
+    for _ in 0..t.uint_span(least, most) { out.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    out
+}
+
+/// Every way v1.3.5 recognises a credential, written by hand rather than by the code under test.
+priv fn written(value: str, form: u64) -> str {
+    let bytes = std.bytes.of_str(value)
+    match form {
+        0 => value.clone(),
+        1 => std.enc.base64_str(bytes, .Standard),
+        2 => std.enc.base64_str(bytes, .StandardNoPad),
+        3 => std.enc.base64_str(bytes, .Url),
+        4 => std.enc.base64_str(bytes, .UrlNoPad),
+        5 => { let s = ""; std.enc.push_percent(mut s, value, .Form); s },
+        6 => { let s = ""; std.enc.push_percent(mut s, std.enc.base64_str(bytes, .Standard), .Component); s },
+        7 => { let quoted = std.json.encode(value); quoted[1..quoted.len() - 1].clone() },
+        _ => "Basic ${std.enc.base64_str(std.bytes.of_str("someone:$value"), .Standard)}",
+    }
+}
+
+test "a listed value is hidden in every form, and its name reported" {
+    verify.property(seed: 11, trials: 600) { mut t =>
+        let value = alphabet_text(mut t, "abcXYZ019+/=&?%\"\\ @:~", 8, 40)
+        let shown = written(value, t.pick(9))
+        let clean = Redactor.new([("TOKEN", value)]).clean("before $shown after")
+        !clean.text.contains(shown) && clean.found == ["TOKEN"] && clean.text.starts_with("before ") && clean.text.ends_with(" after")
+    }
+}
+
+test "a value split between any two writes is still hidden" {
+    verify.property(seed: 12, trials: 300) { mut t =>
+        let value = alphabet_text(mut t, "abcdefgh01234567", 8, 30)
+        let line = "one\ntoken=${written(value, t.pick(9))}\nthree"
+        let r = Redactor.new([("TOKEN", value.clone())])
+        let bytes = std.bytes.of_str(line)
+        let cut = t.uint_span(0, bytes.len())
+        let s = Redactor.Stream.new()
+        let out = s.push(r, bytes[0..cut])
+        out.push(s.push(r, bytes[cut..bytes.len()]))
+        out.push(s.finish(r))
+        out == r.clean(line).text && !out.contains(value)
+    }
+}
+
+test "ordinary text, short values and other people's Basic tokens are left alone" {
+    let r = Redactor.new([("REGION", "eu-west"), ("TOKEN", "secret-value-1")])
+    for text in ["eu-west is a region", "Basic training starts", "Basic dXNlcjpvdGhlcg==", "basic", "Basic ", ""] {
+        assert r.clean(text).text == text
+    }
+}
+
+test "a value that contains another goes whole" {
+    let r = Redactor.new([("SHORT", "abcdefgh"), ("LONG", "abcdefghijkl")])
+    assert r.clean("x abcdefghijkl y").text == "x [redacted] y"
+}
+
+test "a long line without an end is passed on in parts, never showing the value" {
+    let r = Redactor.new([("TOKEN", "secret-value-1")])
+    let s = Redactor.Stream.new()
+    let out = ""
+    for _ in 0..40 { out.push(s.push(r, std.bytes.of_str("${std.text.repeat("x", 9_000)}secret-value-1"))) }
+    out.push(s.finish(r))
+    assert !out.contains("secret-value") && std.text.count(out, "[redacted]") == 40
+}

@@ -3,7 +3,7 @@
   "result": {
     "order": [
       "release", "project", "commit", "state", "failedAt", "reason", "retrySafe", "toLiveMs", "overCeiling", "store", "next", "log",
-      "verifyLog", "notify", "preflight", "plan", "artifact", "rehearsalProbes", "launcher"
+      "verifyLog", "preflight", "notify", "plan", "artifact", "rehearsalProbes", "launcher"
     ],
     "always": ["release", "project", "commit", "state", "failedAt", "reason", "retrySafe", "toLiveMs", "overCeiling", "store", "next"],
     "only_in_result_states": ["planned", "busy", "crash", "started"],

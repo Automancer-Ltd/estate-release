@@ -1,0 +1,62 @@
+namespace release
+
+priv const NODE_RECORDS: str = "contract/node-records.jsonl"
+
+test "every state the Node version saves is read and written back byte for byte" {
+    provide { std.sys.SystemFs } {
+        let seen: Set<str> = Set.new()
+        for line in std.sys.Fs.read_text(NODE_RECORDS)?.lines() {
+            if line.is_empty() { continue }
+            let r = std.json.decode<Record>(line)?
+            assert std.json.encode(r) == line
+            let _ = seen.insert(r.state.name())
+        }
+        assert seen.len() == 24
+    }
+}
+
+test "the oldest records, which only count their writes, are read and kept" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text(NODE_RECORDS)?
+        for line in text.lines() {
+            let r = std.json.decode<Record>(line)?
+            if r.issue(.Upload) is .None { continue }
+            r.context.do_issued = .Some(Issues { upload: .Some(.Count(2)) })
+            let again = std.json.decode<Record>(std.json.encode(r))?
+            assert std.json.encode(again).contains("\"doIssued\":{\"upload\":2}")
+            assert again.issue(.Upload) is .Some(i) && i.count == 2 && i.at == r.updated_at && i.on is .None
+        }
+    }
+}
+
+priv fn texts(list: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(v) && v.as_str() is .Some(s) { out.push(s) } }
+    out
+}
+
+test "the 38 state names are those of the contract" {
+    provide { std.sys.SystemFs } {
+        let contract = std.json.Value.parse(std.sys.Fs.read_text("contract/contract.json")?)?
+        let states = contract.get("states")?
+        let names: Set<str> = Set.new()
+        for name in texts(states.get("phases")?) {
+            let state = State.from_name(name) ?? .Candidate
+            assert state is .Doing { phase } && phase.name() == name
+            let crashed = states.get("crashed")?.get(name)?.as_str() ?? ""
+            assert state is .Doing { phase } && State.Crashed { phase }.name() == crashed
+            let _ = names.insert(name.clone())
+            let _ = names.insert(crashed)
+        }
+        for name in texts(states.get("rests")?) {
+            assert (State.from_name(name) ?? .Doing(.Planning)).name() == name
+            let _ = names.insert(name.clone())
+        }
+        assert names.len() == 38
+    }
+}
+
+test "a moment keeps its milliseconds, whatever offset it was given in" {
+    for text in ["2026-01-02T03:04:05.678Z", "1999-12-31T23:59:59.000Z", "2026-12-23T20:29:56.022Z"] { assert Moment.parse(text)?.text() == text }
+    assert Moment.parse("2026-01-02T03:04:05+01:00")?.text() == "2026-01-02T02:04:05.000Z"
+}

@@ -1,0 +1,261 @@
+/// A release as it is saved: one JSON file, shared byte for byte with the Node version.
+namespace release
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Phase {
+    Identifying, Planning, ReadingRehearsalLive
+    CheckingRehearsalMigrate, CheckingRehearsalUpload, CheckingRehearsalRollback, ReadingRehearsalVerify
+    PreparingPlan, PreparingLive
+    Migrating, Uploading, Promoting, Verifying, RollingBack
+}
+
+/// Where a release is: at rest, in a phase, or stopped by that phase breaking.
+@derive(Copy, Eq, Hash, Show)
+pub enum State {
+    Candidate, Rehearsed, Admitted, Prepared, Migrated, Uploaded, Live
+    Verified, Held, RolledBack, Failed, Refused, RollbackFailed
+    Doing { phase: Phase }
+    Crashed { phase: Phase }
+}
+
+/// The names in the file. The four rehearsal probes share one crash name, and the record's
+/// failure says which it was.
+priv const PHASES: [(Phase, str, str); 14] = [
+    (.Identifying, "identifying", "identifyCrashed")
+    (.Planning, "planning", "planCrashed")
+    (.ReadingRehearsalLive, "readingRehearsalLive", "rehearsalReadLiveCrashed")
+    (.CheckingRehearsalMigrate, "checkingRehearsalMigrate", "rehearsalProbeCrashed")
+    (.CheckingRehearsalUpload, "checkingRehearsalUpload", "rehearsalProbeCrashed")
+    (.CheckingRehearsalRollback, "checkingRehearsalRollback", "rehearsalProbeCrashed")
+    (.ReadingRehearsalVerify, "readingRehearsalVerify", "rehearsalProbeCrashed")
+    (.PreparingPlan, "preparingPlan", "preparePlanCrashed")
+    (.PreparingLive, "preparingLive", "prepareReadLiveCrashed")
+    (.Migrating, "migrating", "migrateCrashed")
+    (.Uploading, "uploading", "uploadCrashed")
+    (.Promoting, "promoting", "promotionReadLiveCrashed")
+    (.Verifying, "verifying", "verifyCrashed")
+    (.RollingBack, "rollingBack", "rollbackCrashed")
+]
+
+priv const RESTS: [(State, str); 13] = [
+    (.Candidate, "candidate"), (.Rehearsed, "rehearsed"), (.Admitted, "admitted"), (.Prepared, "prepared")
+    (.Migrated, "migrated"), (.Uploaded, "uploaded"), (.Live, "live"), (.Verified, "verified"), (.Held, "held")
+    (.RolledBack, "rolledBack"), (.Failed, "failed"), (.Refused, "refused"), (.RollbackFailed, "rollbackFailed")
+]
+
+pub fn Phase.name(p: Phase) -> str {
+    for row in PHASES { if row.0 == p { return row.1.clone() } }
+    ""
+}
+
+pub fn State.name(s: State) -> str {
+    match s {
+        .Doing { phase } => phase.name(),
+        .Crashed { phase } => {
+            for row in PHASES { if row.0 == phase { return row.2.clone() } }
+            ""
+        },
+        _ => {
+            for row in RESTS { if row.0 == s { return row.1.clone() } }
+            ""
+        },
+    }
+}
+
+pub fn State.from_name(name: str) -> Option<State> {
+    for row in RESTS { if row.1 == name { return .Some(row.0) } }
+    for row in PHASES {
+        if row.1 == name { return .Some(.Doing(row.0)) }
+        if row.2 == name { return .Some(.Crashed(row.0)) }
+    }
+    .None
+}
+
+/// Reads the state a JSON string names.
+priv fn state_in(bytes: [u8], mut at: u64) -> State fails { std.json.Bad } {
+    let start = at
+    let name: str = std.Json.from_json(bytes, mut at)?
+    State.from_name(name) ?? fail std.json.Bad { at: start, expected: "a state", found: .Other }
+}
+
+impl std.Json for State {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.name(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> State fails { std.json.Bad } { state_in(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> State fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn absent() -> State fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "a state", found: .Other } }
+}
+
+impl std.Json for Phase {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.name(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Phase fails { std.json.Bad } {
+        let start = at
+        let .Doing { phase } = state_in(bytes, mut at)? else { fail std.json.Bad { at: start, expected: "a phase", found: .Other } }
+        phase
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Phase fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn absent() -> Phase fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "a phase", found: .Other } }
+}
+
+@derive(std.Json, Copy, Eq, Show) @std.Json(rename_all: "camelCase")
+pub enum Goal { Rehearse, Ship }
+
+@derive(std.Json, Copy, Eq, Show) @std.Json(rename_all: "kebab-case")
+pub enum Place { Fleet, GithubActions }
+
+@derive(std.Json, Copy, Eq, Show) @std.Json(rename_all: "kebab-case")
+pub enum Change { NoOp, Update, NeedsApproval }
+
+@derive(std.Json, Copy, Eq, Show) @std.Json(rename_all: "kebab-case")
+pub enum SchemaChange { None, Additive, Breaking }
+
+@derive(std.Json, Copy, Eq, Show) @std.Json(rename_all: "camelCase")
+pub enum Health { Ok, Failed, Unknown }
+
+@derive(std.Json, Copy, Eq, Show) @std.Json(rename_all: "camelCase")
+pub enum Fault { Failed, Temporary, Refused, Crash, Held }
+
+@derive(std.Json, Copy, Eq, Show) @std.Json(rename_all: "camelCase")
+pub enum Sent { Sent, Failed }
+
+@derive(std.Json, Copy, Eq, Show) @std.Json(rename_all: "camelCase")
+pub enum Preflight { Ran, Reused }
+
+@derive(std.Json, Copy, Eq, Show) @std.Json(rename_all: "camelCase")
+pub enum Probed { Done, NotDone, Pending, Refused, Temporary, Failed, Crash }
+
+@derive(std.Json, Eq) pub struct Artifact { pub commit: str, pub digest: str, pub location: str }
+@derive(std.Json, Eq) pub struct Plan { pub hash: str, pub change: Change, pub schema: SchemaChange }
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Service { pub commit: str, pub deployment: str, pub activated_at: str }
+@derive(std.Json) pub struct Live { pub services: Map<str, Service> }
+@derive(std.Json) pub struct Migrations { pub migrations: Vec<str> }
+@derive(std.Json) pub struct Deployments { pub deployments: Map<str, str> }
+@derive(std.Json) pub struct Restored { pub restored: Map<str, str> }
+@derive(std.Json) pub struct Checks { pub checks: Map<str, Health> }
+
+/// Why a release stopped, and the command that carries on.
+@derive(std.Json, Eq) pub struct Failure { pub kind: Fault, pub at: Phase, pub reason: str, pub next: str }
+@derive(std.Json) pub struct Superseded { pub at: Moment, pub services: Map<str, str> }
+
+@derive(std.Json, Copy) @std.Json(rename_all: "camelCase")
+pub struct Probe {
+    pub duration_ms: u64
+    @std.Json(omit_empty: true) pub checked_at: Option<Moment>
+    pub outcome: Probed
+}
+
+@derive(std.Json, Copy)
+pub struct Probes {
+    @std.Json(omit_empty: true) pub migrate: Option<Probe> = .None
+    @std.Json(omit_empty: true) pub upload: Option<Probe> = .None
+    @std.Json(omit_empty: true) pub rollback: Option<Probe> = .None
+    @std.Json(omit_empty: true) pub verify: Option<Probe> = .None
+}
+
+/// The last `do` of one step. `on`, `until` and `ended` are ours: the Node version drops them,
+/// and a call without them is one whose end nobody can prove.
+@derive(std.Json)
+pub struct Issue {
+    pub count: u64
+    pub at: Moment
+    /// What the step replied, as JSON.
+    @std.Json(raw: true, omit_empty: true) pub evidence: str = ""
+    /// Which running system and journal folder the call was made from.
+    @std.Json(omit_empty: true) pub on: Option<str>
+    /// Its time limit.
+    @std.Json(omit_empty: true) pub until: Option<Moment>
+    /// When its keeper saw it end.
+    @std.Json(omit_empty: true) pub ended: Option<Moment>
+}
+
+/// An issue as saved. The oldest records hold only a count.
+pub enum SavedIssue { Count { count: u64 }, Issue { issue: Issue } }
+
+impl std.Json for SavedIssue {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Count { count } => std.Json.to_json(count, mut out, mut at),
+            .Issue { issue } => std.Json.to_json(issue, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> SavedIssue fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start < bytes.len() && bytes[start] == '{' {
+            let issue: Issue = std.Json.from_json(bytes, mut at)?
+            return .Issue(issue)
+        }
+        let count: u64 = std.Json.from_json(bytes, mut at)?
+        .Count(count)
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> SavedIssue fails { std.json.Bad } { std.Json.from_json(bytes, mut at)? }
+    fn absent() -> SavedIssue fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "an issue", found: .Other } }
+}
+
+@derive(std.Json)
+pub struct Issues {
+    @std.Json(omit_empty: true) pub migrate: Option<SavedIssue> = .None
+    @std.Json(omit_empty: true) pub upload: Option<SavedIssue> = .None
+    @std.Json(omit_empty: true) pub rollback: Option<SavedIssue> = .None
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Context {
+    pub goal: Goal
+    pub instruction_ref: Option<str> = .None
+    pub instruction_at: Option<str> = .None
+    @std.Json(omit_empty: true) pub admitted_at: Option<Moment> = .None
+    @std.Json(omit_empty: true) pub write_started_at: Option<Moment> = .None
+    pub admission: Option<str> = .None
+    @std.Json(omit_empty: true) pub artifact: Option<Artifact> = .None
+    @std.Json(omit_empty: true) pub plan: Option<Plan> = .None
+    @std.Json(omit_empty: true) pub rehearsal_live: Option<Live> = .None
+    @std.Json(omit_empty: true) pub rehearsal_probes: Option<Probes> = .None
+    @std.Json(omit_empty: true) pub preflight: Option<Preflight> = .None
+    /// The probes were refreshed on the way to a rollback, which is where to return.
+    @std.Json(omit_empty: true) pub preflight_rollback: Option<bool> = .None
+    @std.Json(omit_empty: true) pub notifications: Option<Map<str, Sent>> = .None
+    @std.Json(omit_empty: true) pub rollback_point: Option<Live> = .None
+    @std.Json(omit_empty: true) pub do_issued: Option<Issues> = .None
+    @std.Json(omit_empty: true) pub migrate: Option<Migrations> = .None
+    @std.Json(omit_empty: true) pub upload: Option<Deployments> = .None
+    @std.Json(omit_empty: true) pub live: Option<Live> = .None
+    @std.Json(omit_empty: true) pub verify: Option<Checks> = .None
+    @std.Json(omit_empty: true) pub rollback: Option<Restored> = .None
+    pub verification_failed: bool = false
+    @std.Json(omit_empty: true) pub failure: Option<Failure> = .None
+    @std.Json(omit_empty: true) pub superseded_by: Option<Superseded> = .None
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Record {
+    pub id: str
+    pub route: str
+    pub project: str
+    pub env: str
+    pub commit: str
+    pub machine_version: str
+    pub machine_ref: str
+    pub run_place: Place
+    /// Goes up by one with every save.
+    pub seq: u64
+    pub state: State
+    pub context: Context
+    pub created_at: Moment
+    pub updated_at: Moment
+    pub state_at: Moment
+    pub timings_ms: Map<str, u64>
+    pub to_live_ms: Option<u64>
+    pub over_ceiling: bool
+}
+
+/// `rel_` and a UUID.
+pub fn is_release_id(text: str) -> bool {
+    if text.len() != 40 || !text.starts_with("rel_") { return false }
+    for i in 4..40 {
+        let c = text.byte(i)
+        if !(c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+pub fn is_commit(text: str) -> bool { (text.len() == 40 || text.len() == 64) && std.enc.is_lower_hex(text) }

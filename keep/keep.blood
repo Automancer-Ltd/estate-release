@@ -12,7 +12,7 @@ pub service Keep default keep.Live {
     /// From now on, orphans of this process's children become its own children (Linux).
     fn adopt_orphans();
     /// Whether the children started next inherit `fd`.
-    fn share(fd: std.os.BorrowedFd, with_children: bool);
+    fn share(fd: i32, with_children: bool);
     /// Every other process that carries the call's mark or has its lock file open.
     fn survivors(call: str, lock: str) -> Vec<u32>;
     /// Ends those, and every descendant of this process. True when it is certain that nothing the
@@ -52,9 +52,9 @@ pub layer Live: Keep needs { std.sys.Fs, std.sys.Process, std.sys.Clock, C, std.
     fn adopt_orphans() {
         if std.os.target() is .Linux { let _ = C.prctl(PR_SET_CHILD_SUBREAPER, 1u64) ?? 0 }
     }
-    fn share(fd: std.os.BorrowedFd, with_children: bool) {
+    fn share(fd: i32, with_children: bool) {
         let flags = if with_children { 0 } else { std.os.FD_CLOEXEC }
-        let _ = std.os.Libc.fcntl(fd.raw_fd(), std.os.F_SETFD, flags) ?? 0
+        let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, flags) ?? 0
     }
     fn survivors(call: str, lock: str) -> Vec<u32> { find(call, lock) }
     fn end_all(call: str, lock: str) -> bool {
