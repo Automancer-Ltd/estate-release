@@ -1,0 +1,6 @@
+/// Turn-one evidence for DESIGN.md: the write protocol as a model, and saves under power loss.
+Package {
+    name: "proof"
+    toolchain: "0.0.20"
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

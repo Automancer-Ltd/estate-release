@@ -1,0 +1,103 @@
+/// `hold JOURNAL ROUTE STEP`: runs one step the way a release would, holding
+///
+/// - the route lock, on a file and on the address the Node version uses, for this process only;
+/// - the call lock, which the step inherits, so it is free only when the step has truly ended.
+namespace hold
+
+/// The abstract Unix socket the Node version binds (Linux only).
+extern service Sockets {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket";
+    fn bind(fd: i32, @ptr address: [u8], len: u32) -> i32 fails { std.os.Errno } = "bind";
+}
+
+const AF_UNIX: i32 = 1
+const SOCK_STREAM_CLOEXEC: i32 = 0x80001
+
+struct Busy { what: str }
+
+fn locked(path: str, what: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError, Busy } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    let held: Result<(), std.sys.IoError> = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+    if held is .Err(e) {
+        std.sys.Fs.close_quiet(move fd)
+        if e.kind is .WouldBlock { fail Busy { what: what.clone() } }
+        fail e
+    }
+    fd
+}
+
+/// Binds `\0estate-release-<sha256 of key>`, exactly as `withLocalLock` does.
+fn node_lock(key: str) -> std.os.Fd needs { Sockets, std.os.Libc } fails { std.os.Errno } {
+    let name = std.bytes.Bytes.new()
+    name.push_u16_le(1)
+    name.push_byte(0)
+    name.push_str("estate-release-")
+    let digest = std.crypto.sha256(std.bytes.of_str(key))
+    name.push_str(std.enc.hex_32(digest))
+    let raw = Sockets.socket(AF_UNIX, SOCK_STREAM_CLOEXEC, 0)?
+    let fd = std.os.from_raw(raw)
+    errdefer std.os.close_quiet(move fd)
+    let len = name.len().to_u32()
+    let _ = Sockets.bind(raw, name.view_of(), len)?
+    fd
+}
+
+fn run(journal: str, route: str, step: str) -> std.sys.Exit
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, Sockets } fails { std.sys.IoError, std.os.Errno, Busy } {
+    std.sys.Fs.make_dir_all(journal)?
+    let route_file = locked("$journal/.route.lock", "another release owns the route")?
+    defer std.sys.Fs.close_quiet(move route_file)
+    if std.os.target() is .Linux {
+        let address = node_lock("$journal/route/$route") catch { _ => fail Busy { what: "a Node release owns the route" } }
+        defer std.sys.Fs.close_quiet(move address)
+        return call(journal, step)?
+    }
+    call(journal, step)?
+}
+
+fn call(journal: str, step: str) -> std.sys.Exit
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, std.os.Errno, Busy } {
+    let lock = locked("$journal/.upload.1.lock", "the last do is still running")?
+    defer std.sys.Fs.close_quiet(move lock)
+    // The step must inherit this one; every other descriptor closes on exec.
+    let _ = std.os.Libc.fcntl(lock.borrow().raw_fd(), std.os.F_SETFD, 0)?
+    let command = std.sys.command(step)
+    std.sys.arg(mut command, "do")
+    command.env = .Some(["PATH=/usr/bin:/bin"])
+    let child = std.sys.spawn_io(command, .{ stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+    let said = try talk(mut child)
+    match move said {
+        .Ok(out) => {
+            let exit = std.sys.IoChild.wait(move child)?
+            std.sys.Stdio.write_out(out)?
+            exit
+        },
+        .Err(e) => {
+            std.sys.IoChild.abort(move child)
+            fail e
+        },
+    }
+}
+
+fn talk(mut child: std.sys.IoChild) -> std.bytes.Bytes needs { std.sys.Process } fails { std.sys.IoError } {
+    child.write_all(b"{\"release\":\"rel_1\"}\n")?
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    while child.read_stdout_some(mut out)? > 0 {}
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Sockets } {
+        let args = std.os.args()
+        try {
+            let exit = run(args[0], args[1], args[2])?
+            std.sys.Stdio.eprintln("step ended: $exit")
+            0
+        } catch {
+            Busy { what } => { std.sys.Stdio.eprintln("busy: $what"); 75 },
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot use $path"); 5 },
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("errno $code"); 5 },
+        }
+    }
+}

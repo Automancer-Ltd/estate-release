@@ -1,0 +1,13 @@
+namespace proof
+
+test "a record from the Node version is read and written back byte for byte, in every state" {
+    provide { std.sys.SystemFs } {
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("node-records.jsonl")?.lines() {
+            if line.is_empty() { continue }
+            assert std.json.encode(std.json.decode<Record>(line)?) == line
+            count += 1
+        }
+        assert count == 24
+    }
+}

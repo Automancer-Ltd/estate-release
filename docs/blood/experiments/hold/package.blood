@@ -1,0 +1,7 @@
+/// Turn-one evidence for DESIGN.md: a `do` process that outlives its machine still holds the lock.
+Package {
+    name: "hold"
+    entry: "hold.main"
+    toolchain: "0.0.20"
+    ffi: Ffi { symbols: ["fcntl", "socket", "bind"] }
+}
