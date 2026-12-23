@@ -66,7 +66,7 @@
   {"name": "a write that never started is made again", "runs": [{"args": ["ship"], "controls": {"behaviour": {"uploading": "lost before start"}}}]},
   {"name": "a failed readback is resumed without writing again", "runs": [{"args": ["ship"], "controls": {"behaviour": {"uploading": "failed readback"}}}, {"args": ["ship"]}, {"args": ["rehearse"]}, {"args": ["resume", "@1"], "controls": {}}]},
   {"name": "pending checks are waited for", "runs": [{"args": ["ship"], "controls": {"pending_checks": {"upload": 3, "migrate": 1}}}]},
-  {"name": "a late check is waited for", "runs": [{"args": ["ship"], "controls": {"lagging_checks": {"upload": 2}}}]},
+  {"name": "a late check is waited for", "runs": [{"args": ["ship"], "controls": {"lagging_checks": {"upload": 2}}}], "release": {"write_settle_ms": 3000}},
   {"name": "late live reads are waited for", "runs": [{"args": ["ship"], "controls": {"early_live_reads": 3}}]},
   {"name": "an invisible write stops at the limit", "release": {"write_attempt_limit": 2}, "runs": [{"args": ["ship"], "controls": {"hide_write": true}}, {"args": ["resume", "@1"]}, {"args": ["resume", "@1"], "controls": {}}]},
   {"name": "no migrate step", "deploy": "{\"project\":\"acme/web\",\"environment\":\"test\",\"release\":{\"machine\":\"v1\",\"route\":\"acme/web:test\",\"runs_in\":\"github-actions\",\"verify_minutes\":1,\"retry_delay_ms\":25,\"steps\":{\"identify\":\"identify\",\"plan\":\"plan\",\"upload\":\"upload\",\"read_live\":\"read_live\",\"verify\":\"verify\",\"rollback\":\"rollback\"}}}", "runs": [{"args": ["ship"]}]},

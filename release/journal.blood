@@ -77,6 +77,15 @@ pub fn Journal.hold_if_free(j: Journal, key: str) -> Option<Held> needs { std.sy
     .Some(move held)
 }
 
+/// The same, for a lock that is only ever held for the length of one save.
+priv fn Journal.hold_soon(j: Journal, key: str) -> Held needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Busy } {
+    for _ in 0..200 {
+        if move j.hold_if_free(key)? is .Some(held) { return move held }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail Busy {}
+}
+
 pub fn Journal.read(j: Journal, id: str) -> Option<Record> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
     let path = j.path_of(id)
     let text = std.sys.Fs.read_text(path) catch {
@@ -122,8 +131,8 @@ pub fn latest_writer(route: Vec<Record>) -> Option<Record> {
 
 /// Saves the record as the one after the save it was read from. When this returns, the record is
 /// on the disk; when it fails, nobody can say whether it is.
-pub fn Journal.save(j: Journal, r: Record) needs { std.sys.Fs, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable, Busy } {
-    let lock = j.hold("${j.dir}/record/${r.id}")?
+pub fn Journal.save(j: Journal, r: Record) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable, Busy } {
+    let lock = j.hold_soon("${j.dir}/record/${r.id}")?
     defer Held.release(move lock)
     let before = j.read(r.id)?
     let expected: Option<u64> = if r.seq == 0 { .None } else { .Some(r.seq - 1) }

@@ -42,7 +42,7 @@ priv fn Session.show(s: Session, state: Option<str>) -> Output {
     out
 }
 
-priv fn Session.save(mut s: Session, r: Record) needs { std.sys.Fs, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable, Busy } {
+priv fn Session.save(mut s: Session, r: Record) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable, Busy } {
     s.journal.save(r)?
     s.latest = .Some(r.clone())
 }
