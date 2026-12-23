@@ -1,0 +1,137 @@
+/// `trial prove`: every proof this machine can give, before a push.
+/// `trial prove --changed`: the same, but a proof is skipped when it has already passed for exactly
+/// the code it protects. Nothing is ever skipped on a guess: what decides is a digest of every file
+/// except the few named here as having no part in it, so a new or unknown file makes a proof run.
+namespace trial
+
+/// The slow proofs. The rest of `blood test` always runs.
+@derive(Copy, Eq)
+enum Proof { Models, Scenarios, Kills, Action }
+
+struct Ground { name: str, protects: str, leaves_out: Vec<str>, tests: str = "" }
+
+/// What each proof protects, and the only files that a change to cannot matter to it.
+fn Proof.ground(p: Proof) -> Ground {
+    match p {
+        .Models => Ground {
+            name: "models", protects: "no write twice or beside another, in any order of events", tests: "release/write_model_tests.blood"
+            leaves_out: ["release/action.blood", "release/github.blood", "release/pin.blood", "release/redact.blood", "trial/", "contract/", "action.yml", "bridge/", "docs/"]
+        },
+        .Scenarios => Ground { name: "scenarios", protects: "every answer that projects rely on", leaves_out: ["release/action.blood", "release/github.blood", "action.yml", "bridge/", "docs/"] },
+        .Kills => Ground { name: "kills", protects: "no write twice, whatever is killed", leaves_out: ["release/action.blood", "release/github.blood", "release/pin.blood", "release/redact.blood", "contract/", "action.yml", "bridge/", "docs/"] },
+        .Action => Ground { name: "action", protects: "the GitHub action", leaves_out: ["trial/kills.blood", "contract/", "bridge/", "docs/"] },
+    }
+}
+
+const PASSED: str = ".proofs"
+
+/// Every file that could matter to anything, in order.
+fn all_files() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    let folders: Vec<str> = ["."]
+    while folders.len() > 0 {
+        let folder = folders.pop() ?? break
+        for entry in std.sys.Fs.list(folder)? {
+            let path = if folder == "." { entry.name.clone() } else { "$folder/${entry.name}" }
+            // Git's own files, Blood's cache, what is built, and what is written here.
+            if [".git", ".blood", "dist", "node_modules", PASSED].any({ skip => skip == path }) { continue }
+            if entry.kind is .Dir { folders.push(path) } else { found.push(path) }
+        }
+    }
+    found.sort()
+    found
+}
+
+/// Stands for the code a proof protects, the proof itself, and the compiler, which `workspace.blood` names.
+fn Ground.digest(g: Ground, files: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = std.bytes.Bytes.new()
+    for path in files {
+        // Prose is no part of a program, and tests only of the proof that they are.
+        if path.ends_with(".md") || (path.ends_with("_tests.blood") && path != g.tests) || g.leaves_out.any({ out => path == out || (out.ends_with("/") && path.starts_with(out)) }) { continue }
+        all.push_str("$path ${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(path)?))}\n")
+    }
+    std.enc.hex_32(std.crypto.sha256(all))
+}
+
+/// One command of the proof, and how it is spoken of.
+struct Task { name: str, program: str, args: Vec<str>, env: Vec<str>, stamp: str = "" }
+
+struct Told { ok: bool, text: str }
+
+fn seconds_since(from: u64) -> str needs { std.sys.Clock } {
+    let tenths = (std.sys.Clock.now() - from) / 100_000_000
+    "${tenths / 10}.${tenths % 10} s"
+}
+
+/// Runs a command and answers its last line, or everything it said if it failed.
+fn Task.run(t: Task) -> Told needs { Outside } {
+    let from = std.sys.Clock.now()
+    let command = std.sys.command(t.program)
+    for a in t.args { std.sys.arg(mut command, a) }
+    if t.env.len() > 0 { command.env = .Some(t.env.clone()) }
+    std.sys.timeout(mut command, 900_000_000_000)
+    let out = std.sys.run_bytes(command, 4_000_000) catch { std.sys.IoError { .. } => return Told { ok: false, text: "FAILED  ${t.name}: could not start ${t.program}" } }
+    let said = "${std.text.from_utf8_lossy(out.stdout)}${std.text.from_utf8_lossy(out.stderr)}"
+    let ok = out.status is .Code { code: 0 } && !out.timed_out
+    if ok && !t.stamp.is_empty() { let _ = try std.sys.write_text("$PASSED/${t.stamp}", "passed\n") }
+    let lines = [l.clone() for l in said.lines() if !l.trim().is_empty()]
+    let last = if t.name == "lint" { "no warnings" } else if lines.is_empty() { "ok" } else { lines[lines.len() - 1].clone() }
+    if ok { Told { ok, text: "passed  ${t.name}, ${seconds_since(from)}: $last" } } else { Told { ok, text: "FAILED  ${t.name}, ${seconds_since(from)}\n$said" } }
+}
+
+/// Runs tasks one after another, and says at once how each went.
+fn run_in_turn(tasks: Vec<Task>) -> bool needs { Outside } {
+    for t in tasks {
+        let told = t.run()
+        let _ = try std.sys.Stdio.write_out("${told.text}\n")
+        if !told.ok { return false }
+    }
+    true
+}
+
+/// `env` is this program's own environment, `outputs` the file GitHub reads a step's outputs from.
+fn prove(changed: bool, env: Vec<str>, outputs: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
+    let from = std.sys.Clock.now()
+    std.sys.Fs.make_dir_all(PASSED)?
+    let files = all_files()?
+    let me = std.sys.Process.self_path()?
+    let program = "${std.path.resolve(".")?}/dist/release"
+    std.sys.Fs.make_dir_all("dist")?
+
+    // Everything a proof needs is built once. A full proof builds what would be published.
+    let build = Task { name: "build", program: "blood", args: ["build", "release.main", if changed { "--dev" } else { "--release" }, "-o", "dist/release"], env: env.clone() }
+    if !run_in_turn([build]) { return 1 }
+
+    let blood_env = env.clone()
+    if !changed { blood_env.push("BLOOD_NO_VERDICT_CACHE=1") }
+    // The models are slow on a small or busy machine. The usual limit is for tests that hang.
+    if !env.any({ v => v.starts_with("BLOOD_TEST_TIMEOUT_MS=") }) { blood_env.push("BLOOD_TEST_TIMEOUT_MS=240000") }
+    // Blood commands take turns, because they share a store. The trials run beside them.
+    let lanes: Vec<Vec<Task>> = [[for_blood("check", blood_env), for_blood("lint", blood_env)]]
+    for proof in [Proof.Models, .Scenarios, .Kills, .Action] {
+        let g = proof.ground()
+        let digest = g.digest(files)?
+        let stamp = "${g.name}-$digest"
+        let known = changed && std.sys.Fs.exists("$PASSED/$stamp")?
+        if known { std.sys.Stdio.write_out("SKIPPED ${g.name}, which protects ${g.protects}: it passed before for exactly this code (${digest[0..12].clone()})\n")? }
+        match proof {
+            .Models => {
+                let tests = for_blood("test", blood_env)
+                if known { tests.args.push("--skip-tag"); tests.args.push("model") } else { tests.stamp = stamp }
+                lanes[0].push(tests)
+            },
+            .Scenarios => if !known { lanes.push([Task { name: "scenarios", program: me.clone(), args: ["check", program.clone()], env: env.clone(), stamp }]) },
+            .Kills => if !known { lanes.push([Task { name: "kills", program: me.clone(), args: ["kill", program.clone()], env: env.clone(), stamp }]) },
+            // Only GitHub can run it, so the workflow is told whether to.
+            .Action => if !outputs.is_empty() {
+                add_line(outputs, "action=${if known { "skip" } else { "run" }}")?
+                add_line(outputs, "action-stamp=$PASSED/$stamp")?
+            },
+        }
+    }
+    let ok = !std.tasks.run_workers(lanes.len(), { i => run_in_turn(lanes[i]) }).contains(false)
+    std.sys.Stdio.write_out("${if ok { "proved" } else { "NOT PROVED" }} in ${seconds_since(from)}\n")?
+    if ok { 0 } else { 1 }
+}
+
+fn for_blood(verb: str, env: Vec<str>) -> Task { Task { name: verb.clone(), program: "blood", args: [verb.clone()], env: env.clone() } }

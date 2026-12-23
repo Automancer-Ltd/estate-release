@@ -149,11 +149,8 @@ priv fn conclude(journal: str, call: str, f: Facts) -> Fate needs { std.sys.Fs }
     j.fate
 }
 
-/// Ends whatever still holds a call that is past its limit.
-pub fn end_call(journal: str, call: str) needs { std.sys.Fs, keep.Keep, std.sys.Clock } fails { std.sys.IoError } {
-    let _ = keep.Keep.end_all(call, lock_of(journal, call))
-    if progress(journal, call) is .Some(.Running) | .None { save_progress(journal, call, .Gone(Moment.now()))? }
-}
+/// Ends whatever still holds a call that is past its limit. [[fate]] then finds out what is left.
+pub fn end_call(journal: str, call: str) needs { keep.Keep } { let _ = keep.Keep.end_all(call, lock_of(journal, call)) }
 
 /// Removes a file that is no longer needed. If it stays, it does no harm.
 pub fn remove_quiet(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }

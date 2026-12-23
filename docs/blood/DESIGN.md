@@ -97,6 +97,7 @@ every kind of child.
 | Part | Job | Touches the world |
 |---|---|---|
 | `release/write` | The rules above: one function from what is known to the next move | No |
+| `release/watch` | What may be concluded about an earlier call, and whether a keeper may start its step | No |
 | `release/journey` | Where a release may go from where it is | No |
 | `release/record`, `moment` | The record as types, with the saved names and JSON | No |
 | `release/protocol` | What a step reads, and what its answer means | No |
@@ -208,22 +209,40 @@ in both directions.
 
 | Promise | How | Result |
 |---|---|---|
-| P1: no write twice, beside another, or after a later one | Model check that drives `release/write` itself: an upload, its rollback and the next release's upload on one route, with kills, power cuts, lost and late requests, hidden orphans, frozen keepers, a moved journal and the Node version | Proved over 936,385 states |
+| P1: no write twice, beside another, or after a later one | Model check of an upload, its rollback and the next release's upload on one route, with kills, power cuts, failed saves, lost and late requests, late and hung keepers, hidden orphans, a moved journal and the Node version | Proved in four worlds, about 2.6 million states |
 | Every release finishes or stops by name | The same model, checked for progress | Proved |
-| The model would notice | Nine planted mistakes, among them v1.3.5's own rule, forgetting other steps, and never writing | All caught |
-| P1, D1: a crash at any point | A simulated ship cut before and after every one of its 199 disk operations, then resumed | 796 power cuts, none wrong |
+| P1, D1: a crash at any point | A simulated ship cut before and after every one of its 199 disk operations, then resumed. The real keeper runs in it | 796 power cuts, none wrong |
 | P1: a failing disk | 250 ships, each with one failed disk operation | None wrote unrecorded |
+| P1, P5: two releases on one route | Simulated: a new ship, a rollback and a supersede after a call whose end nobody saw; a newer release during a failing verification; a taken route; two commands from one place | Each waits, or stops |
 | P2, P3, P4 | Model check that drives `release/journey` itself, with a planted mistake | Proved over 149 places |
-| P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung and frozen, resumed or rolled back | 54 of 54, on each platform |
+| P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back; workers that let go of the lock; a new release on an old orphan | 61 of 61 |
 | Going back and forth | `trial kill` with v1.3.5 finishing what this began, and the other way round | 40 of 40, 33 of 33 |
-| The contract | `trial check`: 114 scenarios, compared with what v1.3.5 answered | 114 of 114, on each platform |
+| The contract | `trial check`: 114 scenarios, compared with what v1.3.5 answered | 114 of 114 |
 | P6 | Properties: no listed value survives in any form, split at any byte | 900 random cases |
 | P8 | The launcher against a made-up GitHub and forged programs; then against the real `v1` | Refused, and 114 of 114 |
 | D2 | Real records in 24 states, byte for byte, and records that only hold a count | Same bytes |
 
 v1.3.5 fails five of the 33 kills it can be put through, all of them orphans that write twice or after a rollback.
 
-A model covers the function it drives. The real kills are there to show that processes behave as modelled.
+### What the model drives, and what it does not
+
+It runs three functions of the product: `next` in `release/write`, and `judge` and `may_start` in `release/watch`. So it
+covers when a release writes, what it concludes about an earlier call, and whether a late keeper may still start.
+
+It does **not** run the code around them, and its copy of that code proves nothing about it:
+
+| Not in the model | What tests it instead |
+|---|---|
+| Which earlier calls are asked about (`release/drive`) | The simulated world with two releases, and `trial kill` |
+| Gathering the facts: locks, files, processes (`release/call`, `keep`) | Tests on a simulated disk, and `trial kill` |
+| Saving in the right order | The simulated power cuts |
+| Who may touch the route (`release/session`, `release/journal`) | The simulated world and the scenarios |
+
+Every guard in `write`, `watch`, `call`, `drive`, `journal`, `session` and `journey` that protects P1 to P5 has been taken
+out, one at a time, to see something fail. A new guard needs the same.
+
+The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
+within the settle time, and an orphan that nobody can find ends by its time limit.
 
 ### What the model found while this was being designed
 
@@ -235,10 +254,12 @@ Each of these would have been built in otherwise:
 4. A release waiting for its own keeper waited for ever if that keeper hung.
 5. A `check` that kept answering pending, because its own `do` hung, was never recognised as overdue.
 
+Taking the guards out one at a time found one more: `supersede` waited for an overdue orphan instead of ending it.
+
 ### Not shown
 
 - The workflows and the action have not run on GitHub. The action's part of the program has run here with a real journal
-  from a real run; the upload steps have not.
+  from a real run, and the candidate's jobs have been rehearsed by hand; the upload steps have not run.
 - Nothing has been published, so the new launcher has fetched v1.3.5 but not a Blood program from GitHub.
 - The simulated disk treats a new folder as safe at once, so it cannot test the loss of the journal folder itself. The
   program flushes the parent folder anyway, because POSIX does not promise it.
@@ -271,6 +292,8 @@ On **manual dispatch**, and never on a pull request:
 
 - `candidate=SHA` builds that commit on Linux x86-64, Linux arm64 and macOS arm64, and drives each program through the
   scenarios and the real kills. A broken Mac or Arm build is found before a tag. Publishing calls the same workflow.
+  Then the action ships in one job, and another job verifies and resumes from the uploaded journals alone. It holds no
+  secret and only reads.
 - `published=REF` runs a published pin through the launcher, proves that a changed copy is replaced, and plays every
   scenario against it.
 

@@ -2,6 +2,7 @@
 /// `trial record PROGRAM...`: writes down what a program answers.
 /// `trial kill PROGRAM... [-- OTHER...]`: real kills at every stage, carried on by the same
 /// program or by the other one.
+/// `trial prove [--changed]`: builds the program and runs all of it.
 /// `trial project DIR`: leaves a throwaway project behind, for the workflows.
 /// `trial pack OUT PLATFORM=FILE...`: makes `release.mjs`.
 namespace trial
@@ -13,6 +14,10 @@ pub fn main() -> u8 {
         if args.len() == 3 && args[0] == "later" {
             provide { std.os.Libc } { later(std.num.parse_u64(args[1]) ?? 0, args[2]) }
             return 0
+        }
+        if args.len() > 0 && args[0] == "prove" {
+            let env = ["${v.0}=${v.1}" for v in std.sys.Env.vars()]
+            return prove(args.contains("--changed"), env, std.sys.Env.var("GITHUB_OUTPUT") ?? "") ?? 1
         }
         if args.len() < 2 { return usage() }
         // `ONLY=text` picks scenarios by name.
@@ -46,7 +51,7 @@ pub fn main() -> u8 {
 }
 
 fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: trial check|record|kill PROGRAM... [-- OTHER...], or trial project DIR, or trial pack OUT PLATFORM=FILE...")
+    std.sys.Stdio.eprintln("usage: trial prove [--changed], or trial check|record|kill PROGRAM... [-- OTHER...], or trial project DIR, or trial pack OUT PLATFORM=FILE...")
     2
 }
 

@@ -32,8 +32,6 @@ jobs:
       actions: read
     env:
       BLOOD_CPU: generic
-      # The models are the slowest tests, and a small runner needs longer than the usual limit.
-      BLOOD_TEST_TIMEOUT_MS: "240000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,27 +45,32 @@ jobs:
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
           "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=HEAD
-      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends lld musl-dev
       - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
-      - run: blood pkg fetch
-      - run: blood check && blood lint && blood test
-      - name: Build the programs
-        run: |
-          mkdir -p dist
-          blood build release.main --release --target x86_64-unknown-linux-musl -o dist/release
-          blood build trial.main --dev -o dist/trial
-      - run: dist/trial check "$PWD/dist/release"
-      - run: dist/trial kill "$PWD/dist/release"
+      # What Blood has built and tested before, and a note of each slow proof that has passed.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .blood
+            .proofs
+          key: proofs-${{ hashFiles('workspace.blood', 'package.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: proofs-${{ hashFiles('workspace.blood', 'package.lock') }}-
+      - run: blood pkg fetch && mkdir -p dist && blood build trial.main --dev -o dist/trial
+      # Each slow proof runs unless it has passed for exactly the code it protects. The log names
+      # what is skipped. A candidate skips nothing.
+      - id: prove
+        run: dist/trial prove --changed
 
-      # The action itself, from this checkout: one job ships, a later step verifies from the
-      # uploaded journal alone.
-      - run: dist/trial project "$RUNNER_TEMP/project"
-      - run: cp -R "$RUNNER_TEMP/project" project
-      - uses: ./
+      # The action itself, from this checkout: ship, then verify from the uploaded journal alone.
+      - if: steps.prove.outputs.action == 'run'
+        run: dist/trial project project
+      - if: steps.prove.outputs.action == 'run'
+        uses: ./
         id: ship
         with: { command: ship, project-directory: project, record-directory: journal }
-      - run: rm -r journal
-      - uses: ./
+      - if: steps.prove.outputs.action == 'run'
+        run: rm -r journal
+      - if: steps.prove.outputs.action == 'run'
+        uses: ./
         id: verify
         with:
           command: verify
@@ -76,14 +79,25 @@ jobs:
           record-directory: journal
           record-run-id: ${{ github.run_id }}
       - name: Check what the action answered
+        if: steps.prove.outputs.action == 'run'
         env:
           SHIP: ${{ steps.ship.outputs.json }}
           VERIFY: ${{ steps.verify.outputs.json }}
           CODES: ${{ steps.ship.outputs.exit-code }} ${{ steps.verify.outputs.exit-code }}
+          PASSED: ${{ steps.prove.outputs.action-stamp }}
         run: |
           [[ "$CODES" == '0 0' ]]
           jq -e '.state == "live"' <<< "$SHIP"
           jq -e --argjson ship "$SHIP" '.state == "verified" and .release == $ship.release' <<< "$VERIFY"
+          echo passed > "$PASSED"
+      # After a failure too: what did pass need not run again.
+      - if: ${{ !cancelled() && steps.prove.outcome != 'skipped' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .blood
+            .proofs
+          key: proofs-${{ hashFiles('workspace.blood', 'package.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # A candidate is tried before it is tagged. Nothing below can write to the repository: the token
   # only reads, there are no secrets, and publishing lives in `release.yml`, which only a tag starts.

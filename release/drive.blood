@@ -157,7 +157,7 @@ pub fn Site.end_overdue_call(s: Site) -> Option<WritingStep> needs { std.sys.Fs,
     for r in s.journal.route(s.config.route)? {
         for c in earlier_calls(r, .None) {
             let .Running { until } = s.fate_of(c)? else { continue }
-            if Moment.now().ms > until + s.config.patience().grace { end_call(s.journal.dir, c.name)? }
+            if Moment.now().ms > until + s.config.patience().grace { end_call(s.journal.dir, c.name) }
             return .Some(c.step)
         }
     }
@@ -199,6 +199,8 @@ priv fn Site.write(s: Site, mut r: Record, step: WritingStep) -> Result<Reply, S
         let started = if issue is .Some(i) { i.count } else { 0 }
         let now = Moment.now()
         let known = Known { now: now.ms, patience: s.config.patience(), others: settling, own, started, limit: s.config.write_attempt_limit, heard }
+        // An answer serves one decision. Whatever is done about it, `check` is asked again before the next.
+        heard = .None
         match next(known) {
             .Ask => match s.check(r, step, issue, tries) {
                 .Ok(reply) => {
@@ -212,19 +214,18 @@ priv fn Site.write(s: Site, mut r: Record, step: WritingStep) -> Result<Reply, S
             },
             .Adopt => return .Ok(found ?? fail Unreadable { path: "" }),
             .Wait(why) => {
-                heard = .None
                 let reason = if blocker is .Some(other) { "${other.name()}-still-running" } else if why is .StillRunning { "${step.name()}-still-running" } else { "${step.name()}-readback-pending" }
                 let most = if why is .Settling { until } { std.num.max(until - now.ms, 1).to_u64() } else { 0 }
                 if !tries.again(true, most) { return .Err(Stop.waiting(reason)) }
             },
             .EndOverdue => {
-                heard = .None
-                for c in others { if s.fate_of(c)? is .Running { .. } { end_call(s.journal.dir, c.name)? } }
-                if own is .Some(Call { fate: .Running { .. }, .. }) { end_call(s.journal.dir, call_name(r.id, step, started))? }
+                for c in others { if s.fate_of(c)? is .Running { .. } { end_call(s.journal.dir, c.name) } }
+                if own is .Some(Call { fate: .Running { .. }, .. }) { end_call(s.journal.dir, call_name(r.id, step, started)) }
+                // What cannot be ended still counts as running.
+                if !tries.again(true, 0) { return .Err(Stop.waiting("${(blocker ?? step).name()}-still-running")) }
             },
             .GiveUp => return .Err(.Failed { reason: "${step.name()}-write-not-visible", next: .None }),
             .Write => {
-                heard = .None
                 let left = tries.left_ms()
                 if left == 0 { return .Err(.Temporary { reason: "${step.name()}-deadline-expired", next: .None, pending: false }) }
                 let limit = std.num.min(s.call_ms(), left)

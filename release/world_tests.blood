@@ -26,7 +26,17 @@ struct Acme.State {
     upload_code: u8 = 0
     /// The keeper dies after the write and before its reply is saved.
     keeper_dies: bool = false
+    /// The step is stopped, and its keeper cannot tell whether all of it has ended.
+    end_unsure: bool = false
+    /// What is live came from somewhere else: the right commit, but not what was uploaded.
+    elsewhere: bool = false
+    /// How long a `check` takes to give its answer, which holds for when it began.
+    check_ms: i64 = 0
+    /// How often a keeper ended what a step had left running.
+    cleared: u64 = 0
     newer_arrives: bool = false
+    /// A step ran while its call's lock was free for another keeper to take.
+    unlocked: bool = false
     /// What is checked out: each new commit is the next digit.
     commit: u64 = 1
     dice: u64 = 0
@@ -55,9 +65,14 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "upload fails" => a.upload_code = 1,
                 "upload works" => a.upload_code = 0,
                 "keeper dies" => a.keeper_dies = true,
+                "end unsure" => a.end_unsure = true,
+                "deployed elsewhere" => a.elsewhere = true,
+                "cleared up" => a.cleared += 1,
+                "unlocked" => a.unlocked = true,
                 "newer arrives" => a.newer_arrives = true,
                 "new commit" => { a.commit += 1; a.migrated = false },
                 "dice" => a.dice += 1,
+                "slow to check" => a.check_ms = 30_000,
                 "slow to show" => a.lag_ms = 10_000,
                 _ => a = Acme.State {},
             }
@@ -89,7 +104,7 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
         "plan" => say_done(true, "{\"hash\":\"${a.plan}\",\"change\":\"update\",\"schema\":\"additive\"}"),
         "migrate" => say_done(a.migrated, "{\"migrations\":[\"one\"]}"),
         "upload" => say_done(a.live == release && !release.is_empty(), "{\"deployments\":{\"web\":\"$release\"}}"),
-        "read_live" => say_done(true, if a.live.is_empty() { services(BEFORE, "first") } else { services(commit_named(a.commit), a.live) }),
+        "read_live" => say_done(true, if a.live.is_empty() { services(BEFORE, "first") } else { services(commit_named(a.commit), if a.elsewhere { "elsewhere" } else { a.live.clone() }) }),
         "verify" => say_done(true, "{\"checks\":{\"health\":\"${a.health}\"}}"),
         _ => say_done(a.rolled_back, "{\"restored\":{\"web\":\"$BEFORE\"}}"),
     }
@@ -102,12 +117,20 @@ fn release_in(input: str) -> str {
 }
 
 /// Answers for the project's steps. During `verify` a newer release can turn up.
-layer Steps.Acme: Steps needs { Acme, std.sys.Fs } {
+layer Steps.Acme: Steps needs { Acme, std.sys.Fs, std.sys.Clock } {
     fn run(program: str, argument: str, input: str, _limit_ms: u64, _environment: StepEnvironment) -> Ending {
         if program == "verify" && Acme.look().newer_arrives { let _: Option<()> = try { add_newer_writer()? } }
-        Acme.call(program, argument, release_in(input))
+        let answer = Acme.call(program, argument, release_in(input))
+        if argument == "check" && Acme.look().check_ms > 0 { std.sys.Clock.sleep(std.time.millis(Acme.look().check_ms)) }
+        answer
     }
-    fn write(order: Order, _limit_ms: u64, _environment: StepEnvironment, _lock: i32) -> Ending { Acme.call(order.program, "do", release_in(order.input)) }
+    fn write(order: Order, _limit_ms: u64, _environment: StepEnvironment, _lock: i32) -> Ending {
+        if (try_lock(lock_of(order.journal, order.call), .ReadWriteNoFollow) ?? .None) is .Some(free) {
+            std.sys.Fs.close_quiet(move free)
+            Acme.set("unlocked")
+        }
+        Acme.call(order.program, "do", release_in(order.input))
+    }
 }
 
 /// Another release that began to write a day later.
@@ -127,18 +150,21 @@ layer Keeper.Acme: Keeper needs { Acme, Steps, std.sys.Fs, std.sys.Env, std.sys.
             if Acme.look().keeper_dies {
                 save_progress(order.journal, order.call, .Running)?
                 let _ = Acme.call(order.program, "do", release_in(order.input))
+            } else if Acme.look().end_unsure {
+                let _ = Acme.call(order.program, "do", release_in(order.input))
+                save_progress(order.journal, order.call, .Ended { at: Moment.now(), ending: .Exited { code: 75, said: "" }, certain: false })?
             } else { keep_watch(order)? }
         }
     }
 }
 
 /// One machine where nothing outlives its keeper. Its address locks are files.
-layer keep.Keep.Quiet: keep.Keep needs { std.sys.Fs } {
+layer keep.Keep.Quiet: keep.Keep needs { std.sys.Fs, Acme } {
     fn here() -> str { "boot/space" }
     fn adopt_orphans() {}
     fn share(_fd: i32, _with_children: bool) {}
     fn survivors(_call: str, _lock: str) -> Vec<u32> { [] }
-    fn end_all(_call: str, _lock: str) -> bool { true }
+    fn end_all(_call: str, _lock: str) -> bool { Acme.set("cleared up"); true }
     fn node_lock(key: str) -> Option<std.os.Fd> { try_lock("/address-${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(key)))}", .ReadWriteCreateNoFollow) ?? .None }
     fn become(_path: str, _args: Vec<str>, _env: Vec<str>) {}
 }
@@ -276,6 +302,104 @@ test "a keeper that dies after the write is not asked to write again" {
         Acme.set("keeper dies")
         let a = command(["ship"])
         assert a.output.state == "live" && Acme.look().writes == ["migrate", "upload"]
+    }
+}
+
+test "what a keeper could not be sure of is kept, so that the wait for it does not start again" {
+    provide { World } {
+        set_up()?
+        Acme.set("end unsure")
+        assert command(["ship"]).output.state == "live"
+        assert Acme.look().writes == ["migrate", "upload"]
+        let call = call_name(saved_id() ?? "", .Upload, 1)
+        assert progress(JOURNAL, call) is .Some(.Ended { certain: false, .. })
+    }
+}
+
+test "an answer counts from when the check began, so a write that showed meanwhile is not made again" {
+    provide { World } {
+        set_up()?
+        Acme.set("slow to show")
+        Acme.set("slow to check")
+        let _ = command(["ship"])
+        let _ = carry_on()
+        assert Acme.look().writes == ["migrate", "upload"]
+    }
+}
+
+/// What a keeper lets its children inherit, in order.
+shareable service Shares { fn add(on: bool); fn all() -> Vec<bool>; }
+
+layer Shares.Memory: Shares {
+    let list: std.sync.Shared<std.sync.Mutex<Vec<bool>>> = std.sync.Shared.new_mutex<Vec<bool>>([])
+    fn add(on: bool) { std.sync.Shared.with_mutex(list) { mut l => l.push(on) } }
+    fn all() -> Vec<bool> { std.sync.Shared.with_mutex(list) { mut l => l.clone() } }
+}
+
+layer keep.Keep.Sharing: keep.Keep needs { Shares } {
+    fn here() -> str { "" }
+    fn adopt_orphans() {}
+    fn share(_fd: i32, with_children: bool) { Shares.add(with_children) }
+    fn survivors(_call: str, _lock: str) -> Vec<u32> { [] }
+    fn end_all(_call: str, _lock: str) -> bool { true }
+    fn node_lock(_key: str) -> Option<std.os.Fd> { .None }
+    fn become(_path: str, _args: Vec<str>, _env: Vec<str>) {}
+}
+
+test "a step is given its call's lock, and nothing that the keeper starts later is" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Stdio.Null, std.sys.Process.Test, Shares.Memory, keep.Keep.Sharing, Steps.Live(FOLDER.clone()) } {
+        let _ = Steps.write(an_order()?, 1000, StepEnvironment { entries: [], hidden: [] }, 9)
+        assert Shares.all() == [true, false]
+    }
+}
+
+/// An order for a call that has been prepared, and has not started.
+fn an_order() -> Order needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(JOURNAL)?
+    prepare_call(JOURNAL, "one")?
+    Order { journal: JOURNAL, call: "one", checkout: FOLDER, program: "upload", input: "{\"release\":\"r\"}", until: Moment { ms: Moment.now().ms + 60_000 }, hidden: [], address: .None }
+}
+
+/// The lock is with another keeper, or with a release that is closing the call at this moment.
+fn keep_watch_beside_another(order: Order) needs { World } fails { std.sys.IoError } {
+    let .Some(other) = try_lock(lock_of(order.journal, order.call), .ReadWriteNoFollow)? else { return }
+    defer std.sys.Fs.close_quiet(move other)
+    keep_watch(order)?
+}
+
+test "a keeper holds its call's lock while the step runs, and starts nothing if another has it" {
+    provide { World } {
+        set_up()?
+        let order = an_order()?
+        keep_watch_beside_another(order)?
+        assert Acme.look().writes.is_empty()
+        assert progress(JOURNAL, "one") is .None
+
+        keep_watch(order)?
+        assert Acme.look().writes == ["upload"]
+        assert !Acme.look().unlocked
+    }
+}
+
+test "a release is live only once what it uploaded is what is live" {
+    provide { World } {
+        set_up()?
+        Acme.set("deployed elsewhere")
+        assert command(["ship"]).output.state == "failed" && saved(saved_id() ?? "")?.context.failure is .Some(f) && f.at is .Promoting
+    }
+}
+
+test "a keeper ends what a failed step left running, and leaves the helpers of one that succeeded" {
+    provide { World } {
+        set_up()?
+        keep_watch(an_order()?)?
+        assert Acme.look().cleared == 0
+    }
+    provide { World } {
+        set_up()?
+        Acme.set("upload fails")
+        keep_watch(an_order()?)?
+        assert Acme.look().cleared == 1
     }
 }
 
@@ -432,6 +556,19 @@ test "a verification that fails while another command holds the route does not r
         s.verify(p, r)?
         assert s.latest is .Some(held) && held.state is .Held && held.context.failure is .Some(f) && f.reason == "route-busy"
         assert Acme.look().writes == ["migrate", "upload"]
+    }
+}
+
+test "nothing is written while the Node version holds the route" {
+    // Only Linux has the address that version locks.
+    if !(std.os.target() is .Linux) { return }
+    provide { World } {
+        set_up()?
+        let .Some(node) = keep.Keep.node_lock(Journal { dir: JOURNAL, github: true }.route_key(ROUTE)) else { assert false; return }
+        defer std.sys.Fs.close_quiet(move node)
+        let a = command(["ship"])
+        assert a.code == 75 && a.output.state == "busy"
+        assert Acme.look().writes.is_empty()
     }
 }
 

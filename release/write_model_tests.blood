@@ -395,7 +395,7 @@ fn Writes.go(m: Writes, before: Route, said: Answer) -> Option<Route> {
             let after = r
             for g in [UPLOAD, ROLLBACK, NEWER] {
                 let s = after.side(g)
-                if s.fate() is .Running { until } && until < NOW { after = after.with(g, Side { proc: .Ended, keeper: false, ..s.says(.Gone) }) }
+                if s.fate() is .Running { until } && until < NOW { after = after.with(g, Side { proc: .Ended, keeper: false, ..s }) }
             }
             .Some(after)
         },
@@ -470,11 +470,17 @@ fn proved(m: Writes) needs { std.test.Asserts } {
 }
 
 // One question, asked of four worlds, because all of it at once takes too long to be asked often.
+// `trial prove --changed` leaves out what is tagged `model` when nothing it protects has changed.
+@tag("model")
 test "no write lands twice, beside another or late, with two things going wrong" { proved(Writes { node: false }) }
+@tag("model")
 test "no write lands twice, beside another or late, with the Node version taking turns" { proved(Writes { faults: 1 }) }
+@tag("model")
 test "no write lands twice, beside another or late, when calls may take longer than writes settle" { proved(Writes { faults: 1, limit: 2 }) }
+@tag("model")
 test "no write lands twice, beside another or late, when a keeper hangs and has to be ended" { proved(Writes { faults: 1, frozen: true }) }
 
+@tag("model")
 test "every release finishes or stops by name once nothing more goes wrong" {
     for m in [Writes { faults: 1, prompt: true }, Writes { faults: 1, frozen: true, prompt: true }] {
         let sp = verify.spec<Writes, Route, Event>(m)
@@ -496,6 +502,7 @@ fn caught(rule: Rule, breach: Breach, limit: u8 = 1) needs { std.test.Asserts } 
     verify.breaks("$rule", proof, .{ op: .Some("route"), kind: .Some(.Custom("$breach")) }).assert_caught()
 }
 
+@tag("model")
 test "each planted mistake in the rule does harm that is noticed" {
     caught(.AsNode, .WroteBesideAnother)
     caught(.ForgetOtherSteps, .LandedLate)
@@ -506,6 +513,7 @@ test "each planted mistake in the rule does harm that is noticed" {
     caught(.IgnoreSaveError, .WroteUnrecorded)
 }
 
+@tag("model")
 test "a rule that never writes, never ends an overdue call or keeps starting its wait again is noticed too" {
     for m in [Writes { rule: .NeverWrite, faults: 0, prompt: true }, Writes { rule: .ForgetFirstLook, faults: 0, prompt: true }, Writes { rule: .NeverEndOverdue, frozen: true, faults: 1, prompt: true }] {
         let sp = verify.spec<Writes, Route, Event>(m)

@@ -100,11 +100,11 @@ Exit codes: 0 done, 1 step failed, 2 verified bad and rolled back, 3 held, 4 rol
 
 | Line | Proof |
 |---|---|
-| P1 | Tests "no write lands twice", "a ship cut at any disk operation", "a full disk"; `trial kill` |
+| P1 | Tests "no write lands twice", "a ship cut at any disk operation", "a full disk", "a new release writes only once", "a rollback writes only once"; `trial kill` |
 | P2 | Tests "a rehearsal is reused", "nothing is written before"; scenarios "rehearsal ..." |
 | P3 | Test "a plan that changed"; scenarios "plan changed", "plan needs approval" |
 | P4 | Tests "a measured failure rolls back", "nothing is written before"; scenario "rollback that restores something else" |
-| P5 | Model test "no write lands twice"; scenario "a newer release takes over" |
+| P5 | Tests "no write lands twice", "a verification that fails after", "a verification that fails while", "only one of two commands"; scenario "a newer release takes over" |
 | P6, B9 | Tests "a listed value is hidden", "a value split"; scenarios "a credential ..." |
 | P7 | Tests "only the documented forms", "the result's fields"; every scenario compares exit code and line |
 | P8, W1, W4 | Tests "a pin becomes", "a program somebody else built", "offline"; `PIN=v1 trial check` |
@@ -119,7 +119,7 @@ Exit codes: 0 done, 1 step failed, 2 verified bad and rolled back, 3 held, 4 rol
 | B13 | Scenarios "wrong place", "resume from another commit", "a bad environment", "options in any order" |
 | D1, D3, D4 | Scenarios compare the final records and every logged state; test "a ship cut at any disk operation" |
 | D2 | Tests "every state the Node version saves", "the oldest records" |
-| W2, W3 | The hidden `--action` command run by hand with a real saved journal. Not run on GitHub |
+| W2, W3 | Tests "no input can add an output", "a journal path or run ID", "a journal is kept under", "a lagging list"; the hidden `--action` command run by hand with a real saved journal. Not run on GitHub |
 | W5 | Written, and its commands run by hand. Not run on GitHub |
 
 ## Figures before the rebuild

@@ -1,6 +1,17 @@
 /// A throwaway project in a folder of its own, and the release program under trial.
 namespace trial
 
+/// How much goes on at once. A trial mostly waits for its steps, so it can be more than there are
+/// processors. Worker `w` does every `AT_ONCE`-th piece from `w` on.
+const AT_ONCE: u64 = 16
+
+/// Puts together what the workers did, in the order of the pieces.
+fn in_order<T: std.Clone>(shares: Vec<Vec<T>>) -> Vec<T> {
+    let all: Vec<T> = []
+    for i in 0..shares[0].len() { for share in shares { if i < share.len() { all.push(share[i].clone()) } } }
+    all
+}
+
 /// Everything a trial touches.
 bundle Outside = { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio }
 
