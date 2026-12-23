@@ -1,0 +1,169 @@
+/// The made-up project's steps. Each reads `controls.json` for how to behave, keeps its provider
+/// in `provider.json`, and adds a line to `calls.jsonl` for everything it was asked.
+namespace trial
+
+@derive(std.Json)
+struct Controls {
+    /// What to do in a state: `temporary`, `failed`, `crash` and so on.
+    behaviour: Map<str, str> = Map.new()
+    plan_hash: str = "same-plan"
+    plan_change: str = "update"
+    health: str = "ok"
+    rollback_mismatch: bool = false
+    /// How many checks after a write still answer pending, or nothing.
+    pending_checks: Map<str, u64> = Map.new()
+    lagging_checks: Map<str, u64> = Map.new()
+    /// How many live reads during promotion still show the old version.
+    early_live_reads: u64 = 0
+    hide_write: bool = false
+    /// Echo the listed credential in every way a careless step might.
+    leak: bool = false
+    /// Write down the names of the variables a step can see.
+    show_env: bool = false
+    /// Stop at this state and mode until `go` appears: `uploading do`, or `uploading did` after the write.
+    pause: str = ""
+    /// The next `ship`'s services are at this commit.
+    live_commit: str = ""
+}
+
+@derive(std.Json) struct Issued { count: u64 = 0 }
+@derive(std.Json) struct Service { commit: str, deployment: str, @std.Json(rename: "activatedAt") activated_at: str }
+@derive(std.Json) struct Services { services: Map<str, Service> }
+@derive(std.Json) struct EvidenceIn { read_live: Option<Services> }
+@derive(std.Json) struct Input { release: str, env: str, commit: str, attempt: u64, issued: Option<Issued>, rehearsal: Option<bool>, evidence: EvidenceIn }
+@derive(std.Json) struct SavedState { state: str }
+
+@derive(std.Json)
+struct Provider { written: Map<str, u64> = Map.new(), polls: Map<str, u64> = Map.new(), live: Option<Service> }
+
+@derive(std.Json)
+struct Line { step: str, mode: str, state: str, env: str, attempt: u64, issued: u64, rehearsal: bool, @std.Json(omit_empty: true) saw: Vec<str>, files: u64 }
+
+const OLD_COMMIT: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+fn read_or<T: std.Json>(path: str, otherwise: str) -> T needs { std.sys.Fs } fails { std.json.Bad } {
+    std.json.decode<T>(std.sys.Fs.read_text(path) ?? otherwise)?
+}
+
+fn add_line(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str("$text\n"))?
+}
+
+/// Files this process was given beside its three standard ones.
+fn given_files() -> u64 needs { std.sys.Fs } {
+    let open: u64 = 0
+    for fd in std.sys.Fs.list("/dev/fd") ?? [] {
+        let n = std.num.parse_u64(fd.name) ?? 0
+        if n > 2 && (std.sys.Fs.exists("/dev/fd/$n") ?? false) { open += 1 }
+    }
+    open
+}
+
+fn reply(done: bool, evidence: str) -> str { "{\"done\":$done,\"evidence\":$evidence}" }
+
+/// One call of one step: what it prints, and its exit code.
+fn step(name: str, mode: str) -> u8 needs { Outside, std.sys.Env } {
+    let answered: Option<(str, u8)> = try { act(name, mode)? }
+    let .Some(a) = answered else {
+        std.sys.Stdio.eprintln("fixture step broke")
+        return 7
+    }
+    if !a.0.is_empty() { std.sys.Stdio.write_out("${a.0}\n") catch { std.sys.IoError { .. } => () } }
+    a.1
+}
+
+fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails { std.json.Bad, std.sys.IoError, std.Malformed } {
+    let text = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut text)? > 0 {}
+    let input = std.json.decode_bytes<Input>(text)?
+    let controls = read_or<Controls>("controls.json", "{}")?
+    let provider = read_or<Provider>("provider.json", "{}")?
+    let saved = read_or<SavedState>(".release-records/${input.release}.json", "{\"state\":\"plan\"}")?
+    let rehearsal = input.rehearsal == .Some(true)
+    let saw = [v.0.clone() for v in std.sys.Env.vars() if controls.show_env && !(v.0 == "PWD" || v.0 == "SHLVL" || v.0 == "_" || v.0 == "OLDPWD")]
+    saw.sort()
+    let issued = if input.issued is .Some(i) { i.count } else { 0 }
+    add_line("calls.jsonl", std.json.encode(Line { step: name.clone(), mode: mode.clone(), state: saved.state.clone(), env: input.env.clone(), attempt: input.attempt, issued, rehearsal, saw, files: given_files() }))?
+
+    let secret = std.sys.Env.var("ACME_TOKEN") ?? ""
+    if controls.leak { std.sys.Stdio.eprintln("provider accepted token=$secret and Basic ${std.enc.base64_str(std.bytes.of_str("someone:$secret"), .Standard)}") }
+    let phase = if saved.state == "plan" { if name == "identify" { "identifying" } else { "planning" } } else { saved.state.clone() }
+    if controls.pause == "$phase $mode" { wait_here()? }
+    let behaviour = controls.behaviour.get(phase) ?? ""
+    match behaviour {
+        "temporary" => return ("", 75),
+        "temporary with a reason" => return ("{\"reason\":\"provider-unavailable\",\"fix\":\"release rehearse\"}", 75),
+        "failed" => return (reply(false, "{}"), 1),
+        "failed with a reason" => return ("{\"reason\":\"provider-error\",\"fix\":\"release rehearse\"}", 1),
+        "refused" => return ("{\"reason\":\"fixture-refusal\",\"fix\":\"release rehearse\"}", 10),
+        "refused with the secret" => return ("{\"reason\":\"token-$secret-rejected\",\"fix\":\"rotate $secret\"}", 10),
+        "not json" => return ("{not-json}", 0),
+        "two lines" => return ("${reply(true, "{}")}\n${reply(true, "{}")}", 0),
+        "too much" => return (std.text.repeat("x", 70_000), 0),
+        "crash" => return ("", 7),
+        "timeout" => std.sys.Clock.sleep(std.time.seconds(60)),
+        "failed readback" if mode == "check" && issued > 0 => return (reply(false, "{}"), 1),
+        _ => (),
+    }
+
+    let key = "${input.release}:$name"
+    if mode == "do" {
+        if behaviour == "lost before start" && input.attempt == 1 { return ("", 75) }
+        // The write itself. The line is what the trials count.
+        add_line("writes.log", "$name ${input.release}")?
+        provider.written.insert(key.clone(), (provider.written.get(key) ?? 0) + 1)
+        if name == "upload" { provider.live = .Some(Service { commit: input.commit.clone(), deployment: input.release.clone(), activated_at: "2026-02-02T00:00:00.000Z" }) }
+        if name == "rollback" && input.evidence.read_live is .Some(l) { provider.live = l.services.lookup("web") }
+        std.sys.Fs.write_atomic("provider.json", std.bytes.of_str(std.json.encode(provider)))?
+        if controls.pause == "$phase did" { wait_here()? }
+        if behaviour == "lost reply" { return ("", 75) }
+        let link = if controls.leak { ",\"link\":\"https://acme.example/?token=$secret\"" } else { "" }
+        return (reply(true, "{\"operation\":\"${input.release}\"$link}"), 0)
+    }
+
+    let polls = provider.polls.get(key) ?? 0
+    let pending = controls.pending_checks.get(name) ?? 0
+    let lagging = controls.lagging_checks.get(name) ?? 0
+    let written = provider.written.contains(key)
+    let late_live = name == "read_live" && saved.state == "promoting" && polls < controls.early_live_reads
+    if late_live || (mode == "check" && written && polls < pending + lagging) {
+        provider.polls.insert(key, polls + 1)
+        std.sys.Fs.write_atomic("provider.json", std.bytes.of_str(std.json.encode(provider)))?
+        if late_live { return (reply(true, web(old_service())), 0) }
+        return (if polls < pending { "{\"done\":false,\"pending\":true,\"evidence\":{}}" } else { reply(false, "{}") }, 0)
+    }
+    if mode == "check" && !rehearsal && name == "upload" && controls.hide_write { return (reply(false, "{}"), 0) }
+    let place = if controls.leak { "https://artifacts.example/web.tgz?token=$secret" } else { "./artifact" }
+    let live = provider.live.clone() ?? old_service()
+    if !controls.live_commit.is_empty() { live.commit = controls.live_commit.clone() }
+    let evidence = match name {
+        "identify" => "{\"commit\":\"${input.commit}\",\"digest\":\"sha256:fixture\",\"location\":\"$place\"}",
+        "plan" => "{\"hash\":\"${controls.plan_hash}\",\"change\":\"${controls.plan_change}\",\"schema\":\"additive\"}",
+        "migrate" => "{\"migrations\":[\"add_example_column\"]}",
+        "upload" => "{\"deployments\":{\"web\":\"${input.release}\"}}",
+        "read_live" => web(live),
+        "verify" => if controls.health.is_empty() { "{\"checks\":{}}" } else { "{\"checks\":{\"health\":\"${controls.health}\"}}" },
+        _ => {
+            let point: Option<Service> = if input.evidence.read_live is .Some(l) { l.services.lookup("web") } else { .None }
+            let commit = if controls.rollback_mismatch { std.text.repeat("f", 40) } else if point is .Some(s) { s.commit.clone() } else { OLD_COMMIT }
+            "{\"restored\":{\"web\":\"$commit\"}}"
+        },
+    }
+    (reply(mode != "check" || written, evidence), 0)
+}
+
+fn old_service() -> Service { Service { commit: OLD_COMMIT, deployment: "first", activated_at: "2026-01-01T00:00:00.000Z" } }
+
+fn web(s: Service) -> str { "{\"services\":{\"web\":${std.json.encode(s)}}}" }
+
+/// Says which process is here, and waits to be told to go on.
+fn wait_here() needs { Outside, std.sys.Env } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("go")? { return }
+    std.sys.write_text("paused", "${std.sys.Process.pid()}")?
+    for _ in 0..3000 {
+        if std.sys.Fs.exists("go")? { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}

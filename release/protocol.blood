@@ -69,12 +69,12 @@ pub enum Stop {
 pub fn Stop.waiting(reason: str) -> Stop { .Temporary { reason: reason.clone(), next: .None, pending: true } }
 
 pub fn Reply.parse(line: str) -> Option<Reply> {
-    let r = std.json.decode<Reply>(line) catch { std.json.Bad { .. } => return .None }
+    let r = read_json<Reply>(line)?
     if (r.done && r.pending == .Some(true)) || !r.evidence.starts_with("{") { .None } else { .Some(r) }
 }
 
 priv fn Diagnostic.parse(line: str) -> Option<Diagnostic> {
-    let d = std.json.decode<Diagnostic>(line) catch { std.json.Bad { .. } => return .None }
+    let d = read_json<Diagnostic>(line)?
     if d.reason.is_empty() || d.fix.is_empty() { .None } else { .Some(d) }
 }
 
@@ -143,17 +143,17 @@ priv fn one_line(text: str) -> Option<str> {
 
 /// Evidence as its step's own type, held to the contract.
 pub fn Reply.artifact(r: Reply) -> Option<Artifact> {
-    let a = std.json.decode<Artifact>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    let a = read_json<Artifact>(r.evidence)?
     if is_commit(a.commit) && !a.digest.is_empty() && !a.location.is_empty() { .Some(a) } else { .None }
 }
 
 pub fn Reply.plan(r: Reply) -> Option<Plan> {
-    let p = std.json.decode<Plan>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    let p = read_json<Plan>(r.evidence)?
     if p.hash.is_empty() { .None } else { .Some(p) }
 }
 
 pub fn Reply.live(r: Reply) -> Option<Live> {
-    let l = std.json.decode<Live>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    let l = read_json<Live>(r.evidence)?
     for s in l.services.values_view() {
         let _ = Moment.parse(s.activated_at) catch { std.Malformed { .. } => return .None }
         if !is_commit(s.commit) || s.deployment.is_empty() { return .None }
@@ -162,21 +162,21 @@ pub fn Reply.live(r: Reply) -> Option<Live> {
 }
 
 pub fn Reply.migrations(r: Reply) -> Option<Migrations> {
-    let m = std.json.decode<Migrations>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    let m = read_json<Migrations>(r.evidence)?
     if m.migrations.any({ name => name.is_empty() }) { .None } else { .Some(m) }
 }
 
 pub fn Reply.deployments(r: Reply) -> Option<Deployments> {
-    let d = std.json.decode<Deployments>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    let d = read_json<Deployments>(r.evidence)?
     if any_empty(d.deployments) { .None } else { .Some(d) }
 }
 
 pub fn Reply.restored(r: Reply) -> Option<Restored> {
-    let d = std.json.decode<Restored>(r.evidence) catch { std.json.Bad { .. } => return .None }
+    let d = read_json<Restored>(r.evidence)?
     if any_empty(d.restored) { .None } else { .Some(d) }
 }
 
-pub fn Reply.checks(r: Reply) -> Option<Checks> { (try std.json.decode<Checks>(r.evidence)).ok() }
+pub fn Reply.checks(r: Reply) -> Option<Checks> { read_json<Checks>(r.evidence) }
 
 priv fn any_empty(ids: Map<str, str>) -> bool {
     for id in ids.values_view() { if id.is_empty() { return true } }

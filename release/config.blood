@@ -102,9 +102,31 @@ priv fn Config.is_valid(c: Config) -> bool {
         && c.write_attempt_limit >= 1 && within(c.retry_delay_ms, 10, 5000)
 }
 
+/// Decodes JSON written by people and scripts. The Node version let a repeated key's last value
+/// win, so this does too.
+pub fn read_json<T: std.Json>(text: str) -> Option<T> {
+    let strict: Option<T> = try { std.json.decode<T>(text)? }
+    if strict is .Some(_) { return strict }
+    try { std.json.decode<T>(last_wins(std.json.Value.parse(text)?))? }
+}
+
+priv fn last_wins(v: std.json.Value) -> str {
+    if v is .Object { keys, values } {
+        let kept: Map<str, str> = Map.new()
+        for i in 0..keys.len() { kept.insert(keys.get(i).clone(), last_wins(values.get(i))) }
+        let fields = ["${std.json.encode(f.0)}:${f.1}" for f in kept.entries()]
+        return "{${std.text.join(fields, ",")}}"
+    }
+    if v is .List { items } {
+        let parts = [last_wins(items.get(i)) for i in 0..items.len()]
+        return "[${std.text.join(parts, ",")}]"
+    }
+    v.encode()
+}
+
 /// Reads `deploy.json`, or nothing if any part of it is outside the contract.
 pub fn Deploy.parse(text: str) -> Option<Deploy> {
-    let d = std.json.decode<Deploy>(text) catch { std.json.Bad { .. } => return .None }
+    let d = read_json<Deploy>(text)?
     if d.project is .Some(p) && !is_project(p) { return .None }
     if d.environment is .Some(e) && e.is_empty() { return .None }
     if d.release is .Some(c) && !c.is_valid() { return .None }
@@ -138,4 +160,10 @@ pub fn Deploy.choose(d: Deploy, command: str, name: Option<str>) -> Chosen fails
     if name is .Some(n) && n != env { fail Refusal { reason: "unknown-environment", next: "release $command --env ${shell_word(env)}" } }
     let .Some(config) = d.release else { fail Refusal.new("invalid-or-missing-deploy.json", "release plan") }
     Chosen { env, config: config.clone() }
+}
+
+test "the last of a repeated key wins, as it always has" {
+    let steps = "\"steps\":{\"identify\":\"a\",\"plan\":\"b\",\"upload\":\"c\",\"read_live\":\"d\",\"verify\":\"e\",\"rollback\":\"f\",\"plan\":\"g\"}"
+    let d = Deploy.parse("{\"release\":{\"machine\":\"v1\",\"route\":\"r\",\"runs_in\":\"fleet\",\"verify_minutes\":1,\"verify_minutes\":2,$steps}}")
+    assert d is .Some(deploy) && deploy.release is .Some(c) && c.verify_minutes == 2 && c.steps.plan == "g"
 }

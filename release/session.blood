@@ -378,7 +378,11 @@ priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<
     if !(writer is .Some(w) && w.id == r.id) { fail Refusal.new("not-the-latest-writer", "release status") }
     let site = s.site(p, .None, here)
     // Freeing the route lets another release write, so every call on it must be clear first.
-    if site.unclear_call(r)? is .Some(step) { fail StillRunning { step } }
+    let until = std.sys.Clock.now() + p.config.waits().upload * 1_000_000_000
+    while site.unclear_call(r)? is .Some(step) {
+        if std.sys.Clock.now() >= until { fail StillRunning { step } }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
     let unreadable = Refusal.new("live-state-unreadable", here)
     let reply = site.read_live_now(r) ?? fail unreadable
     let live = reply.live() ?? fail unreadable

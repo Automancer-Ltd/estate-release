@@ -1,0 +1,6 @@
+/// `trial`: drives a built release program against a made-up project, from the outside.
+Package {
+    name: "trial"
+    version: "1.4.0"
+    entry: "trial.main"
+}
