@@ -53,7 +53,7 @@ jobs:
         run: |
           mkdir -p dist
           blood build release.main --release --target x86_64-unknown-linux-musl -o dist/release
-          blood build trial.main --release --target x86_64-unknown-linux-musl -o dist/trial
+          blood build trial.main --dev -o dist/trial
       - run: dist/trial check "$PWD/dist/release"
       - run: dist/trial kill "$PWD/dist/release"
 
@@ -115,7 +115,7 @@ jobs:
           blood pkg fetch
           mkdir -p dist
           blood build release.main --release --target x86_64-unknown-linux-musl -o dist/release
-          blood build trial.main --release --target x86_64-unknown-linux-musl -o dist/trial
+          blood build trial.main --dev -o dist/trial
           dist/trial project "$RUNNER_TEMP/project"
       - name: Fetch it once, and see that a changed copy is replaced
         working-directory: ${{ runner.temp }}/project

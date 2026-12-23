@@ -86,14 +86,43 @@ Exit codes: 0 done, 1 step failed, 2 verified bad and rolled back, 3 held, 4 rol
 
 - **P1 is not fully kept.** If the release is killed while a `do` step is running, the step carries on alone. A
   resume then sees nothing at the provider, waits out the settle time (20 s from the *start* of the write) and
-  writes again beside the first. [orphan.py](experiments/orphan.py) shows two writes from two
-  processes, with the settle time shortened to 1 s. At the default, it takes a `do` that runs for over 20 s.
+  writes again beside the first. `trial kill` shows it with real processes and a
+  short settle time. At the default, it takes a `do` that runs for over 20 s.
 - **The same orphan can undo a rollback.** Nothing makes `rollback` wait for an `upload` that is still running, so the
   upload can land afterwards.
 - The route lock is a Linux abstract socket. It does not exist on macOS, and two containers sharing one journal do
   not see each other's lock.
 
-## Figures today
+## How each line is proved in 1.4.0
+
+"Scenario" is a name in [scenarios.json](../../contract/scenarios.json), run by `trial check` against the answers of v1.3.5.
+"Test" is a name that `blood test -k` finds.
+
+| Line | Proof |
+|---|---|
+| P1 | Tests "no write lands twice", "a ship cut at any disk operation", "a full disk"; `trial kill` |
+| P2 | Tests "a rehearsal is reused", "nothing is written before"; scenarios "rehearsal ..." |
+| P3 | Test "a plan that changed"; scenarios "plan changed", "plan needs approval" |
+| P4 | Tests "a measured failure rolls back", "nothing is written before"; scenario "rollback that restores something else" |
+| P5 | Model test "no write lands twice"; scenario "a newer release takes over" |
+| P6, B9 | Tests "a listed value is hidden", "a value split"; scenarios "a credential ..." |
+| P7 | Tests "only the documented forms", "the result's fields"; every scenario compares exit code and line |
+| P8, W1, W4 | Tests "a pin becomes", "a program somebody else built", "offline"; `PIN=v1 trial check` |
+| C1 to C9 | Scenarios, by command name |
+| B1, B2 | Scenarios "deploy.json: ...", "named environments"; test "a project is read" |
+| B3, B4, B5, B14 | Scenarios "identify: ..." to "rollback: ...", "two lines", "too much output", "a step out of time" |
+| B6, B7 | Scenarios "pending checks", "a late check", "late live reads", "an invisible write"; `trial kill` |
+| B8 | Scenarios "ship, status and verify" and "fleet: ship, then checks after live" list the variables; `trial kill` lists open files |
+| B10 | Scenarios "notify ..." |
+| B11 | Scenarios "fleet: a detach hook", "fleet: detached ship" |
+| B12 | Scenario "instruction reference and time" |
+| B13 | Scenarios "wrong place", "resume from another commit", "a bad environment", "options in any order" |
+| D1, D3, D4 | Scenarios compare the final records and every logged state; test "a ship cut at any disk operation" |
+| D2 | Tests "every state the Node version saves", "the oldest records" |
+| W2, W3 | The hidden `--action` command run by hand with a real saved journal. Not run on GitHub |
+| W5 | Written, and its commands run by hand. Not run on GitHub |
+
+## Figures before the rebuild
 
 Measured on 23 December 2026 with v1.3.5, on a shared 20-core x86-64 Linux machine, against the test project.
 

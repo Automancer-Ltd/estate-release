@@ -43,7 +43,7 @@ jobs:
       - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
       - run: |
           blood pkg fetch
-          blood build trial.main --release -o pack
+          blood build trial.main --dev -o pack
           ./pack pack dist/release.mjs linux-x64=dist/release-linux-x64 linux-arm64=dist/release-linux-arm64 darwin-arm64=dist/release-darwin-arm64
       - name: Attest who built each file
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
