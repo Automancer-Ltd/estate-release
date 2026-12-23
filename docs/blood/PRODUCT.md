@@ -1,0 +1,104 @@
+# What Estate Release is
+
+A command that takes one commit of a project from "ready" to "live and checked", by running steps the project wrote.
+If the machine, terminal or process dies at any point, the same release carries on from where it stopped, and nothing
+is sent to the provider twice.
+
+It knows nothing about any provider. The project supplies up to seven small programs; the release supplies the order,
+the memory, the waiting and the rules about when it may write.
+
+This list was taken from the running v1.3.5, its README, its source and its tests. Each line has a number so that the
+rebuild can be checked against it.
+
+## Promises
+
+| # | Promise |
+|---|---|
+| P1 | One write step is applied once, whatever is killed and whenever. [DESIGN.md](DESIGN.md#what-can-be-promised) gives the exact terms |
+| P2 | Nothing is written before every configured step has been tried in rehearsal, on this machine, recently |
+| P3 | Nothing is written if the plan changed since it was read, or needs approval |
+| P4 | The rollback point is read just before the first write, and a rollback is proved by reading back |
+| P5 | One release at a time owns a route. A newer release is never rolled back by an older one |
+| P6 | A listed credential never reaches the journal, the result, the logs, the artifact or the notify hook |
+| P7 | A command prints exactly one line of JSON and ends with a documented exit code |
+| P8 | Only a program built by this repository's own publish workflow, from a numbered tag, is ever run |
+
+## Commands
+
+| # | Command | What it does |
+|---|---|---|
+| C1 | `plan` | Reads the artifact and plan; keeps no record |
+| C2 | `rehearse` | Runs every read and check with `rehearsal: true`; never calls `do` |
+| C3 | `ship` | Rehearses or reuses a fresh rehearsal, checks the plan, refreshes the rollback point, migrates, uploads, waits until live |
+| C4 | `status [ID \| --route R] [--wait S]` | Reads a record; can wait for it to stop moving |
+| C5 | `resume ID` | Carries on from the saved point |
+| C6 | `rollback [ID]` | Restores the rollback point of the newest deployment |
+| C7 | `verify ID` | Checks after live; a measured failure rolls back, an unknown holds |
+| C8 | `supersede ID` | Frees a route from a failed write that newer live code has overtaken |
+| C9 | Options | `--env NAME` on all; `--detach` on ship, resume and rollback; `--instruction-ref` and `--instruction-at` on ship |
+
+Exit codes: 0 done, 1 step failed, 2 verified bad and rolled back, 3 held, 4 rollback failed, 5 crash, 10 refused,
+75 busy or temporary.
+
+## Behaviour projects rely on
+
+| # | Behaviour |
+|---|---|
+| B1 | `deploy.json`: one `release` block, or several under `environments`, with every key in the README and its limits and defaults |
+| B2 | Project and commit come from `deploy.json` and Git; `environment` defaults to `production` |
+| B3 | Step protocol: argument `read`, `check` or `do`; one JSON object in; one line out; exits 0, 10, 75 or other |
+| B4 | Seven steps: `identify`, `plan`, `migrate` (optional), `upload`, `read_live`, `verify`, `rollback`, each with checked evidence |
+| B5 | Step limits: 64 KiB of output, a time limit per call, the whole process group killed when it passes |
+| B6 | Waiting: three tries for a temporary error, doubling waits up to 15 s, a total per phase, pending polls that do not spend a try |
+| B7 | Writes: a settle time before writing again, and a limit on the number of `do` calls that survives resumes |
+| B8 | Steps see only listed variables, prefixes and standard run metadata; fleet and GitHub sets differ |
+| B9 | Credentials are removed in plain, URL, form, JSON, Base64 and HTTP Basic forms, even split across writes; the variable is named on stderr |
+| B10 | `notify` hook: once per stop, with where to resume; a failing hook never changes the result |
+| B11 | `detach` hook: starts checks after live, and `--detach` workers, somewhere that outlives the caller |
+| B12 | Time to live counts from the request; over 600 s is flagged, not failed |
+| B13 | A command is refused in the wrong place (`runs_in`), route, commit, environment or major version, with the command that fixes it |
+| B14 | `identify` must name the checked-out commit; an empty deployment list is an error |
+
+## Stored data
+
+| # | Data |
+|---|---|
+| D1 | One JSON file per release in `.release-records/` or `RELEASE_JOURNAL_DIR`, private to the user, replaced whole, numbered by every save |
+| D2 | Records written by every version since v0.3.0 can be read and resumed, including bare issue counts |
+| D3 | `<id>.run.log` and `<id>.verify.log`, private, appended |
+| D4 | On GitHub, each save is also a `RELEASE_RECORD_JSON=` log line, and the journal is a `release-record-*` artifact |
+
+## Ways in
+
+| # | Way in |
+|---|---|
+| W1 | The launcher on a machine: finds the pinned version, checks it, keeps it, works offline afterwards |
+| W2 | The GitHub action: `uses: ...@v1`, its nine inputs, `json` and `exit-code` outputs |
+| W3 | The action restores the newest matching record from a run, waiting for the artifact list to catch up, and uploads the new one with retries |
+| W4 | `v1`, a numbered tag or a full commit as the pin; `RELEASE_MACHINE_REF` overrides it |
+| W5 | Maintainers: a self-test of an unpublished candidate, and of a published pin, against a throwaway project |
+
+## Faults found in v1.3.5 while writing this
+
+- **P1 is not fully kept.** If the release is killed while a `do` step is running, the step carries on alone. A
+  resume then sees nothing at the provider, waits out the settle time (20 s from the *start* of the write) and
+  writes again beside the first. [orphan.py](experiments/orphan.py) shows two writes from two
+  processes, with the settle time shortened to 1 s. At the default, it takes a `do` that runs for over 20 s.
+- The route lock is a Linux abstract socket. It does not exist on macOS, and two containers sharing one journal do
+  not see each other's lock.
+
+## Figures today
+
+Measured on 23 December 2026 with v1.3.5, on a shared 20-core x86-64 Linux machine, against the test project.
+
+| | Today |
+|---|---|
+| CI per pull request, median of 15 green runs | 209 job-seconds, 176 s waiting |
+| of which the tests that sleep on a real clock | 134 s in a typical run |
+| Full local suite | 152 s; 99 tests |
+| `plan` / `ship` / `status ID` | 211 ms / 1,009 ms / 99 ms, most of it Node starting the release and the test steps |
+| `status` over 1,000 records | 325 ms |
+| Memory | 67 to 84 MB |
+| Program | 1.29 MB, and needs Node 24 |
+| Source / tests / scripts, lines | 1,936 / 1,681 / 519 |
+| Installed to develop | 498 MB |
