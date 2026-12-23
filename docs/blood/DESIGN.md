@@ -279,7 +279,7 @@ own time shows.
 | Memory | 67 to 84 MB | 15 MB |
 | Program | 1.29 MB, and Node 24 | 3.75 MB (Linux x86-64), 3.06 MB (Linux arm64), 3.16 MB (macOS) |
 | `release.mjs` | 1.29 MB | 6.7 MB |
-| Everything, from a clean clone | 152 s | 77 s on 4 cores; 100 s with the optimised build |
+| Everything, from a clean clone | 152 s | 83 s on 4 cores; 100 s with the optimised build |
 | Source, lines | 1,936, and 336 of shell and 176 of action | 3,708, and 115 of action |
 
 The program is bigger than the 2 MB aimed for: HTTP, TLS and Git make up about half of it. The source is longer because it
@@ -317,8 +317,8 @@ repositories has, on a machine that was busy with other work. `Time` is from the
 
 | What changed since the cache was made | Runs | Time |
 |---|---|---|
-| No cache: a new compiler or dependency | Everything | 77 s |
-| A rule in `release/write` | Everything | 42 s |
+| No cache: a new compiler or dependency | Everything | 83 s |
+| A rule in `release/write` | Everything | 46 s |
 | The launcher, `release/pin` | All but the models and the kills | 32 s |
 | Nothing in the code, such as a change to prose | `check`, `lint` and the quick tests | 7 s |
 
