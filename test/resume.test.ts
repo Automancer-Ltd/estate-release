@@ -633,6 +633,24 @@ test("verification does not block a newer ship or roll the newer release back", 
   assert.equal((await app.history()).some(row => row.state === "rollingBack"), false)
 })
 
+test("a failed verification holds rather than rolls back a release with no write sequence", async t => {
+  const app = await project(t)
+  const first = verdict(app.run("ship"), 0, "live")
+  assert.ok(first.release)
+  const saved = await app.store.read(first.release)
+  assert.equal(saved?.context.writeSeq, 1)
+  const context = { ...saved?.context }
+  delete context.writeSeq
+  await app.store.write({ ...saved!, seq: saved!.seq + 1, context }, saved!.seq)
+  await app.control({ verify: "failed" })
+  app.run("verify", first.release)
+  const held = await app.store.read(first.release)
+  assert.equal(held?.state, "held")
+  assert.equal(held?.context.failure?.reason, "release-order-unknown")
+  assert.equal(held?.context.failure?.next, `release rollback ${first.release}`)
+  assert.equal((await app.history()).some(row => row.state === "rollingBack"), false)
+})
+
 test("a timed-out write step crashes at its checkpoint and can resume", async t => {
   const app = await project(t)
   await app.configure({ step_timeout_seconds: 1 })
@@ -810,6 +828,17 @@ test("a credential split across two stderr writes is still removed", () => {
   for (const chunk of ["one abc/d", "ef+ghi= two\nthree abc%2Fdef", "%2Bghi%3D", " four"]) lines.push(chunk)
   lines.flush()
   assert.equal(written, "one [redacted] two\nthree [redacted] four")
+})
+
+test("a JSON-escaped credential in streamed stderr is removed in any escape spelling", () => {
+  const secrets = secretsFrom({ TOKEN: "abc/def+ghi=" }, ["TOKEN"])
+  let written = ""
+  const lines = lineRedactor(secrets, text => { written += text })
+  for (const chunk of ["one \\u0061bc\\/def\\u002Bghi\\u003D two\n", "three abc\\/def+ghi= four\n", "five \\u00", "61bc\\u002f\\u0064ef\\u002bghi\\u003d six\n"]) {
+    lines.push(chunk)
+  }
+  lines.flush()
+  assert.equal(written, "one [redacted] two\nthree [redacted] four\nfive [redacted] six\n")
 })
 
 test("stderr masks split Basic credentials and padding without hiding unrelated messages", () => {

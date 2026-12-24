@@ -7,7 +7,38 @@ export const REDACTED = "[redacted]"
 // Shorter values are too likely to match ordinary text such as "true" or a region.
 const MINIMUM_LENGTH = 8
 
-export type Secret = { readonly name: string; readonly value: string; readonly forms: ReadonlyArray<string> }
+export type Secret = {
+  readonly name: string
+  readonly value: string
+  readonly forms: ReadonlyArray<string>
+  // Any JSON spelling of the value, which streamed output does not decode.
+  readonly spellings: RegExp
+  // The longest text the spellings can match: six characters per value character.
+  readonly longest: number
+}
+
+const shortEscapes: Record<number, string> = { 8: "b", 9: "t", 10: "n", 12: "f", 13: "r" }
+
+// Every character of the value may be written literally, as \uXXXX in any case, or,
+// for "/", as \/. Short escapes such as \n are the same as their \uXXXX form.
+function jsonSpellings(value: string) {
+  const alternatives = [...value].map(character => {
+    const code = character.charCodeAt(0)
+    const hex = code.toString(16).padStart(4, "0")
+    const options = [
+      escapeRegExp(JSON.stringify(character).slice(1, -1)),
+      "\\\\u" + [...hex].map(digit => `[${digit}${digit.toUpperCase()}]`).join(""),
+    ]
+    if (shortEscapes[code]) options.push(`\\\\${shortEscapes[code]}`)
+    if (character === "/") options.push("\\\\/")
+    return `(?:${[...new Set(options)].join("|")})`
+  })
+  return new RegExp(alternatives.join(""), "g")
+}
+
+function escapeRegExp(text: string) {
+  return text.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")
+}
 
 export function secretsFrom(env: Readonly<Record<string, string | undefined>>, names: Iterable<string>): Secret[] {
   const secrets: Secret[] = []
@@ -23,7 +54,10 @@ export function secretsFrom(env: Readonly<Record<string, string | undefined>>, n
       base64, base64.replace(/=+$/, ""), urlSafe, urlSafe.padEnd(base64.length, "="),
     ]
     // Artifact links can put an already encoded value in a query parameter.
-    secrets.push({ name, value, forms: [...new Set(forms.flatMap(form => [form, encodeURIComponent(form)]))] })
+    secrets.push({
+      name, value, forms: [...new Set(forms.flatMap(form => [form, encodeURIComponent(form)]))],
+      spellings: jsonSpellings(value), longest: 6 * value.length,
+    })
   }
   return secrets
 }
@@ -51,6 +85,16 @@ export function redactText(text: string, secrets: ReadonlyArray<Secret>) {
     if (!clean.includes(form)) continue
     clean = clean.replaceAll(form, REDACTED)
     if (!found.includes(name)) found.push(name)
+  }
+  for (const secret of secrets) {
+    let hit = false
+    const replaced = clean.replace(secret.spellings, () => {
+      hit = true
+      return REDACTED
+    })
+    if (!hit) continue
+    clean = replaced
+    if (!found.includes(secret.name)) found.push(secret.name)
   }
   return { text: clean, found }
 }
@@ -99,7 +143,7 @@ function redactJson(value: unknown, secrets: ReadonlyArray<Secret>, found: strin
 export function lineRedactor(secrets: ReadonlyArray<Secret>, write: (text: string) => void) {
   // On long lines retain at least a full step response (including a Basic
   // username), or a full encoded value if one is larger.
-  const keep = Math.max(65_536, ...secrets.flatMap(secret => secret.forms.map(form => form.length)))
+  const keep = Math.max(65_536, ...secrets.flatMap(secret => [secret.longest, ...secret.forms.map(form => form.length)]))
   const multiline = secrets.some(secret => /[\r\n]/.test(secret.value))
   let pending = ""
   return {
