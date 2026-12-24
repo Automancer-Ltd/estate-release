@@ -47,12 +47,15 @@ test "what is checked out and what came before it is known, also where only git 
                 if how != "shallow" { assert Checkout.origin() == .Some("acme/web") && !Checkout.contains(commits[0], commits[1]) }
             }
         }
-        // The project may be a folder of its repository, and a clone may end right before the older commit.
+        // The project may be a folder of its repository, a clone may end right before the older commit or
+        // borrow its history, and several checkouts may share one repository.
         let commits = with_three("$at/more", "")?
         git_in("$at/more", "commit --quiet --allow-empty -m three")?
         std.sys.Fs.make_dir_all("$at/more/web")?
         git_in(at, "clone --quiet --depth 2 file://$at/more $at/cut-later")?
-        for folder in ["$at/more/web", "$at/cut-later"] {
+        git_in(at, "clone --quiet --shared $at/more $at/shared")?
+        git_in("$at/more", "worktree add --quiet --detach $at/linked HEAD")?
+        for folder in ["$at/more/web", "$at/cut-later", "$at/shared", "$at/linked"] {
             provide { Checkout.Live(folder.clone()) } {
                 let now = Checkout.commit() ?? ""
                 assert is_commit(now) && !commits.contains(now) && Checkout.contains(now, commits[1]) && !Checkout.contains(now, commits[2])

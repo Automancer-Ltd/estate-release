@@ -217,8 +217,7 @@ trials always leave two such files open, and every step says which files it was 
   `curl`: the token on its standard input, only `https`, a time limit, and nothing passed on to another host. What Blood
   fetches itself is public, and its origin or hash is checked afterwards.
 - **Git is read by `pkg/git`.** `git` itself is asked only for what that package says it cannot read: the address
-  of `origin`, reftable repositories, a project in a folder of its repository, and what lies past the end of a shallow
-  clone. It never reads the index, so split indexes do not matter.
+  of `origin`, and the commit in a reftable repository. It never reads the index, so split indexes do not matter.
 
 ## Reaching people
 
@@ -379,7 +378,13 @@ P5 has been taken out, one at a time, to see something fail. The same was done w
 in `redact`, `protocol`, `config`, `pin`, `github`, `checkout` and `steps`, and with every rule of `trial publish`. A new
 guard needs the same, and a warning from the linter does not count as noticing.
 
-On 24 December 2026 that was MISTAKES
+On 24 December 2026 that was 597 mistakes, each planted alone. A test or trial noticed 593, and one of these, git's part in
+a reftable repository, only where git is 2.45 or later. The other four change nothing that can be seen:
+
+- The age of a rehearsal compared in milliseconds and not in seconds: the largest age that `deploy.json` takes still fits.
+- `v1` leased from the reading just made and not from the receipt: the line before has found them equal.
+- Two answers for a phase that has not read the plan or the live version. No command can enter such a phase that way, and
+  the types would stop the write after it.
 
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
 within the settle time, and an orphan that nobody can find ends by its time limit.

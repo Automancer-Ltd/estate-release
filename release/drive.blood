@@ -563,6 +563,7 @@ pub fn Site.plan(s: Site, mut r: Record) needs { Steps, std.sys.Clock } {
 pub fn Site.drive(s: Site, route: permit.Route, mut r: Record, goal: Until)
     needs { Steps, Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy, Refusal } {
     let run_now: Vec<Step> = []
+    let began_again = false
     // What this command has read for a first write. It is never saved.
     let read_now = ReadNow {}
     loop {
@@ -580,7 +581,14 @@ pub fn Site.drive(s: Site, route: permit.Route, mut r: Record, goal: Until)
         let must_be_fresh = if guarded { 4 } else if probing is .Some(_) { reached } else { 0 }
         let stale = false
         for i in 0..must_be_fresh { if !s.is_fresh(r, PROBES[i].1, run_now, now) { stale = true } }
+        if stale && began_again {
+            // What this command tried itself always counts. If it does not, trying for ever is no answer.
+            s.stopped(mut r, .ReadingRehearsalLive, .Crashed { reason: .None })
+            s.journal.save(r)?
+            return
+        }
         if stale {
+            began_again = true
             r.begin(.ReadingRehearsalLive, now)
             s.journal.save(r)?
             run_now.clear()

@@ -11,8 +11,7 @@ pub service Checkout {
 }
 
 /// Reads the repository with `pkg/git`. `git` itself is asked only where that package cannot
-/// answer: it does not read configuration, reftable references, a repository that begins in a folder
-/// further up, or past the end of a shallow clone.
+/// answer: it does not read configuration or reftable references.
 pub layer Checkout.Live(move folder: str): Checkout needs { std.sys.Fs, std.sys.Process } {
     fn commit() -> Option<str> {
         let read: Option<Option<git.Oid>> = try { git.refs.resolve_head(git.open(folder)?)? }
@@ -21,9 +20,8 @@ pub layer Checkout.Live(move folder: str): Checkout needs { std.sys.Fs, std.sys.
     }
     fn origin() -> Option<str> { project_in(ask_git(folder, ["remote", "get-url", "origin"])?) }
     fn contains(later: str, earlier: str) -> bool {
-        let read: Option<bool> = try { is_ancestor(folder, earlier, later)? }
-        if read is .Some(answer) { return answer }
-        ask_git(folder, ["merge-base", "--is-ancestor", earlier.clone(), later.clone()]) is .Some(_)
+        // What cannot be read, or lies past the end of a shallow clone, cannot be said to come before.
+        is_ancestor(folder, earlier, later) ?? false
     }
 }
 
