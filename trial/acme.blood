@@ -158,12 +158,13 @@ pub fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fai
     let key = "${input.release}:$name"
     if mode == "do" {
         if behaviour == "lost before start" && input.attempt == 1 { return ("", 75) }
-        // The write itself. The line is what the trials count.
-        add_line("writes.log", "$name ${input.release}")?
         provider.written.insert(key.clone(), (provider.written.get(key) ?? 0) + 1)
         if name == "upload" { provider.live = .Some(Service { commit: input.commit.clone(), deployment: input.release.clone(), activated_at: "2026-02-02T00:00:00.000Z" }) }
         if name == "rollback" && input.evidence.read_live is .Some(l) { provider.live = l.services.lookup("web") }
+        // The write itself, and then the line that the trials count. Cut off in between, only the line is missing: the
+        // other way round, `check` would say of a write that has its line that it never happened.
         std.sys.Fs.write_atomic("provider.json", std.bytes.of_str(std.json.encode(provider)))?
+        add_line("writes.log", "$name ${input.release}")?
         if controls.pause == "$phase did" { wait_here()? }
         if controls.again { add_line("writes.log", "late $name ${input.release}")? }
         if behaviour == "lost reply" { return ("", 75) }

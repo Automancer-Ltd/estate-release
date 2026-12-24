@@ -125,7 +125,7 @@ pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<s
     p.controls("{\"pause\":\"${k.at}\",\"health\":\"$health\",\"worker_seconds\":${k.worker_seconds},\"worker_unmarked\":$unmarked}")?
     let running = p.start(first, words)?
     let step: u64 = 0
-    for _ in 0..1000 {
+    for _ in 0..3000 {
         step = std.num.parse_u64((std.sys.Fs.read_text("${p.dir}/paused") ?? "").trim()) ?? 0
         if step > 0 { break }
         std.sys.Clock.sleep(std.time.millis(10))
@@ -151,7 +151,8 @@ pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<s
     let id = p.ids()[p.ids().len() - 1].clone()
     let carrying: std.sys.IoChild = if killed_release {
         let _ = std.sys.IoChild.wait(move running)?
-        if orphan_alive && k.victims is .Release && !is_node(first) && !p.route_is_closed_to_node()? {
+        if orphan_alive && k.victims is .Release && !is_node(first) && !p.route_is_closed_to_node()? && parent_of(step) > 0 {
+            // Past its time limit the step would have been ended, and then the route is free.
             return .Some("the Node version could have taken the route from a step that was still running")
         }
         p.start(second, [k.then.clone(), id.clone()])?
@@ -184,17 +185,25 @@ pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<s
     if late is .Some(l) && last is .Some(u) && l > u { return .Some("a worker of the killed step wrote after the next write") }
     if late is .Some(_) && k.victims is .Step { return .Some("a worker of a stopped step was left running") }
     for name in ["migrate", "upload", "rollback"] {
-        let count = [w.len() for w in writes if w.starts_with(name)].len()
+        let count = std.num.max([w.len() for w in writes if w.starts_with(name)].len(), p.written(id, name))
         let expected: u64 = if name == "rollback" && k.ends != "rolledBack" { 0 } else { 1 }
         if count != expected { return .Some("$name was written $count times") }
     }
     if writes.find({ w => !w.ends_with(id) && !w.starts_with("late") }) is .Some(other) { return .Some("the provider has a write that is not of $id: $other") }
-    if k.ends == "rolledBack" && !writes[writes.len() - 1].starts_with("rollback") { return .Some("an older write landed after the rollback") }
+    // Cut off right after its write, the step has no line for it. Then what the provider serves says it, below.
+    let undone = writes.find_index({ w => w.starts_with("rollback") })
+    if k.ends == "rolledBack" && undone is .Some(u) && u + 1 != writes.len() { return .Some("an older write landed after the rollback") }
     // And what the provider serves in the end is what the release says.
     let serves = p.lives()
     if k.ends == "live" || k.ends == "verified" { if serves != id { return .Some("it says ${k.ends}, and $serves is live") } }
     if k.ends == "rolledBack" && serves != before_it { return .Some("it says rolledBack, and $serves is live, not $before_it") }
     .None
+}
+
+/// How often the made-up provider has made this write for a release.
+priv fn Project.written(p: Project, id: str, name: str) -> u64 needs { std.sys.Fs } {
+    let count: Option<u64> = try { std.json.Cursor.new(std.sys.Fs.read_text("${p.dir}/provider.json")?).field("written")?.field("$id:$name")?.as_u64()? }
+    count ?? 0
 }
 
 /// The deployment that the made-up provider serves.
@@ -236,7 +245,7 @@ priv fn overtaken(m: Machine, first: Vec<str>, second: Vec<str>) -> Option<str> 
     p.controls("{\"pause\":\"uploading did\",\"again\":true}")?
     let running = p.start(first, ["ship"])?
     let step: u64 = 0
-    for _ in 0..1000 {
+    for _ in 0..3000 {
         step = std.num.parse_u64((std.sys.Fs.read_text("${p.dir}/paused") ?? "").trim()) ?? 0
         if step > 0 { break }
         std.sys.Clock.sleep(std.time.millis(10))

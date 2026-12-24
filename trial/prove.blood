@@ -99,6 +99,8 @@ pub enum Size {
     Quick
     /// `old` is the whole path of an earlier version's `release.mjs`, or empty.
     Whole { old: str, mistakes: Option<Share> }
+    /// The planted mistakes alone, as one share of a proof that several machines do together.
+    Planted { part: Share }
 }
 
 /// What the quick proof walks through, by its scenario's name: a release that goes live, `status` and `verify`.
@@ -112,10 +114,13 @@ priv fn lanes_of(size: Size, me: str, program: str, blood_env: Vec<str>, env: Ve
         Task { name: "tests", program: "blood", args: ["test"], env: blood_env.clone(), proves: .Some(.Tests) }
     ], [Task { name: "secrets", program: me.clone(), args: ["secrets"], env: env.clone() }]]
     match size {
+        .Planted { .. } => (),
         .Quick => lanes.push([Task { name: "a short walk", program: me.clone(), args: ["check", "--only", WALK, program.clone()], env: env.clone() }]),
         .Whole { old, .. } => {
-            for suite in [Suite.Scenarios, .Front, .Kills, .Beside] {
-                let verb = match suite { .Scenarios => "check", .Front => "front", .Beside => "beside", _ => "kill" }
+            // It plays 64 projects at a time, so it waits until the models have done their work.
+            lanes[0].push(Task { name: Suite.Beside.name(), program: me.clone(), args: ["beside", program.clone()], env: env.clone(), proves: .Some(.Beside) })
+            for suite in [Suite.Scenarios, .Front, .Kills] {
+                let verb = match suite { .Scenarios => "check", .Front => "front", _ => "kill" }
                 lanes.push([Task { name: suite.name(), program: me.clone(), args: [verb, program.clone()], env: env.clone(), proves: .Some(suite) }])
             }
             if !old.is_empty() {
@@ -139,7 +144,7 @@ test "before a merge there are all tests and one walk, and a whole proof every s
     let quick = all_of(lanes_of(.Quick, "me", "/p", [], []))
     assert [std.text.join(t.args, " ") for t in quick] == ["check", "lint", "test", "secrets", "check --only $WALK /p"]
     let whole = all_of(lanes_of(.Whole { old: "/o", mistakes: .None }, "me", "/p", [], []))
-    assert [std.text.join(t.args, " ") for t in whole] == ["check", "lint", "test", "secrets", "check /p", "front /p", "kill /p", "beside /p", "kill /p -- node /o", "kill node /o -- /p"]
+    assert [std.text.join(t.args, " ") for t in whole] == ["check", "lint", "test", "beside /p", "secrets", "check /p", "front /p", "kill /p", "kill /p -- node /o", "kill node /o -- /p"]
     // Only the checks may end without saying that they were whole. The scan says how much it read.
     assert [t.name.clone() for t in whole if t.proves is .None] == ["check", "lint", "secrets"]
 }
@@ -161,6 +166,9 @@ test "what a task fails at stops the ones after it" {
 pub fn prove(size: Size, env: Vec<str>, at: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
     let from = std.sys.Clock.now()
     let quick = size is .Quick
+    // For planted mistakes that is safe: a test that is wrongly not run again can only miss one.
+    let blood_env = for_blood(env, !(size is .Whole { .. }))
+    if size is .Planted { part } { return if every_mistake(part, blood_env, at)? { 0 } else { 1 } }
     let me = std.sys.Process.self_path()?
     let program = "${std.path.resolve(at)?}/release"
     std.sys.Fs.make_dir_all("dist")?
@@ -170,11 +178,6 @@ pub fn prove(size: Size, env: Vec<str>, at: str) -> u8 needs { Outside, std.task
     if !run_in_turn([build]) { return 1 }
     std.sys.Stdio.write_out("size    ${std.sys.Fs.read(program)?.len() / 1000} kB${if quick { ", before the optimised build" } else { "" }}\n")?
 
-    let blood_env = env.clone()
-    // Blood remembers which tests have passed for exactly the code that they reach. Before a release nobody asks it.
-    if !quick { blood_env.push("BLOOD_NO_VERDICT_CACHE=1") }
-    // The models are slow on a small or busy machine. The usual limit is for tests that hang.
-    if !env.any({ v => v.starts_with("BLOOD_TEST_TIMEOUT_MS=") }) { blood_env.push("BLOOD_TEST_TIMEOUT_MS=240000") }
     let lanes = lanes_of(size, me, program, blood_env, env)
     let ok = !std.tasks.run_workers(lanes.len(), { i => run_in_turn(lanes[i]) }).contains(false)
     if ok && size is .Whole { mistakes: .Some(part), .. } { ok = every_mistake(part, blood_env, at)? }
@@ -188,6 +191,15 @@ pub fn prove(size: Size, env: Vec<str>, at: str) -> u8 needs { Outside, std.task
     std.sys.Stdio.write_out("not tried here: ${std.text.join(left_out, "; ")}\n")?
     std.sys.Stdio.write_out("${if !ok { "NOT PROVED" } else if quick { "good enough to merge" } else { "proved" }} in ${seconds_since(from)}\n")?
     if ok { 0 } else { 1 }
+}
+
+priv fn for_blood(env: Vec<str>, remembers: bool) -> Vec<str> {
+    let all = env.clone()
+    // Blood remembers which tests have passed for exactly the code that they reach. Before a release nobody asks it.
+    if !remembers { all.push("BLOOD_NO_VERDICT_CACHE=1") }
+    // The models are slow on a small or busy machine. The usual limit is for tests that hang.
+    if !env.any({ v => v.starts_with("BLOOD_TEST_TIMEOUT_MS=") }) { all.push("BLOOD_TEST_TIMEOUT_MS=240000") }
+    all
 }
 
 /// A program under its name, whole or not at all.

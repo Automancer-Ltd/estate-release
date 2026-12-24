@@ -556,7 +556,8 @@ nothing starts by itself** but the publishing of a numbered tag.
   the third column below, with no cache asked. `--old` mixes it with an earlier version, whose published file is named.
   `--mistakes K/N` plants share K of N of the mistakes in `contract/mistakes.jsonl`, each alone in a copy of the checkout, and
   each has to be noticed by a test or trial that names what failed. One machine needs a night for all of them; N machines
-  with a share each need as much less. Without the two options it takes about four minutes.
+  with a share each need as much less: `dist/trial mistakes K/N`. A trial that fails has to fail again before that counts as noticing,
+  because a busy machine can run out of time. Without the two options it takes about four minutes.
 - **A candidate on GitHub**, started by hand once before a tag, builds and drives macOS and Linux arm64 as well, and the
   action. Only GitHub can do that.
 

@@ -640,7 +640,7 @@ The program is written in [Blood](https://blood-lang.org) and pinned to one comp
   tests, one release and a scan for secrets.
 - **Before a release, run the long proof** with the last published `release.mjs`:
   `dist/trial prove --old release.mjs --mistakes 1/1`. It also mixes the two versions and plants every known mistake, which
-  takes one machine a night; `--mistakes 3/24` does the third of 24 shares.
+  takes one machine a night. `dist/trial mistakes 3/24` plants only the third of 24 shares, for several machines at once.
   [Where each proof runs](docs/blood/DESIGN.md#where-each-proof-runs) lists them all.
 - `blood check`, `blood lint` and `blood test` are the quicker half. The tests hold a model of every order of events
   around a write, and a simulated release that is cut at every disk operation. If the models run out of time on a busy

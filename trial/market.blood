@@ -160,7 +160,13 @@ priv fn mixes() -> Vec<(str, Mix)> {
 }
 
 /// What came of one mixture: the answer in words that are the same each time, and what the provider says against it.
-priv struct Outcome { answer: str, against: str }
+priv struct Outcome {
+    answer: str
+    /// What the provider shows and the answer denies.
+    against: str
+    /// Something ran out of time, or broke. On a busy machine that says nothing about the rule.
+    late: bool = false
+}
 
 priv fn Market.live_text(m: Market, commit: str) -> str {
     let parts = ["${e.0}=${if e.1.by == "somebody" { "theirs" } else if e.1.by == "first" { "before" } else if e.1.by == "rollback" { "before, again" } else { "ours" }}" for e in m.services.entries()]
@@ -218,6 +224,7 @@ priv fn Mix.play(x: Mix, m: Machine, at: u64, program: Vec<str>) -> Outcome need
     Outcome {
         answer: "${text_of(shipped.line, "state")}, then exit ${back.code} $state${if reason.is_empty() { "" } else { " ($reason)" }}; live: ${after.live_text(commit)}; $then"
         against: after.contradicts(state, x, seen)
+        late: [shipped.line.clone(), back.line.clone(), next.line.clone()].any({ l => text_of(l, "state").ends_with("Crashed") || ["deadline-expired", "still-running", "not-ready", "live-state-unreadable"].any({ w => text_of(l, "reason").contains(w) }) })
     }
 }
 
@@ -231,13 +238,13 @@ priv struct Beside {
     @std.Json(omit_empty: true) why: str = ""
 }
 
-priv fn Mix.played(x: Mix, m: Machine, at: u64, program: Vec<str>) -> (str, str) needs { Outside } {
+priv fn Mix.played(x: Mix, m: Machine, at: u64, program: Vec<str>) -> Outcome needs { Outside } {
     let done: Option<Outcome> = try { x.play(m, at, program)? }
-    if done is .Some(o) { (o.answer.clone(), o.against.clone()) } else { ("it broke", "") }
+    done ?? Outcome { answer: "it broke", against: "", late: true }
 }
 
 /// Plays every mixture. What comes back is in the order of [[mixes]].
-priv fn play_beside(program: Vec<str>, m: Machine, picked: Vec<(str, Mix)>) -> Vec<(str, str)> needs { Outside, std.tasks.Tasks } {
+priv fn play_beside(program: Vec<str>, m: Machine, picked: Vec<(str, Mix)>) -> Vec<Outcome> needs { Outside, std.tasks.Tasks } {
     in_order(std.tasks.run_workers(64, { w => [picked[i].1.played(m, i, program) for i in 0..picked.len() if i % 64 == w] }))
 }
 
@@ -249,16 +256,25 @@ pub fn beside(program: Vec<str>, m: Machine, cases: Cases) -> u8 needs { Outside
     let all = mixes()
     let picked = [x.clone() for x in all if cases.has(x.0)]
     let wrong: u64 = 0
+    let again: u64 = 0
     let answers = play_beside(program, m, picked)
     for i in 0..picked.len() {
         let name = picked[i].0.clone()
         let want = kept.get(name) ?? Beside { mix: name.clone(), old: "nobody wrote it down" }
         let expected = if ours && !want.new.is_empty() { want.new.clone() } else { want.old.clone() }
         let unexplained = !want.new.is_empty() && !whys.contains(want.why)
-        if answers[i].0 == expected && !unexplained && (!ours || answers[i].1.is_empty()) { continue }
+        let got = answers[i].clone()
+        // What ran out of time while 64 of them were playing is played again, alone, up to three times. Any other answer stands.
+        for turn in 1..4 {
+            if !got.late || got.answer == expected { break }
+            again += 1
+            got = picked[i].1.played(m, turn * all.len() + i, program)
+        }
+        if got.answer == expected && !unexplained && (!ours || got.against.is_empty()) { continue }
         wrong += 1
-        std.sys.Stdio.write_out("WRONG $name\n    wanted $expected\n    got    ${answers[i].0}${if ours && !answers[i].1.is_empty() { "\n    but ${answers[i].1}" } else { "" }}${if unexplained { "\n    and nobody says why it differs from v1.3.14" } else { "" }}\n")?
+        std.sys.Stdio.write_out("WRONG $name\n    wanted $expected\n    got    ${got.answer}${if ours && !got.against.is_empty() { "\n    but ${got.against}" } else { "" }}${if unexplained { "\n    and nobody says why it differs from v1.3.14" } else { "" }}\n")?
     }
+    if again > 0 { std.sys.Stdio.write_out("what ran out of time among the others was played again alone, $again times in all\n")? }
     let t = Tally { suite: .Beside, cases: cases.clone(), played: picked.len(), all: if kept.len() == all.len() { all.len() } else { 0 }, wrong }
     std.sys.Stdio.write_out("${t.line()}\n")?
     t.code()
@@ -270,7 +286,7 @@ pub fn beside(program: Vec<str>, m: Machine, cases: Cases) -> u8 needs { Outside
 pub fn record_beside(out: str, program: Vec<str>, m: Machine) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
     let all = mixes()
     let answers = play_beside(program, m, all)
-    std.sys.write_text(out, "${std.text.join([std.json.encode(Played { mix: all[i].0.clone(), answer: answers[i].0.clone(), against: answers[i].1.clone() }) for i in 0..all.len()], "\n")}\n")?
+    std.sys.write_text(out, "${std.text.join([std.json.encode(Played { mix: all[i].0.clone(), answer: answers[i].answer.clone(), against: answers[i].against.clone() }) for i in 0..all.len()], "\n")}\n")?
     0
 }
 

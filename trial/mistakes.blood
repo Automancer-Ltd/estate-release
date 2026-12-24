@@ -77,12 +77,20 @@ priv fn Copy.look(c: Copy) -> Found needs { Outside } {
     for verb in ["check", "front", "beside", "kill"] {
         let tried = c.run("${c.dir}/dist/trial", [verb.clone(), "${c.dir}/dist/release"])
         if tried.0 { continue }
-        let said = first_with(tried.1, if verb == "front" { "FAILED  " } else { "WRONG " })
-        if !said.is_empty() { return .By("trial $verb: $said") }
+        // On a busy machine a trial may fail because of the time alone. What a mistake does, it does again.
+        let mark = if verb == "front" { "FAILED  " } else { "WRONG " }
+        let second = c.run("${c.dir}/dist/trial", [verb.clone(), "${c.dir}/dist/release"])
+        if !tried.1.contains(mark) || !second.1.contains(mark) { if second.0 { continue } } else {
+            let both = [l.clone() for l in tried.1.lines() if l.starts_with(mark) && second.1.contains(named_by(l))]
+            if !both.is_empty() { return .By("trial $verb: ${piece(both[0], 0)}") }
+        }
         return .Broken("trial $verb ended without a result: ${last_line(tried.1)}")
     }
     .Nothing
 }
+
+/// The part of a failure's line that names the trial.
+priv fn named_by(line: str) -> str { line.split(": ")[0].clone() }
 
 priv fn first_with(said: str, start: str) -> str {
     for l in said.lines() { if l.contains(start) { return piece(l, 0) } }

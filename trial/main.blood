@@ -9,7 +9,8 @@
 /// `trial quick`: what comes before a merge. The checks, all tests of Blood, one short walk and `trial secrets`,
 /// which looks for credentials in the history.
 /// `trial prove [--old release.mjs] [--mistakes K/N]`: what comes before a release. Builds the program and runs
-/// everything, mixed with an earlier version if there is one, and with share K of N of the planted mistakes.
+/// everything, mixed with an earlier version if there is one, and with share K of N of the planted mistakes. `trial
+/// mistakes K/N` plants such a share alone.
 /// `--only TEXT` plays the cases with that in their names, and `--pin v1` tries a published version, through
 /// the launcher in PROGRAM.
 /// `trial project DIR`: leaves a throwaway project behind, for the workflows.
@@ -26,7 +27,7 @@ pub fn main() -> u8 {
             provide { std.os.Libc } { later(std.num.parse_u64(args[1]) ?? 0, args[2]) }
             return 0
         }
-        if args.len() > 0 && (args[0] == "prove" || args[0] == "quick") {
+        if args.len() > 0 && (args[0] == "prove" || args[0] == "quick" || args[0] == "mistakes") {
             let size = size_of(args, std.path.resolve(".") ?? return 1) ?? return usage()
             let env = ["${v.0}=${v.1}" for v in std.sys.Env.vars()]
             let at = own_folder() ?? return 1
@@ -105,6 +106,7 @@ test "no two runs share a folder" {
 priv fn size_of(args: Vec<str>, here: str) -> Option<Size> {
     let rest = args.slice(1, args.len())
     if args[0] == "quick" { return if rest.is_empty() { .Some(.Quick) } else { .None } }
+    if args[0] == "mistakes" { return if rest.len() == 1 { .Some(.Planted { part: Share.parse(rest[0]) ?? return .None }) } else { .None } }
     let old = if taken(mut rest, "--old") is .Some(file) { std.path.join(here, file) } else { "" }
     let mistakes: Option<Share> = if taken(mut rest, "--mistakes") is .Some(share) { .Some(Share.parse(share) ?? return .None) } else { .None }
     if rest.is_empty() { .Some(.Whole { old, mistakes }) } else { .None }
@@ -113,7 +115,8 @@ priv fn size_of(args: Vec<str>, here: str) -> Option<Size> {
 test "a proof tries what it is asked for, and a word that it does not know stops it" {
     assert size_of(["quick"], "/here") is .Some(.Quick) && size_of(["prove"], "/here") is .Some(.Whole { old, mistakes }) && old.is_empty() && mistakes is .None
     assert size_of(["prove", "--old", "a.mjs", "--mistakes", "2/9"], "/here") is .Some(.Whole { old, mistakes }) && old == "/here/a.mjs" && mistakes == .Some(Share { n: 2, of: 9 })
-    for bad in ["quick --old a", "prove --changed", "prove --old", "prove --mistakes 9/2", "prove --mistakes", "prove x"] { assert size_of(bad.split(" "), "/here") is .None }
+    assert size_of(["mistakes", "2/9"], "/here") is .Some(.Planted { part }) && part == Share { n: 2, of: 9 }
+    for bad in ["mistakes", "mistakes 0/3", "mistakes 1/3 x", "quick --old a", "prove --changed", "prove --old", "prove --mistakes 9/2", "prove --mistakes", "prove x"] { assert size_of(bad.split(" "), "/here") is .None }
 }
 
 /// Takes an option and its value from the front of the words.
@@ -125,7 +128,7 @@ priv fn taken(mut words: Vec<str>, name: str) -> Option<str> {
 }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: trial quick, or trial secrets, or trial prove [--old release.mjs] [--mistakes K/N], or trial check|front|kill|beside [--only TEXT] [--pin REF] PROGRAM... [-- OTHER...], or trial record|record-meant|odd PROGRAM..., or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
+    std.sys.Stdio.eprintln("usage: trial quick, or trial secrets, or trial prove [--old release.mjs] [--mistakes K/N], or trial mistakes K/N, or trial check|front|kill|beside [--only TEXT] [--pin REF] PROGRAM... [-- OTHER...], or trial record|record-meant|odd PROGRAM..., or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
     2
 }
 
