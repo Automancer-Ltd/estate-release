@@ -86,3 +86,35 @@ test("latest writer breaks same-millisecond ties by writeSeq, not random UUID", 
   const winner = await store.latest(older.route, record => record.context.writeStartedAt !== undefined, "started")
   assert.equal(winner?.id, newer.id)
 })
+
+test("latest writer follows writeSeq when the clock has gone back", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "release-clock-back-"))
+  t.after(async () => { await rm(directory, { force: true, recursive: true }) })
+  const store = fileStore(directory)
+  // Written second, with the higher sequence number, but its clock reads earlier.
+  const before = releaseRecord({
+    id: "rel_ffffffff-ffff-4fff-8fff-fffffffffff1",
+    state: "live",
+    createdAt: "2026-12-24T02:00:00.000Z",
+    context: {
+      goal: "ship", instructionRef: null, instructionAt: "2026-12-24T02:00:00.000Z",
+      writeStartedAt: "2026-12-24T02:00:00.000Z", writeSeq: 1,
+      admission: "file-only", verificationFailed: false,
+    },
+  })
+  const after = releaseRecord({
+    id: "rel_00000000-0000-4000-8000-0000000000f2",
+    state: "live",
+    createdAt: "2026-12-24T01:00:00.000Z",
+    context: {
+      goal: "ship", instructionRef: null, instructionAt: "2026-12-24T01:00:00.000Z",
+      writeStartedAt: "2026-12-24T01:00:00.000Z", writeSeq: 2,
+      admission: "file-only", verificationFailed: false,
+    },
+  })
+  await store.write(before, null)
+  await store.write(after, null)
+  const writer = (record: { context: { writeStartedAt?: string } }) => record.context.writeStartedAt !== undefined
+  assert.equal((await store.latest(before.route, writer, "started"))?.id, after.id)
+  assert.equal((await fileStore(directory).latest(before.route, writer, "started"))?.id, after.id)
+})

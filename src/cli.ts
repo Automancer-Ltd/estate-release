@@ -636,7 +636,24 @@ async function verifyRelease(
     }
     try {
       await withLocalLock(routeLock, async () => {
-        if ((await latestWriter(s.store, config))?.id !== verifying.id) {
+        const writer = await latestWriter(s.store, config)
+        // A record without a write sequence number cannot be ordered against the others
+        // by the machine, so an older release must not roll back a newer one. Refuse and
+        // leave the rollback to a person, who checks the live route first.
+        if (verifying.context.writeSeq === undefined || writer?.context.writeSeq === undefined) {
+          await saveRecord(s, moveRelease(verifying, {
+            type: "hold",
+            patch: {
+              verify: event.patch.verify,
+              failure: {
+                kind: "held", at: "verifying", reason: "release-order-unknown",
+                next: `release rollback ${verifying.id}`,
+              },
+            },
+          }))
+          return
+        }
+        if (writer?.id !== verifying.id) {
           await saveRecord(s, moveRelease(verifying, {
             type: "hold",
             patch: {

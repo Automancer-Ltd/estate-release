@@ -42,7 +42,16 @@ export async function withLocalLock<A>(key: string, work: () => Promise<A>): Pro
   }
 }
 
+// A write's sequence number is assigned by the machine that ships, so it orders writes
+// even when the machine's clock has gone back. The start time is only a fallback for
+// records that have no sequence number (see `verifyRelease`, which refuses a rollback
+// across them).
 export function isLater(candidate: ReleaseRecord, current: ReleaseRecord, order: "created" | "started") {
+  if (order === "started") {
+    const a = candidate.context.writeSeq
+    const b = current.context.writeSeq
+    if (a !== undefined && b !== undefined && a !== b) return a > b
+  }
   const date = (record: ReleaseRecord) => order === "created" ? record.createdAt : record.context.writeStartedAt ?? ""
   const at = date(candidate)
   const bt = date(current)
@@ -50,7 +59,6 @@ export function isLater(candidate: ReleaseRecord, current: ReleaseRecord, order:
   if (order === "started") {
     const a = candidate.context.writeSeq
     const b = current.context.writeSeq
-    if (a !== undefined && b !== undefined && a !== b) return a > b
     if (a !== b) return a !== undefined
   }
   return candidate.id > current.id
