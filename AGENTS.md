@@ -13,25 +13,30 @@ step's `check`. Resume depends on both.
 
 Moving `v1` changes the production releases of every project that pins it. A merge to `main` publishes nothing; pushing a
 `vX.Y.Z` tag publishes a release, and numbered tags cannot be moved afterwards.
+GitHub refuses a numbered tag until `check` and `self-test` have passed on its
+commit (tag ruleset "numbered release tags never move").
 
 ## Publish and move v1
 
-The tag must match the version in `package.json`.
+Raise the version in `package.json`, merge, then run one command from a clean,
+current checkout with the merge commit:
 
-1. Run the candidate self-test alongside candidate CI:
-   `gh workflow run ci.yml --ref main -f candidate=<full-sha>`. Both pass before
-   anything is tagged or moved.
-2. Record the current `v1` SHA for rollback:
-   `git ls-remote --tags origin refs/tags/v1`.
-3. Push a lightweight numbered tag at the candidate. When the publish workflow
-   finishes, check `release.mjs` and `SHA256SUMS` with `gh release view <tag>`,
-   and verify the download with `gh attestation verify release.mjs --repo
-   Automancer-Ltd/estate-release --source-ref refs/tags/<tag>`.
-4. Move `v1` with `git push --force origin <candidate-sha>:refs/tags/v1`, read it
-   back, then run `gh workflow run ci.yml --ref main -f published=v1`.
+```
+node scripts/publish.ts <full-sha>
+```
 
-To roll back, push the recorded SHA to `v1` the same way, read it back and repeat
-the `published=v1` check.
+It waits for main's `check` and `self-test` on that exact commit, pushes the
+numbered tag, checks the published bundle and its provenance, writes the previous
+`v1` into the release notes, moves `v1` and runs the published pin check. Every
+step reads GitHub first, so after any interruption, or exit 75, run the same
+command again. Don't push a numbered tag by hand.
+
+Before running it, start your release clock at the merge commit's time, which the
+command prints, and note the command on your task so another session can finish.
+
+To roll back, take the SHA from the `Rollback: v1 was` line in the release notes,
+push it with `git push --force origin <sha>:refs/tags/v1`, read it back, then run
+`gh workflow run ci.yml --ref main -f published=v1 -f expected=<sha>`.
 
 ## Watching local writes
 

@@ -1,4 +1,6 @@
 name: CI
+# scripts/publish.ts finds its finished check again by this title.
+run-name: ${{ inputs.published && format('published {0} {1}', inputs.published, inputs.expected) || '' }}
 
 on:
   pull_request:
@@ -14,6 +16,10 @@ on:
         description: Published release ref for the pin consumer check (v1, a numbered tag, or a full commit SHA)
         required: false
         type: string
+      expected:
+        description: Commit the published ref must resolve to (set by scripts/publish.ts)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -24,6 +30,7 @@ concurrency:
 
 jobs:
   check:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'manual check' || 'check' }}
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -60,6 +67,7 @@ jobs:
           "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=HEAD
 
   self-test:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'manual self-test' || 'self-test' }}
     if: github.event_name != 'workflow_dispatch' || inputs.candidate != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -240,6 +248,11 @@ jobs:
           ref: ${{ inputs.published }}
           path: published
           persist-credentials: false
+      - name: Check the published ref serves the expected commit
+        if: inputs.expected != ''
+        env:
+          EXPECTED: ${{ inputs.expected }}
+        run: '[[ "$(git -C published rev-parse HEAD)" == "$EXPECTED" ]]'
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
