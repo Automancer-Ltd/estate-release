@@ -1,0 +1,213 @@
+/// The body of a private key, or of any other PEM block, known by its letters and not by its lines:
+/// whoever prints one may indent it, break it elsewhere, or show only a part.
+namespace release
+
+/// This many letters of a body in a row are hidden. That is 96 bits, which no word or name shares with a
+/// key by chance; with fewer, ordinary words would begin to go.
+pub const SURE: u64 = 16
+
+/// A part of a body between two breaks. Shorter ones may be words.
+priv const PIECE: u64 = 4
+
+/// The name of the RSA algorithm, which stands in every RSA key, the public ones too.
+priv const RSA: str = "ANBgkqhkiG9w0BAQEFAA"
+
+pub struct Body {
+    /// Without breaks and padding, in the standard alphabet.
+    priv letters: Vec<u8>
+    /// Which four letters in a row it may hold, by their digest.
+    priv holds: Vec<bool>
+}
+
+/// The number that a letter of Base64 stands for, in either alphabet, or 64.
+priv fn six_bits(c: u8) -> u32 {
+    if c >= 'A' && c <= 'Z' { return (c - 'A').to_u32() }
+    if c >= 'a' && c <= 'z' { return (c - 'a').to_u32() + 26 }
+    if c >= '0' && c <= '9' { return (c - '0').to_u32() + 52 }
+    if c == '+' || c == '-' { 62 } else if c == '/' || c == '_' { 63 } else { 64 }
+}
+
+priv fn is_letter(c: u8) -> bool { six_bits(c) < 64 }
+
+priv fn digest(four: u32) -> u64 { ((four ^ (four >> 8)) & 0xFFFF).to_u64() }
+
+/// The bodies of all PEM blocks in a text, whose line breaks may be written out or be spaces.
+pub fn bodies_in(text: str) -> Vec<Body> {
+    let bodies: Vec<Body> = []
+    let blocks = text.replace("\\r", "\n").replace("\\n", "\n").split("-----BEGIN ")
+    for i in 1..blocks.len() {
+        let after = blocks[i].split("-----")
+        if after.len() < 2 { continue }
+        let letters: Vec<u8> = []
+        for line in after[1].lines() {
+            // `Proc-Type: 4,ENCRYPTED` and the like.
+            if line.contains(":") { continue }
+            for c in std.bytes.of_str(line) { if is_letter(c) { letters.push(c) } }
+        }
+        if letters.len() >= SURE { bodies.push(Body.of(letters)) }
+    }
+    bodies
+}
+
+priv fn Body.of(move letters: Vec<u8>) -> Body {
+    let holds = [false for _ in 0u64..65_536]
+    let four: u32 = 0
+    for i in 0..letters.len() {
+        four = ((four << 6) | six_bits(letters[i])) & 0xFF_FFFF
+        if i >= 3 { holds[digest(four)] = true }
+    }
+    Body { letters, holds }
+}
+
+/// A part of the body in a text: where it ends, how many letters it has, and whether it may go on
+/// after the end of the text.
+@derive(Copy)
+priv struct Part { end: u64, count: u64, open: bool }
+
+/// What may stand between two pieces of a body: blanks, line breaks, also as `\n`, and what puts lines
+/// into a list.
+priv fn past_breaks(bytes: [u8], from: u64) -> u64 {
+    let i = from
+    while i < bytes.len() {
+        let c = bytes[i]
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '"' || c == '\'' || c == ',' { i += 1; continue }
+        if c != '\\' { return i }
+        while i < bytes.len() && bytes[i] == '\\' { i += 1 }
+        if i < bytes.len() && (bytes[i] == 'n' || bytes[i] == 'r' || bytes[i] == 't') { i += 1 }
+    }
+    i
+}
+
+/// Follows the body from its letter `at` through the text from `from` on, over breaks.
+priv fn Body.follow(b: Body, bytes: [u8], from: u64, at: u64) -> Part {
+    let part = Part { end: from, count: 0, open: false }
+    let i = from
+    let k = at
+    loop {
+        let start = i
+        while i < bytes.len() && k < b.letters.len() && six_bits(bytes[i]) == six_bits(b.letters[k]) { i += 1; k += 1 }
+        let took = i - start
+        let last = k == b.letters.len()
+        let whole = i == bytes.len() || !is_letter(bytes[i])
+        // After a break only a whole piece counts, because an ordinary word may begin like the key goes on.
+        if part.count == 0 || (last && took > 0) || (whole && took >= PIECE) {
+            part.count += took
+            part.end = i
+        } else { return part }
+        if last {
+            // Padding is not part of the key, but goes with it.
+            while part.end < bytes.len() && part.end < i + 2 && bytes[part.end] == '=' { part.end += 1 }
+            return part
+        }
+        if !whole { return part }
+        i = past_breaks(bytes, i)
+        if i == bytes.len() { part.open = true; return part }
+        if i == part.end { return part }
+    }
+}
+
+/// Where a text holds parts of the body, and where one begins that may go on after the end of the text.
+pub fn Body.look(b: Body, bytes: [u8]) -> Traces {
+    let seen = Traces { places: [], open: .None }
+    let four: u32 = 0
+    let letters: u64 = 0
+    let i: u64 = 0
+    while i < bytes.len() {
+        let value = six_bits(bytes[i])
+        i += 1
+        if value == 64 { letters = 0; continue }
+        four = ((four << 6) | value) & 0xFF_FFFF
+        letters += 1
+        if letters < PIECE || !b.holds[digest(four)] { continue }
+        let from = i - PIECE
+        let best = Part { end: from, count: 0, open: false }
+        let best_at: u64 = 0
+        for at in 0..b.letters.len() - 3 {
+            if six_bits(b.letters[at]) != six_bits(bytes[from]) || six_bits(b.letters[at + 1]) != six_bits(bytes[from + 1]) { continue }
+            let part = b.follow(bytes, from, at)
+            if part.count < PIECE { continue }
+            if part.open { seen.opens(from) }
+            if part.count > best.count { best = part; best_at = at }
+        }
+        if best.count < SURE || b.is_name(best_at, best.count) { continue }
+        seen.places.push((from, best.end))
+        i = best.end
+        letters = 0
+    }
+    seen
+}
+
+/// Whether these letters only say that it is an RSA key.
+priv fn Body.is_name(b: Body, at: u64, count: u64) -> bool {
+    let name = std.bytes.of_str(RSA)
+    count <= name.len() && std.bytes.find(name, 0, name.len(), b.letters.view_of()[at..at + count]) < name.len()
+}
+
+/// What was found in a text: places from and to, and from where on something may still become one.
+pub struct Traces { pub places: Vec<(u64, u64)>, pub open: Option<u64> }
+
+pub fn Traces.opens(mut s: Traces, at: u64) { s.open = .Some(std.num.min(at, s.open ?? at)) }
+
+/// The names under which a JSON document keeps a secret end like this.
+priv const SECRET_NAMES: [str; 9] = ["password", "passwd", "passphrase", "pwd", "secret", "token", "key", "auth", "credential"]
+
+/// Whether the text that stands under `name` is surely a secret. An address is not, whatever it is
+/// called: only a password in it.
+priv fn is_secret(name: str, text: str) -> bool {
+    let plain = std.text.ascii_lower_str(name)
+    if plain.ends_with("s") { plain = plain[0..plain.len() - 1].clone() }
+    if plain.contains("public") || text.contains("://") { return false }
+    for end in SECRET_NAMES { if plain.ends_with(end) { return true } }
+    false
+}
+
+/// The password in `scheme://user:password@host`.
+priv fn password_in(address: str) -> Option<str> {
+    let parts = address.split("://")
+    if parts.len() != 2 { return .None }
+    let before = parts[1].split("/")[0].clone()
+    let at = std.text.rfind(before, "@") ?? return .None
+    let user = std.text.find(before, ":") catch { std.NotFound {} => return .None }
+    if user < at { .Some(before[user + 1..at].clone()) } else { .None }
+}
+
+/// The texts in a JSON document that are secrets of their own. `name` is what `v` stands under. One that
+/// holds a PEM block is not among them: [[bodies_in]] knows it better.
+pub fn secrets_in(v: std.json.Value, name: str) -> Vec<str> {
+    match v {
+        .Str { value } => {
+            if value.contains("-----BEGIN ") { return [] }
+            if password_in(value) is .Some(password) { return [password] }
+            if is_secret(name, value) { [value.clone()] } else { [] }
+        },
+        .List { items } => {
+            let all: Vec<str> = []
+            for i in 0..items.len() { all.append_move(secrets_in(items.get(i), name)) }
+            all
+        },
+        .Object { keys, values } => {
+            let all: Vec<str> = []
+            for i in 0..keys.len() { all.append_move(secrets_in(values.get(i), keys.get(i))) }
+            all
+        },
+        _ => [],
+    }
+}
+
+/// Every text in a JSON document.
+pub fn texts_in(v: std.json.Value) -> Vec<str> {
+    match v {
+        .Str { value } => [value.clone()],
+        .List { items } => {
+            let all: Vec<str> = []
+            for i in 0..items.len() { all.append_move(texts_in(items.get(i))) }
+            all
+        },
+        .Object { values, .. } => {
+            let all: Vec<str> = []
+            for i in 0..values.len() { all.append_move(texts_in(values.get(i))) }
+            all
+        },
+        _ => [],
+    }
+}

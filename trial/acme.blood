@@ -22,6 +22,9 @@ priv struct Controls {
     spellings: str = ""
     /// JSON that goes into each answer as it is, and to stderr as `jq .` lays it out.
     says: str = ""
+    /// A file with a JSON list of texts. All of them go into each answer, and to stderr seven letters at
+    /// a time.
+    gives: str = ""
     /// Write down the names of the variables a step can see.
     show_env: bool = false
     /// Stop at this state and mode until `go` appears: `uploading do`, or `uploading did` after the write.
@@ -123,6 +126,14 @@ pub fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fai
         more = ",\"heard\":${controls.says}"
         add_line("given.log", std.text.from_utf8_lossy(text))?
     }
+    if !controls.gives.is_empty() {
+        let given = std.sys.Fs.read_text(controls.gives)?
+        let texts = std.json.decode<Vec<str>>(given)?
+        for t in texts { say_in_pieces(t)? }
+        more = ",\"heard\":$given"
+        spoken = std.json.encode(std.text.join(texts, " "))
+        add_line("given.log", std.text.from_utf8_lossy(text))?
+    }
     let phase = if saved.state == "plan" { if name == "identify" { "identifying" } else { "planning" } } else { saved.state.clone() }
     if mode == "do" && name == "upload" && controls.worker_seconds > 0 { start_worker(controls, input.release)? }
     if controls.pause == "$phase $mode" { wait_here()? }
@@ -189,6 +200,19 @@ pub fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fai
         },
     }
     (reply(mode != "check" || written, "${evidence[0..evidence.len() - 1]}$more}"), 0)
+}
+
+/// Writes a line as a program does that does not wait for its end.
+priv fn say_in_pieces(text: str) needs { Outside } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str("$text\n")
+    let at: u64 = 0
+    while at < bytes.len() {
+        let to = std.num.min(at + 7, bytes.len())
+        std.sys.Stdio.write_err_bytes(bytes[at..to])?
+        at = to
+        // Now and then the reader catches up in the middle of a line.
+        if at % 77 == 0 { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
 }
 
 priv fn start_worker(controls: Controls, release: str) needs { std.sys.Process } fails { std.sys.IoError } {

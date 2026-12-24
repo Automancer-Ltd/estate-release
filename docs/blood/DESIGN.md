@@ -144,9 +144,10 @@ releases can begin in one millisecond, and a clock can go backwards.
   route itself, so that a clash would be seen. A release whose record has gone is left out when the next one is added.
 - Each also gets the next `writeSeq`, by which v1.3.9 and later go.
 - **A writer that the file does not know** wrote with an earlier version. It counts as the last only if its record says so
-  too, by its number, or by its time if there is none. One that a restore brought in is marked, and does not count.
+  too, by a higher number, or by a later time if there is none. One that a restore brought in is marked, and does not count.
+  A lower number does not prove that it is older: v1.3.9 looks for the last writer by the clock and counts on from that one.
 - **If that does not settle it**, the answer is `release-order-unknown`. Nothing goes back by itself. A new release settles
-  it, and a person may name the release to roll back: what is live decides then.
+  it, and a person may name the release to roll back: then only what is live decides, whatever the numbers say.
 - If the clock went back between two releases of versions before v1.3.9, their records are wrong and nothing shows it.
 
 **Lock files are named without the folder**, so two containers that mount one journal in different places take the same

@@ -76,7 +76,7 @@ test "a credential that comes back as a number or as a document is hidden" {
         assert whole.said == .Rubbish && whole.spoiled && whole.found == ["ACCOUNT"]
     }
     // Another document is not touched, however much of it is the same.
-    for other in ["{\"type\":\"dummy\"}", "{\"type\":\"dummy\",\"key\":\"fixture-only-inner-value\",\"n\":[1,null]}", "{\"type\":\"dummy\",\"key\":\"other\",\"n\":[1,null,true]}", "{\"type\":\"dummy\",\"key\":\"fixture-only-inner-value\",\"n\":[1,null,true],\"more\":1}", "[]", "{}", "[1,null,true]"] {
+    for other in ["{\"type\":\"dummy\",\"public_key\":\"fixture-only-inner-value\"}".replace("only", "public"), "{\"type\":\"dummy\"}", "{\"type\":\"dummy\",\"key\":\"other\",\"n\":[1,null,true]}", "[]", "{}", "[1,null,true]"] {
         let h = said.hear("{\"a\":$other}", r)
         assert h.said.object() == .Some("{\"a\":$other}") && h.found.is_empty()
     }

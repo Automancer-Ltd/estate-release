@@ -122,8 +122,8 @@ test "a key file on several lines is hidden however it is laid out, and nothing 
 }
 
 test "a key file is hidden wherever its output was cut in two" {
-    let r = Redactor.new([("ACCOUNT", "{\"key\":\"fixture-only-inner-value\",\"on\":true,\"not\":null,\"n\":[1,20]}"), ("LIST", "[\"fixture-item-1\",\"fixture-item-2\"]")])
-    for laid_out in ["{\n  \"n\": [\n    1,\n    20\n  ],\n  \"not\": null,\n  \"on\": true,\n  \"key\":\n \"fixture-only-inner-value\"\n}", "[\n  \"fixture-item-1\"\n ,\n  \"fixture-item-2\"\n]"] {
+    let r = Redactor.new([("ACCOUNT", "{\"id\":\"fixture-only-inner-value\",\"on\":true,\"not\":null,\"n\":[1,20]}"), ("LIST", "[\"fixture-item-1\",\"fixture-item-2\"]")])
+    for laid_out in ["{\n  \"n\": [\n    1,\n    20\n  ],\n  \"not\": null,\n  \"on\": true,\n  \"id\":\n \"fixture-only-inner-value\"\n}", "[\n  \"fixture-item-1\"\n ,\n  \"fixture-item-2\"\n]"] {
         for cut in 0..laid_out.len() + 1 {
             assert "$cut ${std.text.join(passed_on(r, ["a\n${laid_out[0..cut].clone()}", "${laid_out[cut..laid_out.len()].clone()}\nb\n"]), "")}" == "$cut a\n[redacted]\nb\n"
         }

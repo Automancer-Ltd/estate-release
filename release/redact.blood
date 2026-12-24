@@ -6,7 +6,8 @@
 /// the way its next reader would, through JSON's escapes and an address's percent codes, one inside
 /// the other. Each byte that comes out remembers where it came from, so when the plain value turns
 /// up, what spelled it is covered. Whatever looks like Base64 is decoded as well. A value that means
-/// something as JSON is looked for by that meaning too: see [[Meaning]].
+/// something as JSON is looked for by that meaning too: see [[Meaning]]. A private key is known by its
+/// letters, wherever its lines break: see [[Body]]. So are the secrets inside a listed JSON document.
 namespace release
 
 pub const HIDDEN: str = "[redacted]"
@@ -18,7 +19,8 @@ priv const DEEPEST: u64 = 3
 /// The most characters that one byte of a value takes when `\u0041` is itself escaped like that.
 priv const WIDEST: u64 = 36
 
-priv struct Secret { name: str, value: str, means: Meaning }
+/// `value` is empty where only a key's `body` counts.
+priv struct Secret { name: str, value: str, means: Meaning, body: Option<Body> }
 
 pub struct Redactor { priv secrets: Vec<Secret> }
 
@@ -26,7 +28,28 @@ pub struct Cleaned { pub text: str, pub found: Vec<str> }
 
 /// Hides the values of `listed`, given as name and value.
 pub fn Redactor.new(listed: Vec<(str, str)>) -> Redactor {
-    Redactor { secrets: [Secret { name: v.0.clone(), value: v.1.clone(), means: Meaning.of(v.1) } for v in listed if v.1.len() >= SHORTEST] }
+    let secrets: Vec<Secret> = []
+    for v in listed {
+        if v.1.len() < SHORTEST { continue }
+        secrets.push(Secret { name: v.0.clone(), value: v.1.clone(), means: Meaning.of(v.1), body: .None })
+        // A key file is often listed in Base64, and the program that uses it prints what is inside.
+        let packed = v.1.replace("\n", "").replace("\r", "").trim()
+        let inside = std.text.from_utf8_lossy(std.enc.base64_decode_vec_with(std.bytes.of_str(packed), .Standard, .Lenient) ?? [])
+        let unpacked = Meaning.of(inside)
+        if unpacked.document is .Some(_) || inside.contains("-----BEGIN ") {
+            secrets.push(Secret { name: v.0.clone(), value: inside, means: unpacked, body: .None })
+        }
+    }
+    for i in 0..secrets.len() {
+        let name = secrets[i].name.clone()
+        let texts: Vec<str> = [secrets[i].value.clone()]
+        if secrets[i].means.document.clone() is .Some(document) {
+            texts = texts_in(document)
+            for value in secrets_in(document, "") { if value.len() >= SHORTEST { secrets.push(Secret { name: name.clone(), means: Meaning.of(value), value: value.clone(), body: .None }) } }
+        }
+        for text in texts { for body in move bodies_in(text) { secrets.push(Secret { name: name.clone(), value: "", means: Meaning {}, body: .Some(body) }) } }
+    }
+    Redactor { secrets }
 }
 
 /// A text as one of its readers sees it. `from` and `to` say which bytes of the original each byte
@@ -125,16 +148,20 @@ priv fn utf8(code: u32) -> Vec<u8> {
     [(0xF0 | (code >> 18)).to_u8(), (0x80 | ((code >> 12) & 0x3F)).to_u8(), (0x80 | ((code >> 6) & 0x3F)).to_u8(), (0x80 | (code & 0x3F)).to_u8()]
 }
 
-/// The places of the original that spell a value, and whose.
-priv struct Spotted { places: Vec<(u64, u64)>, names: Vec<str> }
+/// The places of the original that spell a value, and whose. From `open` on, something may still become
+/// one if the text goes on.
+priv struct Spotted { places: Vec<(u64, u64)>, names: Vec<str>, open: Option<u64> }
 
 priv fn Spotted.add(mut s: Spotted, r: Reading, from: u64, to: u64, name: str) {
     s.places.push((r.start_of(from), r.end_of(to - 1)))
     if !s.names.contains(name) { s.names.push(name.clone()) }
 }
 
+priv fn Spotted.opens(mut s: Spotted, at: u64) { s.open = .Some(std.num.min(at, s.open ?? at)) }
+
 /// Where a text holds the value, as it was listed or by what it means.
-priv fn Secret.places(s: Secret, bytes: [u8]) -> Vec<(u64, u64)> {
+priv fn Secret.look(s: Secret, bytes: [u8]) -> Traces {
+    if s.body is .Some(body) { return body.look(bytes) }
     let places: Vec<(u64, u64)> = []
     let value = std.bytes.of_str(s.value)
     let at = std.bytes.find(bytes, 0, bytes.len(), value)
@@ -161,7 +188,7 @@ priv fn Secret.places(s: Secret, bytes: [u8]) -> Vec<(u64, u64)> {
             i = next_opening(bytes, i + 1)
         }
     }
-    places
+    Traces { places, open: .None }
 }
 
 priv fn next_opening(bytes: [u8], from: u64) -> u64 { std.bytes.find_byte2(bytes, from, bytes.len(), '{', '[') }
@@ -198,7 +225,11 @@ priv fn Redactor.spot(r: Redactor, move first: Reading, mut spotted: Spotted) {
 }
 
 priv fn Redactor.look_in(r: Redactor, seen: Reading, mut spotted: Spotted) {
-    for secret in r.secrets { for place in secret.places(seen.bytes) { spotted.add(seen, place.0, place.1, secret.name) } }
+    for secret in r.secrets {
+        let traces = secret.look(seen.bytes)
+        for place in traces.places { spotted.add(seen, place.0, place.1, secret.name) }
+        if traces.open is .Some(at) { spotted.opens(seen.start_of(at)) }
+    }
     r.spot_base64(seen, mut spotted)
 }
 
@@ -213,50 +244,116 @@ priv fn is_basic(word: [u8]) -> bool {
     word[5] == '+'
 }
 
-/// Decodes whatever may be Base64 of either alphabet, with or without padding, and covers all of a
-/// token that holds a value. That is how HTTP Basic is found too, which encodes a user along with
-/// the password.
+/// One run of Base64 letters in a text.
+@derive(Copy)
+priv struct Token { from: u64, to: u64 }
+
+/// Where the next line begins that goes on with Base64 after a line that ended at `from`.
+priv fn next_line(bytes: [u8], from: u64) -> Option<u64> {
+    let i = from
+    let broken = false
+    while i < bytes.len() {
+        let c = bytes[i]
+        if c == '\n' || c == '\r' { broken = true } else if c != ' ' && c != '\t' { break }
+        i += 1
+    }
+    if broken { .Some(i) } else { .None }
+}
+
+/// The shortest line that a program breaks Base64 into.
+priv const BROKEN_AT: u64 = 20
+
+/// Decodes whatever may be Base64 of either alphabet, with or without padding, also over line breaks, and
+/// covers all of each line's token that holds some of a value. That is how HTTP Basic is found too, which
+/// encodes a user along with the password.
 priv fn Redactor.spot_base64(r: Redactor, seen: Reading, mut spotted: Spotted) {
     let bytes = seen.bytes.view_of()
     let i: u64 = 0
     while i < bytes.len() {
         if !is_base64(bytes[i]) { i += 1; continue }
-        let start = i
-        while i < bytes.len() && is_base64(bytes[i]) { i += 1 }
-        // The end of a percent code and the word before a token are not part of it.
-        if start > 0 && bytes[start - 1] == '%' { start = std.num.min(start + 2, i) }
-        if i - start > 6 && is_basic(bytes[start..start + 6]) { start += 6 }
+        let tokens: Vec<Token> = []
+        let letters: Vec<u8> = []
+        let cut = false
+        loop {
+            let start = i
+            while i < bytes.len() && is_base64(bytes[i]) { i += 1 }
+            // The end of a percent code and the word before a token are not part of it.
+            if start > 0 && bytes[start - 1] == '%' { start = std.num.min(start + 2, i) }
+            if i - start > 6 && is_basic(bytes[start..start + 6]) { start += 6 }
+            for at in start..i { letters.push(if bytes[at] == '-' { '+' } else if bytes[at] == '_' { '/' } else { bytes[at] }) }
+            let to = i
+            while i < bytes.len() && i < to + 2 && bytes[i] == '=' { i += 1 }
+            tokens.push(Token { from: start, to: i })
+            // Padding is the end. A short line may be the last, but nothing goes on after it.
+            if i > to || to - start < BROKEN_AT { break }
+            let .Some(next) = next_line(bytes, i) else { cut = i == bytes.len(); break }
+            if next == bytes.len() { cut = true; break }
+            if !is_base64(bytes[next]) { break }
+            i = next
+        }
         // The shortest value takes eleven characters.
-        if i - start < 11 { continue }
-        let token = [if bytes[at] == '-' { '+' } else if bytes[at] == '_' { '/' } else { bytes[at] } for at in start..i]
-        let end = i
-        while end < bytes.len() && end < i + 2 && bytes[end] == '=' { end += 1 }
+        if letters.len() < 11 { continue }
         // Something else may stand right before the token, so each of the four ways to begin is tried.
         for skip in 0u64..4 {
-            let length = token.len() - skip
+            let length = letters.len() - skip
             if length % 4 == 1 { length -= 1 }
-            let plain = std.enc.base64_decode_vec_with(token.view_of()[skip..skip + length], .Standard, .Lenient) ?? []
-            for secret in r.secrets { if !secret.places(plain).is_empty() { spotted.add(seen, start, end, secret.name) } }
+            let plain = std.enc.base64_decode_vec_with(letters.view_of()[skip..skip + length], .Standard, .Lenient) ?? []
+            for secret in r.secrets {
+                let traces = secret.look(plain)
+                for place in traces.places {
+                    let (from, to) = lines_with(tokens, skip + place.0 * 4 / 3, skip + (place.1 * 4 + 2) / 3)
+                    spotted.add(seen, from, to, secret.name)
+                }
+                if !cut { continue }
+                let open = if traces.open is .Some(_) { traces.open } else { secret.begun_at_end(plain) }
+                if open is .Some(at) { spotted.opens(seen.start_of(lines_with(tokens, skip + at * 4 / 3, letters.len()).0)) }
+            }
         }
-        i = end
     }
 }
 
-/// The text without any listed value, and the names of those it held.
-pub fn Redactor.clean(r: Redactor, text: str) -> Cleaned {
-    let spotted = Spotted { places: [], names: [] }
-    if !r.secrets.is_empty() {
-        let bytes = std.bytes.of_str(text)
-        r.spot(Reading { bytes: [b for b in bytes], from: [], to: [] }, mut spotted)
+/// From where to where the tokens reach that hold the letters `first` to `past`.
+priv fn lines_with(tokens: Vec<Token>, first: u64, past: u64) -> (u64, u64) {
+    let from = tokens[0].from
+    let to = tokens[0].to
+    let before: u64 = 0
+    for t in tokens {
+        if before <= first { from = t.from }
+        if before < past { to = t.to }
+        before += t.to - t.from
     }
-    if spotted.places.is_empty() { return Cleaned { text: text.clone(), found: [] } }
+    (from, to)
+}
+
+/// Where the value begins of which only the first part stands at the end.
+priv fn Secret.begun_at_end(s: Secret, plain: [u8]) -> Option<u64> {
+    let value = std.bytes.of_str(s.value)
+    let most = std.num.min(value.len(), plain.len() + 1)
+    for less in 1..most {
+        let count = most - less
+        if plain[plain.len() - count..plain.len()] == value[0..count] { return .Some(plain.len() - count) }
+    }
+    .None
+}
+
+priv fn Redactor.spotted(r: Redactor, text: str) -> Spotted {
+    let spotted = Spotted { places: [], names: [], open: .None }
+    if !r.secrets.is_empty() { r.spot(Reading { bytes: [b for b in std.bytes.of_str(text)], from: [], to: [] }, mut spotted) }
     spotted.places.sort_by { a, b => a.0.cmp(b.0) }
+    spotted
+}
+
+/// The text without what was spotted in it.
+priv fn Spotted.without(s: Spotted, text: str) -> str {
+    if s.places.is_empty() { return text.clone() }
     let out = ""
     let done: u64 = 0
-    for place in spotted.places {
+    for place in s.places {
+        // The text may end before this one begins.
+        if place.0 >= text.len() { break }
         // One that begins inside another only makes that longer.
         let from = text.floor_char_boundary(place.0)
-        let to = place.1
+        let to = std.num.min(place.1, text.len())
         while to < text.len() && text.floor_char_boundary(to) != to { to += 1 }
         if from >= done || done == 0 {
             out.push(text[done..from].clone())
@@ -265,41 +362,78 @@ pub fn Redactor.clean(r: Redactor, text: str) -> Cleaned {
         done = std.num.max(done, to)
     }
     out.push(text[done..text.len()].clone())
-    Cleaned { text: out, found: spotted.names.clone() }
+    out
 }
 
-/// Cleans text that arrives in pieces. A line is held until it ends, so a value split between two
-/// writes is still found.
-pub struct Redactor.Stream { priv held: std.bytes.Bytes }
+/// The text without any listed value, and the names of those it held.
+pub fn Redactor.clean(r: Redactor, text: str) -> Cleaned {
+    let spotted = r.spotted(text)
+    Cleaned { text: spotted.without(text), found: spotted.names.clone() }
+}
+
+/// Cleans text that arrives in pieces. A line is held until it ends, and longer if something in it may go
+/// on in the next, so a value split between two writes is still found.
+pub struct Redactor.Stream {
+    priv held: std.bytes.Bytes
+    /// How much of it was looked at, and had to stay.
+    priv looked: u64 = 0
+}
 
 pub fn Redactor.Stream.new() -> Redactor.Stream { Redactor.Stream { held: std.bytes.Bytes.new() } }
 
 pub fn Redactor.Stream.push(mut s: Redactor.Stream, r: Redactor, piece: [u8]) -> str {
     s.held.push_bytes(piece)
-    let bytes = s.held.view_of()
-    let end = end_of_line(bytes)
+    let end = end_of_line(s.held)
     // A value may itself span lines, and then only the end of the text is safe.
     if r.spans_lines() { end = 0 }
-    end = r.before_documents(bytes, end)
     let longest: u64 = LONGEST_LINE
     for secret in r.secrets { longest = std.num.max(longest, secret.value.len() * WIDEST) }
-    if end == 0 && s.held.len() <= LONGEST_LINE + longest { return "" }
-    if end == 0 {
-        // Clean first and keep a tail, so that no value is cut in two.
-        let clean = r.clean(std.text.from_utf8_lossy(s.held)).text
-        let cut = clean.floor_char_boundary(clean.len() - std.num.min(clean.len(), longest))
-        s.held.clear()
-        s.held.push_str(clean[cut..clean.len()].clone())
-        return clean[0..cut].clone()
+    let must = s.held.len() > LONGEST_LINE + longest
+    if !must && end == s.looked { return "" }
+    s.looked = end
+    end = r.before_documents(s.held, end)
+    if end > 0 {
+        let out = s.pass(r, end, 0)
+        if !out.is_empty() { return out }
     }
-    let out = r.clean(std.text.from_utf8_lossy(s.held.view_of()[0..end])).text
-    s.held.consume(end)
-    out
+    if !must { return "" }
+    // Too long to wait for its end. A tail is kept, so that no value is cut in two.
+    let out = s.pass(r, s.held.len(), longest)
+    if !out.is_empty() { return out }
+    // One value, or what looks like it, fills all of this.
+    let clean = r.clean(std.text.from_utf8_lossy(s.held)).text
+    let cut = clean.floor_char_boundary(clean.len() - std.num.min(clean.len(), longest))
+    s.held.clear()
+    s.held.push_str(clean[cut..clean.len()].clone())
+    clean[0..cut].clone()
+}
+
+/// Passes on what is before `end`, but for the last `tail` bytes and whatever may still go on. What stays
+/// is kept as it came, because the next piece may show what it is.
+priv fn Redactor.Stream.pass(mut s: Redactor.Stream, r: Redactor, end: u64, tail: u64) -> str {
+    let text = std.text.from_utf8_lossy(s.held.view_of()[0..end])
+    let spotted = r.spotted(text)
+    let bytes = std.bytes.of_str(text)
+    let cut = text.floor_char_boundary(text.len() - std.num.min(text.len(), tail))
+    // Whole lines stay together, unless there is none.
+    if spotted.open is .Some(at) && at < cut { cut = if tail == 0 { end_of_line(bytes[0..at]) } else { at } }
+    for i in 0..spotted.places.len() {
+        let place = spotted.places[spotted.places.len() - 1 - i]
+        if place.0 < cut && place.1 > cut { cut = if tail == 0 { end_of_line(bytes[0..place.0]) } else { place.0 } }
+    }
+    if cut == 0 { return "" }
+    let rest = std.bytes.Bytes.new()
+    rest.push_str(text[cut..text.len()].clone())
+    rest.push_bytes(s.held.view_of()[end..s.held.len()])
+    s.held = move rest
+    s.looked = text.len() - cut
+    spotted.without(text[0..cut].clone())
 }
 
 pub fn Redactor.Stream.finish(mut s: Redactor.Stream, r: Redactor) -> str {
     let out = r.clean(std.text.from_utf8_lossy(s.held)).text
     s.held.clear()
+    s.looked = 0
     out
 }
 
