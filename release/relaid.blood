@@ -135,7 +135,7 @@ pub fn Meaning.is_number_at(m: Meaning, value: [u8], bytes: [u8], from: u64, to:
     let .Some(listed) = m.number else { return false }
     // Fewer digits, and no power of ten, are not worth the reading.
     if to - from < 8 && !bytes[from..to].any({ b => b | 0x20 == 'e' }) { return false }
-    if listed.abs() >= FEWEST && number_at(bytes, from, to) is .Some(n) && n.abs() == listed.abs() { return true }
+    if listed.abs() >= FEWEST && number_at(bytes, from, to) is .Some(n) && n == listed.abs() { return true }
     let digits = written_out(bytes[from..to]) ?? return false
     std.bytes.find(digits, 0, digits.len(), value) < digits.len()
 }

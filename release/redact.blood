@@ -125,8 +125,9 @@ priv fn utf8(code: u32) -> Vec<u8> {
     [(0xF0 | (code >> 18)).to_u8(), (0x80 | ((code >> 12) & 0x3F)).to_u8(), (0x80 | ((code >> 6) & 0x3F)).to_u8(), (0x80 | (code & 0x3F)).to_u8()]
 }
 
-/// The places of the original that spell a value, and whose.
-priv struct Spotted { places: Vec<(u64, u64)>, names: Vec<str> }
+/// The places of the original that spell a value, and whose. `read` holds each reading so far, and how
+/// many further ones it was taken to: two encodings are often undone in either order with one result.
+priv struct Spotted { places: Vec<(u64, u64)>, names: Vec<str>, read: Vec<(u64, Vec<u8>)> }
 
 priv fn Spotted.add(mut s: Spotted, r: Reading, from: u64, to: u64, name: str) {
     s.places.push((r.start_of(from), r.end_of(to - 1)))
@@ -178,10 +179,16 @@ priv fn Redactor.spot(r: Redactor, seen: Reading, deeper: u64, mut spotted: Spot
     for secret in r.secrets { for place in secret.places(bytes) { spotted.add(seen, place.0, place.1, secret.name) } }
     r.spot_base64(seen, mut spotted)
     if deeper == 0 { return }
+    // A plus for a space matters only to what has a space in it.
+    let spaced = r.secrets.any({ s => s.value.contains(" ") || s.means.document is .Some(_) })
     for how in [Encoding.Json, .Percent, .Form] {
         // Without a plus the last two are the same.
+        if how is .Form && !spaced { continue }
         if how is .Form && std.bytes.find(bytes, 0, bytes.len(), std.bytes.of_str("+")) == bytes.len() { continue }
-        if seen.decoded(how) is .Some(next) { r.spot(next, deeper - 1, mut spotted) }
+        if seen.decoded(how) is .Some(next) && !spotted.read.any({ old => old.0 >= deeper && old.1 == next.bytes }) {
+            spotted.read.push((deeper, next.bytes.clone()))
+            r.spot(next, deeper - 1, mut spotted)
+        }
     }
 }
 
@@ -227,7 +234,7 @@ priv fn Redactor.spot_base64(r: Redactor, seen: Reading, mut spotted: Spotted) {
 
 /// The text without any listed value, and the names of those it held.
 pub fn Redactor.clean(r: Redactor, text: str) -> Cleaned {
-    let spotted = Spotted { places: [], names: [] }
+    let spotted = Spotted { places: [], names: [], read: [] }
     if !r.secrets.is_empty() {
         let bytes = std.bytes.of_str(text)
         r.spot(Reading { bytes: [b for b in bytes], from: [], to: [] }, DEEPEST, mut spotted)

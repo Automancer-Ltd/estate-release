@@ -419,7 +419,9 @@ still counts as running, and the command stops by name.
 - **macOS.** No Mac has run this version. Without one, this is known: the macOS branches of the code pass the type check,
   and an earlier state of this branch passed every proof on macOS 27 (Apple silicon). Not known is whether this version
   builds, links and keeps its locks there. On a Mac with Blood 0.0.20, `git` and `jq`, somebody has to run
-  `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`. MEMORY
+  `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`,
+  on a machine that has 4 GB free. On Linux it takes 1.5 GB at its highest, while the compiler builds the program and
+  nothing else runs, and 1.1 GB with up to 48 trials beside the compiler's own tests. On a Mac it was never measured.
 - On GitHub, a candidate has been built on Linux x86-64, and the action has shipped in one job and gone on in the next, from
   an earlier commit of this branch. Linux arm64, macOS and the `published` check have not run there.
 - Nothing has been published, so the new launcher has fetched v1.3.5 but not a Blood program from GitHub.

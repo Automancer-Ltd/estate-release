@@ -63,8 +63,8 @@ test "a credential that comes back as a number or as a document is hidden" {
         assert h.found.len() == 1 && !h.spoiled
     }
     // By their digits too, where the value alone is too common to count or is one end of the number.
-    let small = Redactor.new([("CODE", "1234.5678901"), ("ZEROS", "00000012"), ("LIST", "[       ]"), ("KEY", "0x5b8d80fe21"), ("TINY", "0.012345678")])
-    for c in [("1.2345678901e3", "CODE"), ("71234.5678901e0", "CODE"), ("393216065057", "KEY"), ("3.93216065057e11", "KEY"), ("1.2345678e-2", "TINY")] {
+    let small = Redactor.new([("CODE", "1234.5678901"), ("ZEROS", "00000012"), ("LIST", "[       ]"), ("KEY", "0x5b8d80fe21"), ("TINY", "0.012345678"), ("DEBT", "-7364551827")])
+    for c in [("1.2345678901e3", "CODE"), ("71234.5678901e0", "CODE"), ("393216065057", "KEY"), ("3.93216065057e11", "KEY"), ("1.2345678e-2", "TINY"), ("-7.364551827e9", "DEBT")] {
         assert "${c.0} ${said.hear("{\"n\":${c.0}}", small).found}" == "${c.0} [${c.1}]"
     }
     for line in ["{\"n\":12,\"m\":1.2e1,\"l\":[],\"o\":12345678901,\"p\":1.2345678901e999999999999999999999}"] { assert said.hear(line, small).said.object() == .Some(line.clone()) }
