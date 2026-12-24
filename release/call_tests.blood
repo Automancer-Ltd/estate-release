@@ -60,6 +60,23 @@ test "an unknown call settles from the first look when that is after its limit, 
     }
 }
 
+test "a call that cannot be told of is running while anything carries its mark, unless v1.3.7 saw it answer" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, Orphans.Yes, keep.Keep.WithOrphans } {
+        std.sys.Fs.make_dir_all(AT)?
+        for on in [Option<str>.None, .Some("boot-1/space:/elsewhere"), here()] {
+            assert told_of(made(on.clone()))? == .Running(11_000)
+        }
+        let note = "$AT/.$NAME.call"
+        for kept in ["", "{\"owner\":1,\"watcher\":2,\"until\":9}", "{\"owner\":1,\"watcher\":0,\"until\":9,\"reply\":{\"code\":null,\"output\":\"\",\"certain\":false}}"] {
+            std.sys.write_text(note, kept)?
+            assert told_of(made(.None))? == .Running(11_000)
+        }
+        // What it left running is a helper, which is not the write.
+        std.sys.write_text(note, "{\"owner\":1,\"watcher\":0,\"until\":9,\"reply\":{\"code\":0,\"output\":\"{}\",\"certain\":true}}")?
+        assert told_of(made(.None))? is .Unknown { .. }
+    }
+}
+
 test "a held lock is a running call; a keeper's word outlives the lock and the folder" {
     provide { Quiet } {
         std.sys.Fs.make_dir_all(AT)?

@@ -17,7 +17,7 @@ enum Victims {
 struct Kill { at: str, victims: Victims, command: str, then: str = "resume", ends: str, worker_seconds: u64 = 0 }
 
 /// Every state in which a step runs, and for writes also just before and just after the write.
-fn every_kill(has_keeper: bool, same_program: bool) -> Vec<Kill> {
+fn every_kill(first: Version, second: Version) -> Vec<Kill> {
     let kills: Vec<Kill> = []
     for at in [
         "identifying read", "planning read", "readingRehearsalLive read", "checkingRehearsalMigrate check", "checkingRehearsalUpload check"
@@ -28,26 +28,30 @@ fn every_kill(has_keeper: bool, same_program: bool) -> Vec<Kill> {
         kills.push(Kill.new(at, .Release))
         kills.push(Kill.new(at, .ReleaseAndStep))
         kills.push(Kill.new(at, .Step))
-        if !has_keeper { continue }
+        if first is .Old { continue }
         kills.push(Kill.new(at, .Keeper))
-        // Without its keeper an orphan cannot be seen by the Node version. That is a named exception.
-        if same_program {
+        // Without its keeper an orphan cannot be seen by the older version. That is a named exception.
+        if !(second is .Old) {
             kills.push(Kill.new(at, .ReleaseAndKeeper))
             kills.push(Kill.new(at, .All))
         }
     }
     let back = Kill { then: "rollback", ends: "rolledBack", ..Kill.new("uploading do", .Release) }
     kills.push(back)
-    if has_keeper { kills.push(Kill.new("uploading do", .ReleaseWhileHung)) }
-    if same_program && has_keeper {
-        kills.push(Kill { then: "rollback", ends: "rolledBack", ..Kill.new("uploading do", .ReleaseAndKeeper) })
-        kills.push(Kill.new("uploading do", .ReleaseWhileFrozen))
-        kills.push(Kill.new("uploading do", .KeeperFrozen))
-        // A worker that let go of the lock: ended with a step that was stopped, whatever else it let
-        // go of, and still found when the keeper is gone as well, even past the time limit.
-        kills.push(Kill { worker_seconds: 2, ..Kill.new("uploading do", .Step) })
-        kills.push(Kill { worker_seconds: 5, ..Kill.new("uploading do", .All) })
-    }
+    if !(first is .Old) { kills.push(Kill.new("uploading do", .ReleaseWhileHung)) }
+    if first is .Old || second is .Old { return kills }
+    // A worker that let go of the lock is still found when the keeper is gone as well, even past the
+    // time limit, and one that outlives the limit is ended.
+    for worker_seconds in [5u64, 10] { kills.push(Kill { worker_seconds, ..Kill.new("uploading do", .All) }) }
+    // v1.3.7 waits for ever for a call of ours whose keeper hangs, and lets a rollback write beside
+    // an upload that has lost its keeper.
+    if second is .Watching { return kills }
+    kills.push(Kill.new("uploading do", .ReleaseWhileFrozen))
+    kills.push(Kill { then: "rollback", ends: "rolledBack", ..Kill.new("uploading do", .ReleaseAndKeeper) })
+    if first is .Watching { return kills }
+    kills.push(Kill.new("uploading do", .KeeperFrozen))
+    // It is ended with a step that was stopped, whatever else it let go of.
+    kills.push(Kill { worker_seconds: 2, ..Kill.new("uploading do", .Step) })
     kills
 }
 
@@ -262,12 +266,26 @@ fn others(m: Machine, first: Vec<str>, second: Vec<str>) -> Vec<(str, Option<str
 
 fn is_node(program: Vec<str>) -> bool { program[0].ends_with("node") }
 
+@derive(Copy)
+enum Version {
+    /// v1.3.6 and before: nobody watches a `do` once its release is gone.
+    Old
+    /// v1.3.7: a watcher and a mark, but no lock.
+    Watching
+    Blood
+}
+
+fn version_of(program: Vec<str>) -> Version needs { std.sys.Fs } {
+    if !is_node(program) { return .Blood }
+    if (std.sys.Fs.read_text(program[program.len() - 1]) ?? "").contains("ESTATE_RELEASE_CALL") { .Watching } else { .Old }
+}
+
 fn kill_all(programs: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
     let split = programs.find_index({ a => a == "--" }) ?? programs.len()
     let first = programs.slice(0, split)
     let second = if split < programs.len() { programs.slice(split + 1, programs.len()) } else { first.clone() }
     let all: Vec<Kill> = []
-    for k in every_kill(!is_node(first), split == programs.len()) {
+    for k in every_kill(version_of(first), version_of(second)) {
         if "${k.at} ${k.victims} ${k.then}".contains(only) { all.push(k.clone()) }
     }
     let results = in_order(std.tasks.run_workers(AT_ONCE, { w => [all[i].act_out(m, i, first, second) for i in 0..all.len() if i % AT_ONCE == w] }))

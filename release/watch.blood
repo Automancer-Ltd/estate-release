@@ -72,10 +72,9 @@ priv fn Judged.of(w: Word, until: i64) -> Judged { Judged { fate: w.means(until)
 pub fn judge(f: Facts) -> Judged {
     // What a keeper wrote stays true wherever the journal goes.
     if f.word is .Some(w) && !(w is .Running) { return Judged { fate: w.means(f.until) } }
-    if f.here && f.lock is .Held { return Judged { fate: .Running(f.until) } }
+    if (f.here && f.lock is .Held) || f.survivors { return Judged { fate: .Running(f.until) } }
     if f.here && f.lock is .Free {
         if f.word is .None { return Judged.of(.Closed(f.now), f.until) }
-        if f.survivors { return Judged { fate: .Running(f.until) } }
         return Judged.of(.Gone(f.now), f.until)
     }
     // Nobody here can tell, so the settle time counts from the limit, or from the first look if

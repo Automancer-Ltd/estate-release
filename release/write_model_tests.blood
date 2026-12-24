@@ -29,7 +29,7 @@ struct Side {
     started: u8 = 0
     proc: Proc = .None
     keeper: bool = false
-    /// The orphan let go of the lock and the mark, so nothing can find it.
+    /// Nothing can find it: it let go of the lock and the mark, or it runs on another machine.
     hidden: bool = false
     /// Node made the call, or the journal or the machine has changed since.
     away: bool = false
@@ -67,7 +67,8 @@ enum Event {
     KeeperUnsure { goal: u8 }
     PowerLoss
     JournalMoves
-    NodeWrites
+    /// v1.3.7 marks what its `do` starts, and watches it. Earlier versions do neither.
+    NodeWrites { marks: bool }
     Send { goal: u8 }
     Land { goal: u8 }
     See { goal: u8 }
@@ -134,9 +135,9 @@ fn Side.until(s: Side) -> i64 { NOW + s.left.to_i64() - s.over.to_i64() }
 fn Side.look(s: Side) -> (Fate, Side) {
     let j = judge(Facts {
         now: NOW, until: s.until(), word: s.word(), here: !s.away
-        // Elsewhere, a copied lock file is free and none of the call's processes can be seen.
+        // Elsewhere, a copied lock file is free.
         lock: if !s.away && s.alive() && (s.keeper || !s.hidden) { .Held } else { .Free }
-        survivors: !s.away && s.alive() && !s.hidden
+        survivors: s.alive() && !s.hidden
         looked: if s.looked is .Some(n) { .Some(NOW - n.to_i64()) } else { .None }
     })
     let after = s
@@ -209,7 +210,7 @@ impl verify.Model<Route, Event> for Writes {
     fn init(_m: Self, mut out: Vec<Route>) { out.push(Route { a: Side {}, b: Side {}, c: Side {} }) }
 
     fn actions(_m: Self, _r: Route, mut out: Vec<Event>) {
-        for e in [Event.Go(.Done), .Go(.Pending), .Go(.Nothing), .SaveFails(true), .SaveFails(false), .KeeperStarts, .Kill, .PowerLoss, .JournalMoves, .NodeWrites, .Tick] {
+        for e in [Event.Go(.Done), .Go(.Pending), .Go(.Nothing), .SaveFails(true), .SaveFails(false), .KeeperStarts, .Kill, .PowerLoss, .JournalMoves, .NodeWrites(true), .NodeWrites(false), .Tick] {
             out.push(e)
         }
         for goal in [UPLOAD, ROLLBACK, NEWER] {
@@ -278,12 +279,12 @@ impl verify.Model<Route, Event> for Writes {
                 if !may_fault || !(r.run is .Down) || m.frozen { return .None }
                 .Some(Route { faults: r.faults + 1, a: r.a.lost(), b: r.b.lost(), c: r.c.lost(), ..r })
             },
-            .NodeWrites => {
+            .NodeWrites { marks } => {
                 // Node waits for a keeper, and an operator waits out an orphan it cannot see.
                 let s = r.a
                 if !m.node || !(r.run is .Down) || r.b.started > 0 || r.b.finished || r.c.started > 0 || s.finished || s.started >= 2 { return .None }
                 if s.may_land() || s.proc is .Prepared || s.request is .Seen || (s.started > 0 && s.elapsed(m) < 1) { return .None }
-                .Some(Route { a: Side { started: s.started + 1, proc: .Running, away: true, left: m.limit }, ..r })
+                .Some(Route { a: Side { started: s.started + 1, proc: .Running, away: true, keeper: marks, hidden: !marks, left: m.limit }, ..r })
             },
             .Send { goal } => {
                 let s = r.side(goal)
@@ -348,7 +349,7 @@ fn Side.says(s: Side, said: Said) -> Side { if s.away { s } else { Side { said, 
 
 fn Side.cut(s: Side) -> Side { if s.started == 0 { s } else { Side { proc: .Ended, keeper: false, away: true, ..s } } }
 
-fn Side.lost(s: Side) -> Side { if s.started == 0 { s } else { Side { away: true, ..s } } }
+fn Side.lost(s: Side) -> Side { if s.started == 0 { s } else { Side { away: true, hidden: true, ..s } } }
 
 /// The release is told when its own keeper stops, however it stops.
 fn after_call(r: Route, goal: u8) -> Route {

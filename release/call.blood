@@ -116,6 +116,7 @@ pub fn fate(journal: str, call: str, issue: Issue, limit_ms: u64) -> Fate
     let path = lock_of(journal, call)
     if !f.here || !std.sys.Fs.exists(path)? {
         f.word = word_of(journal, call)
+        f.survivors = !answered_node(journal, call) && keep.Keep.survivors(call, path).len() > 0
         return conclude(journal, call, f)?
     }
     // The word is read after the lock is tried, so a keeper cannot end or start in between.
@@ -129,6 +130,18 @@ pub fn fate(journal: str, call: str, issue: Issue, limit_ms: u64) -> Fate
     f.word = word_of(journal, call)
     f.survivors = f.word is .Some(.Running) && keep.Keep.survivors(call, path).len() > 0
     conclude(journal, call, f)?
+}
+
+/// What v1.3.7 notes of a call that has ended, in `.CALL.call`.
+@derive(std.Json, Copy)
+priv struct NodeReply { certain: bool }
+@derive(std.Json, Copy)
+priv struct NodeNote { reply: Option<NodeReply> = .None }
+
+/// Whether v1.3.7 saw the step answer. It marks the helpers of such a step too, and they may stay.
+priv fn answered_node(journal: str, call: str) -> bool needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$journal/.$call.call") ?? return false
+    (try std.json.decode<NodeNote>(text)) is .Ok(NodeNote { reply: .Some(NodeReply { certain: true }) })
 }
 
 priv fn first_look(journal: str, call: str) -> Option<i64> needs { std.sys.Fs } {

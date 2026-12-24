@@ -32,7 +32,7 @@ means depends on what this machine can know:
 | What is known of the earlier `do` | When it is clear |
 |---|---|
 | **Ended**: its keeper saved how it ended, or it is proved never to have started | The settle time after it ended. At once, if its own step was confirmed by `check` |
-| **Running**: its lock is held, or something it started is still there | Not yet. Past its time limit, the release ends it |
+| **Running**: its lock is held, or something it started is still there, whichever version started it | Not yet. Past its time limit, the release ends it |
 | **Unknown**: anything else | The settle time after its time limit, or after a release first looked at it, whichever is later |
 
 "Ended" is proof that nothing the step started is left, if the step failed. If the step answered with exit 0, its
@@ -44,7 +44,8 @@ helpers are left alone and its answer is believed.
 
 - the record came from **another machine** or a GitHub artifact, or this machine has restarted since;
 - the journal folder was **copied or moved**, or the lock file is missing;
-- the call was made by the **Node version**, which keeps no lock and gives its orphans no limit;
+- the call was made by the **Node version**. Up to v1.3.6 it does not watch its calls at all. v1.3.7 marks what they start,
+  so while any of it is found the call is Running, here as well;
 - on **macOS, a step was killed or ran out of time**. Only Linux hands a step's orphans to its keeper, so only there can
   the keeper say that nothing is left;
 - the **keeper itself was killed**. What it started is looked for by its lock and its mark, and while any of it is
@@ -196,11 +197,12 @@ These behave differently on purpose:
 
 ## Going back
 
-- **One project:** set `machine` to `v1.3.5` (for the action, `uses: ...@v1.3.5`).
+- **One project:** set `machine` to `v1.3.7` (for the action, `uses: ...@v1.3.7`).
 - **Everybody:** the owner moves `v1` back to its recorded commit.
-- **Part-way through a release:** stop the command, then `RELEASE_MACHINE_REF=v1.3.5 release resume ID`. If a `do` is
+- **Part-way through a release:** stop the command, then `RELEASE_MACHINE_REF=v1.3.7 release resume ID`. If a `do` is
   still running, the Node version answers `release-journal-busy` until it ends, because the keeper holds its lock too.
-- **The exception:** if the keeper was killed as well, Node cannot see the orphan. Wait out the step's time limit first.
+- **If the keeper was killed as well,** v1.3.7 still finds the orphan and waits for it in a `resume`, but never ends it. It
+  does not look for it before a `rollback`, and v1.3.6 and before never do: wait out the step's time limit first.
 
 The same moves work forwards. `trial kill` stops a release at every stage with one version and finishes it with the other,
 in both directions.
@@ -209,20 +211,22 @@ in both directions.
 
 | Promise | How | Result |
 |---|---|---|
-| P1: no write twice, beside another, or after a later one | Model check of an upload, its rollback and the next release's upload on one route, with kills, power cuts, failed saves, lost and late requests, late and hung keepers, hidden orphans, a moved journal and the Node version | Proved in four worlds, about 2.3 million states |
+| P1: no write twice, beside another, or after a later one | Model check of an upload, its rollback and the next release's upload on one route, with kills, power cuts, failed saves, lost and late requests, late and hung keepers, hidden orphans, a moved journal and the Node version | Proved in four worlds, about 3 million states |
 | Every release finishes or stops by name | The same model, checked for progress | Proved |
 | P1, D1: a crash at any point | A simulated ship cut before and after every one of its 199 disk operations, then resumed. The real keeper runs in it | 796 power cuts, none wrong |
 | P1: a failing disk | 250 ships, each with one failed disk operation | None wrote unrecorded |
 | P1, P5: two releases on one route | Simulated: a new ship, a rollback and a supersede after a call whose end nobody saw; a newer release during a failing verification; a taken route; two commands from one place | Each waits, or stops |
 | P2, P3, P4 | Model check that drives `release/journey` itself, with a planted mistake | Proved over 149 places |
-| P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 62 of 62 |
-| Going back and forth | `trial kill` with v1.3.5 finishing what this began, and the other way round | 40 of 40, 33 of 33 |
+| P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 63 of 63 |
+| Going back and forth | `trial kill` with v1.3.7 finishing what this began, and the other way round | 54 of 54, 56 of 56 |
+| | The same with v1.3.5 | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115 |
 | P6 | Properties: no listed value survives in any form, split at any byte | 900 random cases |
 | P8 | The launcher against a made-up GitHub and forged programs; then against the real `v1` | Refused, and 115 of 115 |
 | D2 | Real records in 24 states, byte for byte, and records that only hold a count | Same bytes |
 
-v1.3.5 fails five of the 33 kills it can be put through, all of them orphans that write twice or after a rollback.
+v1.3.5 fails five of the 33 kills it can be put through, all of them orphans that write twice or after a rollback. v1.3.7
+fails one of 54: a `rollback` still writes beside an `upload` that is running.
 
 ### What the model drives, and what it does not
 
@@ -239,7 +243,7 @@ It does **not** run the code around them, and its copy of that code proves nothi
 | Who may touch the route (`release/session`, `release/journal`) | The simulated world and the scenarios |
 
 Every guard in `write`, `watch`, `call`, `steps`, `drive`, `journal`, `session` and `journey` that protects P1 to P5 has
-been taken out, one at a time, to see something fail: 119 mistakes in all. A new guard needs the same.
+been taken out, one at a time, to see something fail: 121 mistakes in all. A new guard needs the same.
 
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
 within the settle time, and an orphan that nobody can find ends by its time limit.
@@ -280,7 +284,7 @@ own time shows.
 | Program | 1.29 MB, and Node 24 | 3.75 MB (Linux x86-64), 3.06 MB (Linux arm64), 3.16 MB (macOS) |
 | `release.mjs` | 1.29 MB | 6.7 MB |
 | Everything, from a clean clone | 152 s | 83 s on 4 cores; 100 s with the optimised build |
-| Source, lines | 1,936, and 336 of shell and 176 of action | 3,708, and 115 of action |
+| Source, lines | 1,936, and 336 of shell and 176 of action | 3,720, and 115 of action |
 
 The program is bigger than the 2 MB aimed for: HTTP, TLS and Git make up about half of it. The source is longer because it
 now holds what shell scripts, `git`, `gh` and four libraries did.
@@ -298,10 +302,10 @@ proof is skipped if it has already passed for exactly the code it protects.
 | Model of the writes (`@tag("model")`) | P1, P5 and an end by name, in any order of events | When its code changed | Yes | Yes |
 | Model of the journey | P2, P4 | Always | Yes | Yes |
 | `trial check`, 115 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
-| `trial kill`, 62 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
+| `trial kill`, 63 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
 | The action, in one job | W2, W3 | When its code changed | No, only GitHub can | |
 | The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Linux x86-64 |
-| Mixed with v1.3.5, 40 and 33 kills | Going back and forth | | By hand: `trial kill A -- B` | |
+| Mixed with v1.3.7, 54 and 56 kills | Going back and forth | | By hand: `trial kill A -- B` | |
 | `published=REF` | The launcher, the signed build and `v1` | | `PIN=v1 trial check` | After publishing |
 | Secret scan | Nothing private in a public repository | Always | No | |
 

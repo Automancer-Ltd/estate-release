@@ -90,6 +90,10 @@ Exit codes: 0 done, 1 step failed, 2 verified bad and rolled back, 3 held, 4 rol
   short settle time. At the default, it takes a `do` that runs for over 20 s.
 - **The same orphan can undo a rollback.** Nothing makes `rollback` wait for an `upload` that is still running, so the
   upload can land afterwards.
+
+v1.3.7, made at the same time as this rewrite, closes the first: it watches a `do`, and `resume` waits for what it started.
+The second is still there.
+
 - The route lock is a Linux abstract socket. It does not exist on macOS, and two containers sharing one journal do
   not see each other's lock.
 
