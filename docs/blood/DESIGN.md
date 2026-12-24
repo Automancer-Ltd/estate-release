@@ -44,13 +44,16 @@ helpers are left alone and its answer is believed.
 
 - the record came from **another machine** or a GitHub artifact, or this machine has restarted since;
 - the journal folder was **copied or moved**, or the lock file is missing;
-- the call was made by the **Node version**. Up to v1.3.6 it does not watch its calls at all. v1.3.7 marks what they start,
-  so while any of it is found the call is Running, here as well;
+- the call was made by the **Node version**, unless v1.3.8 left word of it: see below;
 - on **macOS, a step was killed or ran out of time**. Only Linux hands a step's orphans to its keeper, so only there can
   the keeper say that nothing is left;
 - the **keeper itself was killed**. What it started is looked for by its lock and its mark, and while any of it is
   found the call is Running. Finding nothing is not proof: a worker can drop both, and macOS does not show the marks
   of Apple's own programs.
+
+v1.3.8 keeps a file, `.ID.writing`, until nothing of its `do` is left, and only its supervisor or a person may remove it.
+While it is there the call is Running. After the time limit the command refuses with `previous-write-not-cleared`, as
+v1.3.8 does, and names the file. If the file says that the step answered, only a helper is left, and that is no write.
 
 No rule here helps with:
 
@@ -184,6 +187,8 @@ These behave differently on purpose:
 | Change | Why |
 |---|---|
 | A `resume` after a kill waits for the orphaned `do`, and can exit 75 with `STEP-still-running` | It used to risk a second write |
+| A helper left by a step that answered does not hold up the next write, on any system | v1.3.8 refuses the next write until the helper ends |
+| After a kill nobody has to clear a file by hand: past its time limit a call is ended | v1.3.8 can leave `.ID.writing` behind, and needs Python to clear it |
 | `rollback` and a new `ship` wait until the last unconfirmed `do` is clear | It could land after them |
 | Settle time counts from when the `do` ended, not from when it began | A long `do` used up the whole wait |
 | After a killed keeper, a restored journal or a Node call, writing again waits out the full time limit | Nobody can say that the old call has ended |
@@ -197,12 +202,11 @@ These behave differently on purpose:
 
 ## Going back
 
-- **One project:** set `machine` to `v1.3.7` (for the action, `uses: ...@v1.3.7`).
+- **One project:** set `machine` to `v1.3.8` (for the action, `uses: ...@v1.3.8`).
 - **Everybody:** the owner moves `v1` back to its recorded commit.
-- **Part-way through a release:** stop the command, then `RELEASE_MACHINE_REF=v1.3.7 release resume ID`. If a `do` is
+- **Part-way through a release:** stop the command, then `RELEASE_MACHINE_REF=v1.3.8 release resume ID`. If a `do` is
   still running, the Node version answers `release-journal-busy` until it ends, because the keeper holds its lock too.
-- **If the keeper was killed as well,** v1.3.7 still finds the orphan and waits for it in a `resume`, but never ends it. It
-  does not look for it before a `rollback`, and v1.3.6 and before never do: wait out the step's time limit first.
+- **The exception:** if the keeper was killed as well, Node cannot see the orphan. Wait out the step's time limit first.
 
 The same moves work forwards. `trial kill` stops a release at every stage with one version and finishes it with the other,
 in both directions.
@@ -218,15 +222,14 @@ in both directions.
 | P1, P5: two releases on one route | Simulated: a new ship, a rollback and a supersede after a call whose end nobody saw; a newer release during a failing verification; a taken route; two commands from one place | Each waits, or stops |
 | P2, P3, P4 | Model check that drives `release/journey` itself, with a planted mistake | Proved over 149 places |
 | P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 63 of 63 |
-| Going back and forth | `trial kill` with v1.3.7 finishing what this began, and the other way round | 54 of 54, 56 of 56 |
+| Going back and forth | `trial kill` with v1.3.8 finishing what this began, and the other way round | 40 of 40, 36 of 36 |
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115 |
 | P6 | Properties: no listed value survives in any form, split at any byte | 900 random cases |
 | P8 | The launcher against a made-up GitHub and forged programs; then against the real `v1` | Refused, and 115 of 115 |
 | D2 | Real records in 24 states, byte for byte, and records that only hold a count | Same bytes |
 
-v1.3.5 fails five of the 33 kills it can be put through, all of them orphans that write twice or after a rollback. v1.3.7
-fails one of 54: a `rollback` still writes beside an `upload` that is running.
+v1.3.5 fails five of the 33 kills it can be put through, all of them orphans that write twice or after a rollback.
 
 ### What the model drives, and what it does not
 
@@ -283,7 +286,7 @@ own time shows.
 | Memory | 67 to 84 MB | 15 MB |
 | Program | 1.29 MB, and Node 24 | 3.75 MB (Linux x86-64), 3.06 MB (Linux arm64), 3.16 MB (macOS) |
 | `release.mjs` | 1.29 MB | 6.7 MB |
-| Everything, from a clean clone | 152 s | 83 s on 4 cores; 100 s with the optimised build |
+| Everything, from a clean clone | 152 s | 67 s on 4 cores |
 | Source, lines | 1,936, and 336 of shell and 176 of action | 3,720, and 115 of action |
 
 The program is bigger than the 2 MB aimed for: HTTP, TLS and Git make up about half of it. The source is longer because it
@@ -305,7 +308,7 @@ proof is skipped if it has already passed for exactly the code it protects.
 | `trial kill`, 63 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
 | The action, in one job | W2, W3 | When its code changed | No, only GitHub can | |
 | The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Linux x86-64 |
-| Mixed with v1.3.7, 54 and 56 kills | Going back and forth | | By hand: `trial kill A -- B` | |
+| Mixed with v1.3.8, 40 and 36 kills | Going back and forth | | By hand: `trial kill A -- B` | |
 | `published=REF` | The launcher, the signed build and `v1` | | `PIN=v1 trial check` | After publishing |
 | Secret scan | Nothing private in a public repository | Always | No | |
 
@@ -316,15 +319,15 @@ the digest. A pull request tries the quick `--dev` build; the optimised static o
 
 The pull request is one job, which always reports.
 
-Measured from a clean clone in an Ubuntu 24.04 container held to 4 cores, as many as GitHub's runner for public
-repositories has, on a machine that was busy with other work. `Time` is from the start until the proof ends:
+Measured from a clean copy, on a quiet 8-core Linux machine held to 4 cores, as many as GitHub's runner for public
+repositories has. `Time` includes fetching packages and building:
 
 | What changed since the cache was made | Runs | Time |
 |---|---|---|
-| No cache: a new compiler or dependency | Everything | 83 s |
-| A rule in `release/write` | Everything | 46 s |
-| The launcher, `release/pin` | All but the models and the kills | 32 s |
-| Nothing in the code, such as a change to prose | `check`, `lint` and the quick tests | 7 s |
+| No cache: a new compiler or dependency | Everything | 67 s |
+| A rule in `release/write` | Everything | 39 s |
+| The launcher, `release/pin` | All but the models and the kills | 21 s |
+| Nothing in the code, such as a change to prose | `check`, `lint` and the quick tests | 9 s |
 
 Checkout, the secret scan, installing Blood and moving about 200 MB of cache come on top. They have not been measured,
 because this has not run on GitHub. Today a pull request takes 176 s and 209 job-seconds.

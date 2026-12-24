@@ -93,8 +93,8 @@ Exit codes: 0 done, 1 step failed, 2 verified bad and rolled back, 3 held, 4 rol
 - The route lock is a Linux abstract socket. It does not exist on macOS, and two containers sharing one journal do
   not see each other's lock.
 
-v1.3.7, made at the same time as this rewrite, closes the first: it watches a `do`, and `resume` waits for what it started.
-The second is still there.
+v1.3.8, made at the same time as this rewrite, closes the first two on Linux with Python 3: a file in the journal holds up
+the next write until the step and everything it started have ended.
 
 ## How each line is proved in 1.4.0
 

@@ -10,7 +10,7 @@ The repository is public, so keep client details and credentials out of it.
 - `release/write.blood` decides every write, and `release/watch.blood` what may be known of an earlier one. The model in
   `write_model_tests.blood` runs both. A guard belongs in one of them, or needs a test of its own: remove it, and see
   something fail.
-- Projects rely on `contract/`. `expected.jsonl` is what v1.3.5 answered, and v1.3.7 answers the same: a difference is a break, unless DESIGN.md
+- Projects rely on `contract/`. `expected.jsonl` is what v1.3.5 answered, and v1.3.8 answers the same: a difference is a break, unless DESIGN.md
   says that it is meant.
 - A saved intent comes before its `do`, and evidence comes from the step's `check`. Resume depends on both.
 - Records stay readable by v1.3.5 throughout major version 1. New fields must be optional, and safe to lose.

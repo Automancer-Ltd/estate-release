@@ -187,7 +187,7 @@ priv fn new_id() -> str needs { std.sys.Random } fails { std.sys.IoError } {
     "rel_${hex[0..8].clone()}-${hex[8..12].clone()}-${hex[12..16].clone()}-${hex[16..20].clone()}-${hex[20..32].clone()}"
 }
 
-priv fn Session.plan(mut s: Session, p: Project, next: str) -> Answered needs { Working } fails { Busy, Unreadable, std.sys.IoError } {
+priv fn Session.plan(mut s: Session, p: Project, next: str) -> Answered needs { Working } fails { Busy, Unreadable, std.sys.IoError, Refusal } {
     let r = s.fresh(p, .Plan)?
     s.site(p, .None, next).drive(mut r, .Planned, false)?
     let planned = r.state is .Doing { phase: .ReadingRehearsalLive }
@@ -202,7 +202,7 @@ priv fn Session.plan(mut s: Session, p: Project, next: str) -> Answered needs { 
 
 /// Takes the route. The keeper of a killed release still holds the Node version's lock on Linux,
 /// so this waits for that call to end, and ends it once it is past its limit.
-priv fn Session.take_route(s: Session, p: Project) -> Held needs { Working } fails { Busy, StillRunning, Unreadable, std.sys.IoError } {
+priv fn Session.take_route(s: Session, p: Project) -> Held needs { Working } fails { Busy, StillRunning, Unreadable, std.sys.IoError, Refusal } {
     let site = s.site(p, .None, "")
     let until = std.sys.Clock.now() + p.config.waits().upload * 1_000_000_000
     loop {
@@ -403,7 +403,7 @@ priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<
 
 /// Checks the release after it went live. This holds no route, so it never delays a newer
 /// release; a measured failure takes the route to roll back, if this release still owns it.
-pub fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Working } fails { Busy, Unreadable, std.sys.IoError } {
+pub fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Working } fails { Busy, Unreadable, std.sys.IoError, Refusal } {
     let lock = s.journal.hold(s.journal.verify_key(verifying.id))?
     defer Held.release(move lock)
     if !(s.journal.read(verifying.id)? is .Some(r) && r.seq == verifying.seq) { fail Busy {} }

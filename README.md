@@ -293,6 +293,10 @@ on stdin, followed by a newline.
   came from another machine, the machine restarted, or the keeper was killed.
   Then it waits out that call's full time limit and the settle time before it
   writes again.
+- A release that v1.3.8 began and that was killed can leave `.ID.writing` in the
+  journal. If it is still there after the call's time limit, the machine refuses
+  with `previous-write-not-cleared` and names the file. Remove it only after
+  confirming that the step and everything it started have ended.
 - After issuing `do`, the machine treats a “not started” check as pending
   during the settle window. It can issue another `do` only after that window
   and below the configured limit. If the window has passed and the check still
@@ -463,7 +467,7 @@ tell it what the lost one did.
 
 Set `machine` to the earlier tag, or `uses:` in a workflow. Versions within major version 1 read each other's records, so
 this works part-way through a release too: stop the command, then
-`RELEASE_MACHINE_REF=v1.3.7 release resume ID`. If a `do` is still running, the earlier version answers
+`RELEASE_MACHINE_REF=v1.3.8 release resume ID`. If a `do` is still running, the earlier version answers
 `release-journal-busy` until it ends. If its keeper was killed as well,
 wait out the step's time limit first.
 
@@ -488,7 +492,7 @@ The program is written in [Blood](https://blood-lang.org) and pinned to one comp
 - `dist/trial check "$PWD/dist/release"` plays the commands in [scenarios.json](contract/scenarios.json) and compares
   every answer with what v1.3.5 gave. `ONLY=verify` picks scenarios by name.
 - `dist/trial kill "$PWD/dist/release"` kills real releases, keepers and steps at every stage and carries them on. Add
-  `-- node /path/to/v1.3.7/release.mjs` to carry them on with another version.
+  `-- node /path/to/v1.3.8/release.mjs` to carry them on with another version.
 
 [contract.json](contract/contract.json) lists every result field, reason, state and limit. See
 [AGENTS.md](AGENTS.md) for how to publish.

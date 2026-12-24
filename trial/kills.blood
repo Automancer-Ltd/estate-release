@@ -28,30 +28,32 @@ fn every_kill(first: Version, second: Version) -> Vec<Kill> {
         kills.push(Kill.new(at, .Release))
         kills.push(Kill.new(at, .ReleaseAndStep))
         kills.push(Kill.new(at, .Step))
-        if first is .Old { continue }
+        if !(first is .Blood) { continue }
         kills.push(Kill.new(at, .Keeper))
-        // Without its keeper an orphan cannot be seen by the older version. That is a named exception.
-        if !(second is .Old) {
+        // Without its keeper an orphan cannot be seen by the Node version. That is a named exception.
+        if second is .Blood {
             kills.push(Kill.new(at, .ReleaseAndKeeper))
             kills.push(Kill.new(at, .All))
         }
     }
     let back = Kill { then: "rollback", ends: "rolledBack", ..Kill.new("uploading do", .Release) }
     kills.push(back)
-    if !(first is .Old) { kills.push(Kill.new("uploading do", .ReleaseWhileHung)) }
-    if first is .Old || second is .Old { return kills }
-    // A worker that let go of the lock is still found when the keeper is gone as well, even past the
-    // time limit, and one that outlives the limit is ended.
-    for worker_seconds in [5u64, 10] { kills.push(Kill { worker_seconds, ..Kill.new("uploading do", .All) }) }
-    // v1.3.7 waits for ever for a call of ours whose keeper hangs, and lets a rollback write beside
-    // an upload that has lost its keeper.
-    if second is .Watching { return kills }
-    kills.push(Kill.new("uploading do", .ReleaseWhileFrozen))
+    if first is .Old { return kills }
+    kills.push(Kill.new("uploading do", .ReleaseWhileHung))
+    if first is .Guarded {
+        // Its supervisor waits for a worker of the killed step, and so does whoever carries on.
+        kills.push(Kill { worker_seconds: 5, ..Kill.new("uploading do", .ReleaseAndStep) })
+        // Without its supervisor nobody can tell, so nothing may be written or taken up.
+        kills.push(Kill { ends: "uploading", ..Kill.new("uploading do", .ReleaseAndKeeper) })
+    }
+    if !(first is .Blood) || !(second is .Blood) { return kills }
     kills.push(Kill { then: "rollback", ends: "rolledBack", ..Kill.new("uploading do", .ReleaseAndKeeper) })
-    if first is .Watching { return kills }
+    kills.push(Kill.new("uploading do", .ReleaseWhileFrozen))
     kills.push(Kill.new("uploading do", .KeeperFrozen))
-    // It is ended with a step that was stopped, whatever else it let go of.
+    // A worker that let go of the lock: ended with a step that was stopped, whatever else it let
+    // go of, and still found when the keeper is gone as well, even past the time limit.
     kills.push(Kill { worker_seconds: 2, ..Kill.new("uploading do", .Step) })
+    for worker_seconds in [5u64, 10] { kills.push(Kill { worker_seconds, ..Kill.new("uploading do", .All) }) }
     kills
 }
 
@@ -268,16 +270,16 @@ fn is_node(program: Vec<str>) -> bool { program[0].ends_with("node") }
 
 @derive(Copy)
 enum Version {
-    /// v1.3.6 and before: nobody watches a `do` once its release is gone.
+    /// v1.3.7 and before.
     Old
-    /// v1.3.7: a watcher and a mark, but no lock.
-    Watching
+    /// v1.3.8: a supervisor, and a file that says when nothing of a `do` is left.
+    Guarded
     Blood
 }
 
 fn version_of(program: Vec<str>) -> Version needs { std.sys.Fs } {
     if !is_node(program) { return .Blood }
-    if (std.sys.Fs.read_text(program[program.len() - 1]) ?? "").contains("ESTATE_RELEASE_CALL") { .Watching } else { .Old }
+    if (std.sys.Fs.read_text(program[program.len() - 1]) ?? "").contains("previous-write-not-cleared") { .Guarded } else { .Old }
 }
 
 fn kill_all(programs: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {

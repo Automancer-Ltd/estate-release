@@ -81,6 +81,7 @@
       {"reason": "STEP-readback-pending", "exit": 75, "next": "release resume ID", "when": "check still answers pending at the deadline"},
       {"reason": "STEP-deadline-expired", "exit": 75, "next": "release resume ID", "when": "no time left for another call"},
       {"reason": "STEP-still-running", "exit": 75, "next": "release resume ID", "when": "a do from this route may still be writing", "since": "1.4.0"},
+      {"reason": "previous-write-not-cleared", "exit": 10, "next": "what to end, the file to remove, and release resume ID", "when": "v1.3.8 was killed during a do and left .ID.writing"},
       {"reason": "PHASE-crashed", "exit": 5, "next": "release resume ID", "when": "the step broke the protocol, was killed or ran out of time"},
       {"reason": "STEP-timed-out", "exit": 5, "next": "release resume ID", "when": "rehearsal"},
       {"reason": "STEP-terminated-by-signal", "exit": 5, "next": "release resume ID", "when": "rehearsal"},

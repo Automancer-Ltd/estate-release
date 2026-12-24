@@ -23,7 +23,7 @@ priv layer keep.Keep.WithOrphans: keep.Keep needs { Orphans } {
 priv fn made(move on: Option<str>) -> Issue { Issue { count: 1, at: Moment { ms: 1000 }, on, until: .Some(Moment { ms: 11_000 }), ended: .None } }
 priv fn here() -> Option<str> { .Some("boot-1/space:$AT") }
 
-priv fn told_of(i: Issue) -> Fate needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError } { fate(AT, NAME, i, 120_000)? }
+priv fn told_of(i: Issue) -> Fate needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Refusal } { fate(AT, NAME, i, 120_000)? }
 
 bundle Quiet = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, Orphans.No, keep.Keep.WithOrphans }
 
@@ -60,19 +60,29 @@ test "an unknown call settles from the first look when that is after its limit, 
     }
 }
 
-test "a call that cannot be told of is running while anything carries its mark, unless v1.3.7 saw it answer" {
+test "a call that was made elsewhere is running while anything carries its mark" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, Orphans.Yes, keep.Keep.WithOrphans } {
         std.sys.Fs.make_dir_all(AT)?
         for on in [Option<str>.None, .Some("boot-1/space:/elsewhere"), here()] {
             assert told_of(made(on.clone()))? == .Running(11_000)
         }
-        let note = "$AT/.$NAME.call"
-        for kept in ["", "{\"owner\":1,\"watcher\":2,\"until\":9}", "{\"owner\":1,\"watcher\":0,\"until\":9,\"reply\":{\"code\":null,\"output\":\"\",\"certain\":false}}"] {
-            std.sys.write_text(note, kept)?
+    }
+}
+
+test "what v1.3.8 has not cleared is running until its limit, and refused after it" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        let marker = "$AT/.rel_1.writing"
+        for kept in ["", "upload"] {
+            std.sys.write_text(marker, kept)?
             assert told_of(made(.None))? == .Running(11_000)
         }
-        // What it left running is a helper, which is not the write.
-        std.sys.write_text(note, "{\"owner\":1,\"watcher\":0,\"until\":9,\"reply\":{\"code\":0,\"output\":\"{}\",\"certain\":true}}")?
+        std.sys.Clock.TestControl.advance(std.time.seconds(60))
+        let refused = ""
+        let _ = told_of(made(.None)) catch { Refusal { reason, next } => { refused = "$reason: $next"; .Ended(0) }, std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+        assert refused.starts_with("previous-write-not-cleared: ") && refused.contains("remove $marker.")
+        // Only a helper of a step that answered is left, which is not the write.
+        std.sys.write_text(marker, "upload answered")?
         assert told_of(made(.None))? is .Unknown { .. }
     }
 }
