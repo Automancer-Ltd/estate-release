@@ -2,6 +2,8 @@
 // workflow artifact, the one-line result, the notify payload or the logs, even when a
 // step echoes one by mistake. Everything a step writes passes through this first.
 
+import { isDeepStrictEqual } from "node:util"
+
 export const REDACTED = "[redacted]"
 
 // Shorter values are too likely to match ordinary text such as "true" or a region.
@@ -15,6 +17,8 @@ export type Secret = {
   readonly spellings: RegExp
   // The longest text the spellings can match: six characters per value character.
   readonly longest: number
+  // The parsed value, when the credential is itself a JSON object or array.
+  readonly document?: object
 }
 
 const shortEscapes: Record<number, string> = { 8: "b", 9: "t", 10: "n", 12: "f", 13: "r" }
@@ -40,6 +44,16 @@ function escapeRegExp(text: string) {
   return text.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")
 }
 
+function jsonDocument(value: string) {
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (typeof parsed === "object" && parsed !== null && Object.keys(parsed).length > 0) return parsed
+  } catch {
+    // Most credentials are not JSON.
+  }
+  return undefined
+}
+
 export function secretsFrom(env: Readonly<Record<string, string | undefined>>, names: Iterable<string>): Secret[] {
   const secrets: Secret[] = []
   for (const name of new Set(names)) {
@@ -56,7 +70,7 @@ export function secretsFrom(env: Readonly<Record<string, string | undefined>>, n
     // Artifact links can put an already encoded value in a query parameter.
     secrets.push({
       name, value, forms: [...new Set(forms.flatMap(form => [form, encodeURIComponent(form)]))],
-      spellings: jsonSpellings(value), longest: 6 * value.length,
+      spellings: jsonSpellings(value), longest: 6 * value.length, document: jsonDocument(value),
     })
   }
   return secrets
@@ -114,7 +128,24 @@ export function redactOutput(output: string, secrets: ReadonlyArray<Secret>) {
   return redactText(output, secrets)
 }
 
+// A credential made of digits can come back as a JSON number, and one that is a JSON
+// document as an object. Neither is a string that redactText would see.
+function isSecretValue(value: unknown, secret: Secret) {
+  if (typeof value === "number") {
+    // Compare as numbers too: a long one is rounded, and may be spelled with an exponent.
+    return String(value).includes(secret.value) || (Math.abs(value) >= 1e7 && Number(secret.value) === value)
+  }
+  return secret.document !== undefined && isDeepStrictEqual(value, secret.document)
+}
+
 function redactJson(value: unknown, secrets: ReadonlyArray<Secret>, found: string[]): unknown {
+  if (typeof value === "number" || (typeof value === "object" && value !== null)) {
+    const secret = secrets.find(candidate => isSecretValue(value, candidate))
+    if (secret) {
+      if (!found.includes(secret.name)) found.push(secret.name)
+      return REDACTED
+    }
+  }
   if (typeof value === "string") {
     const result = redactText(value, secrets)
     for (const name of result.found) if (!found.includes(name)) found.push(name)
