@@ -164,7 +164,7 @@ test "an address under a harmless name is hidden if it leads somewhere private" 
     assert Redactor.new([("DOC", "{\"hook\":\"https://app:made-up-pass@hook.example/to@somebody\"}")]).clean("app, made-up-pass, somebody").text == "app, [redacted], somebody"
     // A key is one under any name, and a text that also stands under another name is not harmless.
     let (body, key) = made_key("eight", 102)
-    assert Redactor.new([("DOC", "{\"type\":${std.json.encode(key)}}")]).clean("see ${body[128..136].clone()}.").text == "see [redacted]."
+    assert Redactor.new([("DOC", "{\"client_id\":${std.json.encode(key)}}")]).clean("see ${body[128..136].clone()}.").text == "see [redacted]."
     assert !is_left(Redactor.new([("DOC", "{\"type\":${std.json.encode(key)}}")]).clean(key).text, body)
     assert Redactor.new([("DOC", "{\"type\":\"made_up_account\",\"x\":\"made_up_account\"}")]).clean("made_up_account").text == "[redacted]"
 }
@@ -203,14 +203,22 @@ test "a secret alone is hidden wherever it was in the listed value" {
     assert Redactor.new([("DOC", "{\"n\":4711081547110815,}")]).clean("see 4711081547110815.").text == "see [redacted]."
     for listed in ["{\"a\":\"short\",\"b\":[1,2],}", "{\"text\":\"{\\\"a\\\":\\\"short\\\",\\\"b\\\":[1,2]}\"}"] { assert Redactor.new([("DOC", listed.clone())]).clean("see { \"b\": [1, 2], \"a\": \"short\" }.").text == "see [redacted]." }
     // A password that is a word, or that has what an address is made of in it.
-    for c in [("https://u:made/up,pass@b.example/x", "made/up,pass"), ("https://u:made%2Fup%21@b.example", "made/up!"), ("TOKEN=made-up-words", "made-up-words"), ("token: \"made, up words\"", "made, up words"), ("A=x;Password=made up words;B=y", "made up words"), ("list:\n  - made-up-words\n", "made-up-words"), ("token: made-up-words # why", "made-up-words")] {
+    for c in [("https://u:made/up,pass@b.example/x", "made/up,pass"), ("https://u:made%2Fup%21@b.example", "made/up!"), ("TOKEN=made-up-words", "made-up-words"), ("token: \"made, up words\"", "made, up words"), ("A=x;Password=made up words;B=y", "made up words"), ("list:\n  - made-up-words\n", "made-up-words"), ("token: made-up-words # why", "made-up-words")
+        ("{x:\"made-up-words\"}", "made-up-words"), ("TOKEN='made-up-words'", "made-up-words"), ("  token: 'made-up-words',", "made-up-words"), ("https://a.example,https://u:made-up-words@b.example", "made-up-words")
+        ("\u{FEFF}{\"n\":4711081547110815}", "4711081547110815"), ("{\"n\":4711081547110815}\n{\"n\":1}", "4711081547110815")
+    ] {
         assert "${c.0}: ${Redactor.new([("LISTED", c.0.clone())]).clean("see ${c.1}.").text}" == "${c.0}: see [redacted]."
     }
 }
 
+test "in a damaged document the names stay" {
+    let r = Redactor.new([("DOC", "{\"ordinary-name\":\"made-up-words\"")])
+    assert r.clean("ordinary-name is made-up-words").text == "ordinary-name is [redacted]"
+}
+
 test "what is harmless in settings stays, and so do dates and words that a secret stands beside" {
     let r = Redactor.new([("ENV", "region: europe-west3\nPROJECT_ID=made-up-project\nclient_id: \"1098765432109-made-up\"\nCREATED=2026-12-24T10:00:00.000Z\nHOOK=https://hooks.example/services/$TOKEN\n")])
-    for kept in ["europe-west3", "made-up-project", "1098765432109-made-up", "2026-12-24T11", "2026-12-24", "hooks.example", "services"] { assert "$kept: ${r.clean("it is $kept.").text}" == "$kept: it is $kept." }
+    for kept in ["europe-west3", "made-up-project", "1098765432109-made-up", "2026-12-24T10:30", "2026-12-24T11", "2026-12-24", "hooks.example", "services"] { assert "$kept: ${r.clean("it is $kept.").text}" == "$kept: it is $kept." }
 }
 
 

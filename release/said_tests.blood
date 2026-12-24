@@ -73,7 +73,7 @@ test "a credential that comes back as a number or as a document is hidden" {
     for c in [("1.2345678901e3", "CODE"), ("71234.5678901e0", "CODE"), ("393216065057", "KEY"), ("3.93216065057e11", "KEY"), ("1.2345678e-2", "TINY"), ("-7.364551827e9", "DEBT")] {
         assert "${c.0} ${said.hear("{\"n\":${c.0}}", small).found}" == "${c.0} [${c.1}]"
     }
-    for line in ["{\"n\":12,\"m\":1.2e1,\"l\":[],\"o\":12345678901,\"p\":1.2345678901e999999999999999999999}"] { assert said.hear(line, small).said.object() == .Some(line.clone()) }
+    for line in ["{\"n\":12,\"m\":1.2e1,\"l\":[],\"o\":12345678901,\"p\":1.2345678901e999999999999999999999}"] { assert said.hear(line, small).said.object() == .Some(line.clone()) && said.hear(line, small).found.is_empty() }
     for d in [KEY_FILE.clone(), "{\"n\":[1.0,null,true],\"key\":\"fixture-only-inner-value\",\"type\":\"\\u0064ummy\"}", "{ \"key\" :\t\"fixture-only-inner-value\" , \"type\" : \"dummy\", \"n\":[ 1e0 ,null, true ] }"] {
         let h = said.hear("{\"a\":$d,\"b\":[$d],\"c\":${std.json.encode(d)}}", r)
         // Its texts and numbers go, whatever their length, and its names stay.
@@ -99,6 +99,12 @@ test "names that are the same once they are cleaned are numbered, and none is lo
         // A listed value that is itself a piece of JSON does not take the answer apart.
         ("{\"a\":1,\"b\":2}", "{\"a\":1,\"b\":2}")
     ] { assert "${c.0}: ${said.hear(c.0, r).said.object()}" == "${c.0}: ${Option.Some(c.1.clone())}" }
+    // What is no commit, no time and no word of the protocol is cleaned under those names as well.
+    for name in ["commit", "activatedAt", "change", "schema"] { assert said.hear("{\"$name\":\"plainSecretValue99\"}", r).said.object() == .Some("{\"$name\":\"[redacted]\"}") }
+    for name in ["restored", "checks"] { assert said.hear("{\"$name\":{\"web\":\"plainSecretValue99\"}}", r).said.object() == .Some("{\"$name\":{\"web\":\"[redacted]\"}}") }
+    // A document of short texts is told of as well.
+    let short = said.hear("{\"x\":{\"b\":2,\"a\":\"short\"}}", Redactor.new([("DOC", "{\"a\":\"short\",\"b\":2}")]))
+    assert short.found == ["DOC"] && short.said.object() == .Some("{\"x\":{\"b\":\"[redacted]\",\"a\":\"[redacted]\"}}")
     let rubbish = said.hear("token otherSecretValue1", r)
     assert rubbish.said == .Rubbish && rubbish.found == ["B"]
 }
