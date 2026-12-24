@@ -1493,6 +1493,26 @@ test("redactOutput decodes independent JSON encodings before cleaning strings an
   }
 })
 
+test("redactOutput removes a credential returned as a JSON number or a JSON document", () => {
+  const digits = "4827159360"
+  const long = "91827364550918273645"
+  const document = '{"type": "dummy", "key": "fixture-only-inner-value"}'
+  const secrets = secretsFrom({ PIN: digits, LONG: long, ACCOUNT: document }, ["PIN", "LONG", "ACCOUNT"])
+  const { text, found } = redactOutput(
+    `{"done":true,"evidence":{"pin":${digits},"exponent":4.82715936e9,"minus":-${digits},"long":${long},`
+      + '"account":{"key":"fixture-only-inner-value","type":"dummy"},"list":[{"type":"other"}],"size":48271593,"zero":0}}\n',
+    secrets,
+  )
+  assert.deepEqual(JSON.parse(text), {
+    done: true,
+    evidence: {
+      pin: "[redacted]", exponent: "[redacted]", minus: "[redacted]", long: "[redacted]", account: "[redacted]",
+      list: [{ type: "other" }], size: 48271593, zero: 0,
+    },
+  })
+  assert.deepEqual(found.toSorted(), ["ACCOUNT", "LONG", "PIN"])
+})
+
 test("escaped credentials in step output values and keys never reach result, journal, artifact or notify", async t => {
   const secret = `dummy-"q"\\s/é-marker`
   const encoders = {

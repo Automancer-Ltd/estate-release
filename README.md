@@ -328,7 +328,11 @@ on stdin, followed by a newline.
   replaces the value and its URL-encoded, form-encoded, JSON-escaped and
   Base64 forms with `[redacted]`. A JSON-escaped form also matches any
   spelling of a character as `\uXXXX` in any case, or `/` as `\/`, in stdout
-  and in stderr. Both standard and URL-safe Base64 work,
+  and in stderr. In the JSON reply on stdout it also removes a credential
+  returned as a number, and a credential that is itself a JSON document
+  returned as an object or array in any layout. One field taken out of such
+  a document is not recognised: list that field's value in its own variable.
+  Both standard and URL-safe Base64 work,
   with or without padding. If an HTTP Basic credential contains a listed
   value, the machine masks the whole encoded username and password. It
   also checks these forms inside URL query parameters. When it removes
