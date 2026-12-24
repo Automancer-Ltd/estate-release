@@ -92,7 +92,7 @@ test "an answer that cannot be mended is not kept" {
     let r = Redactor.new([("A", "plainSecretValue99"), ("B", "otherSecretValue1"), ("C", "\"a\":1,\"b\":2")])
     for bad in [
         // Two keys that are one now.
-        "{\"plainSecretValue99\":1,\"otherSecretValue1\":2}", "{\"plainSecretValue99\" :1,\"otherSecretValue1\"\t:2}", "{\"e\":{\"[redacted]\":1,\"plainSecretValue99\":2}}", "{\"plainSecretValue99\":2,\"[redacted]\":1}"
+        "{\"plainSecretValue99\":1,\"otherSecretValue1\":2}", "{\"plainSecretValue99\" :1,\"otherSecretValue1\"\t:2}", "{\"plainSecretValue99\"\n:1,\"otherSecretValue1\"\r\n:2}", "{\"e\":{\"[redacted]\":1,\"plainSecretValue99\":2}}", "{\"plainSecretValue99\":2,\"[redacted]\":1}"
         // A value that is itself a piece of JSON.
         "{\"a\":1,\"b\":2}", "{\"e\":{\"a\":1,\"b\":2}}"
     ] {

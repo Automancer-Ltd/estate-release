@@ -50,6 +50,7 @@ test "a private key is hidden however its lines are broken, joined, indented or 
         } }
         // With what puts it into a list, and alone.
         for text in [body.replace("=", ""), "[\"${broken(body, 64, "").replace("\n", "\", \"")}\"]", key.replace("\n", "\\n"), key.replace("\n", "\\\\n"), "x$key.y"] { assert !is_left(r.clean(text).text, body) && r.clean(text).found == ["KEY"] }
+        assert r.clean("[\"${broken(body, 64, "").replace("\n", "\", \"")}\"]").text == "[\"[redacted]\"]"
         // Padding goes along.
         assert r.clean("see ${body[60..body.len()].clone()}==.").text == "see [redacted]."
         for part in [body[0..16].clone(), body[30..46].clone(), body[body.len() - 18..body.len()].clone()] { assert r.clean("see $part.").text == "see [redacted]." }
@@ -148,11 +149,11 @@ test "of a listed document only the texts whose names say so are secrets of thei
 }
 
 test "the short last line of a key goes along inside another file in Base64, wherever that is broken into lines" {
-    let (body, key) = made_key("six", 102)
+    let (body, key) = made_key("six", 99)
     for before in 0u64..60 {
         let file = "{\"pad\":\"${std.text.repeat(".", before)}\",\"private_key\":${std.json.encode(key)}}"
         let packed = std.enc.base64_str(std.bytes.of_str(file), .Standard)
-        let last = (std.text.find(file, body[128..136])? * 4 / 3) + 2
+        let last = (std.text.find(file, body[128..132])? * 4 / 3) + 2
         let clean = Redactor.new([("KEY", key.clone())]).clean(broken(packed, 76, "")).text
         assert "$before ${is_left(clean, packed[last..last + 8].clone())}" == "$before false"
     }
