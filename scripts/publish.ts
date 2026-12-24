@@ -84,9 +84,9 @@ async function publish() {
   if (tagged && tagged !== commit) {
     throw new Stop(`${tag} already names ${tagged}. Numbered tags never move: raise the version in package.json.`)
   }
-  const pinned = remoteTag("v1")
-  if (pinned && pinned !== commit && !onMain(pinned, commit)) {
-    throw new Stop(`v1 is at ${pinned}, which is not an ancestor of ${commit}. A newer release owns v1.`)
+  const checkedV1 = remoteTag("v1")
+  if (checkedV1 && checkedV1 !== commit && !onMain(checkedV1, commit)) {
+    throw new Stop(`v1 is at ${checkedV1}, which is not an ancestor of ${commit}. A newer release owns v1.`)
   }
 
   // Both required jobs of main's own run for this exact commit, before any tag moves.
@@ -143,12 +143,14 @@ async function publish() {
     }
     body = readRelease().body.replaceAll("\r", "")
   }
+  const attempted = `Move to v1 attempted: ${commit}`
   const promoted = `Promoted to v1: ${commit}`
 
   if (remoteTag("v1") === commit) {
     say("v1 already serves this commit")
   } else {
-    if (body.split("\n").includes(promoted)) {
+    const lines = body.split("\n")
+    if (lines.includes(promoted) || lines.includes(attempted)) {
       throw new Stop(`v1 was moved to ${tag} earlier and has since been moved away, probably rolled back. It stays where it is.`)
     }
     const download = mkdtempSync(join(tmpdir(), "publish-assets-"))
@@ -165,12 +167,16 @@ async function publish() {
     } finally {
       rmSync(download, { recursive: true, force: true })
     }
-    const previous = remoteTag("v1")
+    const current = remoteTag("v1")
+    if (current !== checkedV1) {
+      throw new Stop(`v1 changed from ${checkedV1 ?? "nothing"} to ${current ?? "nothing"} while preparing ${tag}. Refusing to move v1.`)
+    }
     // Kept on the release itself, where a resumed run or a rollback can read it.
-    if (previous) note(`Rollback: v1 was ${previous}`)
-    git("push", `--force-with-lease=refs/tags/v1:${previous ?? ""}`, "origin", `${commit}:refs/tags/v1`)
+    if (checkedV1) note(`Rollback: v1 was ${checkedV1}`)
+    note(attempted)
+    git("push", `--force-with-lease=refs/tags/v1:${checkedV1 ?? ""}`, "origin", `${commit}:refs/tags/v1`)
     if (remoteTag("v1") !== commit) throw new Stop("v1 did not read back as the new commit.")
-    say(`v1 moved from ${previous ?? "nothing"} to ${commit}, ${elapsed()}s after the merge`)
+    say(`v1 moved from ${checkedV1 ?? "nothing"} to ${commit}, ${elapsed()}s after the merge`)
   }
   note(promoted)
   const rollback = body.split("\n").findLast((line) => line.startsWith("Rollback: v1 was "))?.split(" ").at(-1)

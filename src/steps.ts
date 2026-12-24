@@ -6,7 +6,7 @@ import {
   StepInput, StepOutput, StepRefusal, UploadEvidence, VerifyEvidence,
   type IssuedWrite, type RehearsalProbe, type ReleaseConfig, type ReleaseOutput, type ReleaseRecord, type WritingStep,
 } from "./contract.ts"
-import { lineRedactor, redactText, secretsFrom, type Secret } from "./redact.ts"
+import { lineRedactor, redactOutput, secretsFrom, type Secret } from "./redact.ts"
 import { marker, startWrite, waitForWrite, type Guard } from "./watch.ts"
 
 export class Refusal extends Schema.TaggedError<Refusal>()("Refusal", {
@@ -112,7 +112,7 @@ function runCommand(
         if (timedOut) resolveResult({ timedOut: true })
         else if (problem) reject(problem)
         else {
-          const { text, found } = redactText(output, secrets)
+          const { text, found } = redactOutput(output, secrets)
           resolveResult({ code, output: text, redacted: found })
         }
       }

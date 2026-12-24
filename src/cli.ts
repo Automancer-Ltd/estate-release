@@ -471,13 +471,14 @@ async function lockedRelease(s: Session, target: Target) {
   const config = project.config
   if (s.worker && (!id || String((await s.store.read(id))?.seq) !== s.worker[2])) throw new Stale()
   const writer = await latestWriter(s.store, config)
+  const nextWriteSeq = (writer?.context.writeSeq ?? 0) + 1
   if (command === "ship" && writer && hasInterruptedWrite(writer)) {
     s.latest = writer
     refuse("resume-interrupted-release", `release resume ${writer.id}`)
   }
   if (command === "supersede") return supersedeRelease(s, saved, project, writer)
-  if (command === "ship" || command === "rehearse") return startRelease(s, command, args, saved, project)
-  return continueRelease(s, command, args, id, project, writer)
+  if (command === "ship" || command === "rehearse") return startRelease(s, command, args, saved, project, nextWriteSeq)
+  return continueRelease(s, command, args, id, project, writer, nextWriteSeq)
 }
 
 async function supersedeRelease(
@@ -518,6 +519,7 @@ async function supersedeRelease(
 
 async function startRelease(
   s: Session, command: "ship" | "rehearse", args: Arguments, saved: ReleaseRecord | undefined, project: ProjectAt,
+  nextWriteSeq: number,
 ) {
   const config = project.config
   let record: ReleaseRecord
@@ -549,14 +551,14 @@ async function startRelease(
   const retry = moveRelease(record, { type: "retry" })
   if (retry !== record) await saveRecord(s, retry)
   acknowledge(s, retry)
-  const driven = await driveRelease(s.cwd, config, retry, command === "rehearse" ? "rehearsed" : "live", next => saveRecord(s, next), undefined, s.directory)
+  const driven = await driveRelease(s.cwd, config, retry, command === "rehearse" ? "rehearsed" : "live", next => saveRecord(s, next), undefined, s.directory, nextWriteSeq)
   s.latest = driven
   await notifyFinal(s, driven, config)
 }
 
 async function continueRelease(
   s: Session, command: "resume" | "rollback" | "verify", args: Arguments, id: string | undefined,
-  project: ProjectAt, writer: ReleaseRecord | undefined,
+  project: ProjectAt, writer: ReleaseRecord | undefined, nextWriteSeq: number,
 ) {
   const config = project.config
   const record = id ? await s.store.read(id) : writer
@@ -572,7 +574,7 @@ async function continueRelease(
   if (moved !== record) await saveRecord(s, moved)
   acknowledge(s, moved)
   const resumeGoal = record.context.goal === "rehearse" ? "rehearsed" : "live"
-  const driven = await driveRelease(s.cwd, config, moved, command === "resume" ? resumeGoal : "settled", next => saveRecord(s, next), undefined, s.directory)
+  const driven = await driveRelease(s.cwd, config, moved, command === "resume" ? resumeGoal : "settled", next => saveRecord(s, next), undefined, s.directory, nextWriteSeq)
   s.latest = driven
   if (driven.state !== "verifying") await notifyFinal(s, driven, config)
 }
@@ -587,11 +589,25 @@ function assertContinuable(record: ReleaseRecord, project: ProjectAt, writer: Re
   }
 }
 
+const preWriteResumeStates = new Set([
+  "prepared", "preparingLive", "migrating", "migrated", "uploading",
+  "prepareReadLiveCrashed", "migrateCrashed", "uploadCrashed",
+])
+const preWriteFailurePhases = new Set(["preparingLive", "migrating", "uploading"])
+
+function shouldRecheckBeforeWrite(record: ReleaseRecord, config: Config) {
+  if (record.state === "rehearsed" && !hasRehearsalProbes(record, config)) return true
+  if (record.context.goal !== "ship" || hasIssuedWrite(record)) return false
+  if (preWriteResumeStates.has(record.state)) return true
+  return (record.state === "failed" || record.state === "refused")
+    && record.context.failure !== undefined
+    && preWriteFailurePhases.has(record.context.failure.at)
+}
+
 // Moves the record to the state the command asks for, or refuses when it cannot move.
 function moveForCommand(record: ReleaseRecord, command: "resume" | "rollback" | "verify", config: Config) {
   if (command === "resume") {
-    const recheck = record.state === "prepared" || (record.state === "rehearsed" && !hasRehearsalProbes(record, config))
-    const event = recheck ? "recheck" : "retry"
+    const event = shouldRecheckBeforeWrite(record, config) ? "recheck" : "retry"
     return moveRelease(record, { type: event })
   }
   const alreadyRunning = command === "verify" ? record.state === "verifying" : record.state === "rollingBack"

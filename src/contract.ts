@@ -165,6 +165,7 @@ export const Context = Schema.Struct({
   instructionAt: Schema.NullOr(Timestamp),
   admittedAt: Schema.optional(Timestamp),
   writeStartedAt: Schema.optional(Timestamp),
+  writeSeq: Schema.optional(Positive),
   admission: Schema.NullOr(Schema.Literal("file-only")),
   artifact: Schema.optional(Artifact),
   plan: Schema.optional(PlanEvidence),

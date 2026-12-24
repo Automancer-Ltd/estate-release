@@ -55,6 +55,45 @@ export function redactText(text: string, secrets: ReadonlyArray<Secret>) {
   return { text: clean, found }
 }
 
+export function redactOutput(output: string, secrets: ReadonlyArray<Secret>) {
+  if (secrets.length === 0) return { text: output, found: [] as string[] }
+  const trimmed = output.replace(/\r?\n$/, "")
+  if (!/[\r\n]/.test(trimmed)) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      const found: string[] = []
+      return { text: JSON.stringify(redactJson(parsed, secrets, found)), found }
+    } catch {
+      // Fall back to raw text redaction for non-JSON responses.
+    }
+  }
+  return redactText(output, secrets)
+}
+
+function redactJson(value: unknown, secrets: ReadonlyArray<Secret>, found: string[]): unknown {
+  if (typeof value === "string") {
+    const result = redactText(value, secrets)
+    for (const name of result.found) if (!found.includes(name)) found.push(name)
+    return result.text
+  }
+  if (Array.isArray(value)) return value.map(item => redactJson(item, secrets, found))
+  if (value !== null && typeof value === "object") {
+    const clean: Record<string, unknown> = {}
+    for (const [key, entry] of Object.entries(value)) {
+      const keyResult = redactText(key, secrets)
+      for (const name of keyResult.found) if (!found.includes(name)) found.push(name)
+      Object.defineProperty(clean, keyResult.text, {
+        value: redactJson(entry, secrets, found),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+    return clean
+  }
+  return value
+}
+
 // Redacts complete lines and holds back a partial line until it ends, so a value split
 // across two writes is still found.
 export function lineRedactor(secrets: ReadonlyArray<Secret>, write: (text: string) => void) {

@@ -31,6 +31,8 @@ async function rehearsal(t: TestContext) {
   git("push", "-q", "origin", "HEAD:main", "HEAD:refs/tags/v1", "HEAD:refs/tags/v1.0.0")
   const candidate = await commit("1.0.1")
   git("push", "-q", "origin", "HEAD:main")
+  const other = await commit("1.0.2")
+  git("push", "-q", "origin", "HEAD:main")
   await writeFile(join(origin, "hooks/post-receive"), `#!/bin/sh\ncat >> "${dir}/pushes"\n`)
   await chmod(join(origin, "hooks/post-receive"), 0o755)
   await writeFile(join(dir, "gh"), `#!/bin/sh\nexec node "${root}test/fixtures/publish-gh.mjs" "$@"\n`)
@@ -43,7 +45,7 @@ async function rehearsal(t: TestContext) {
   }
   await set({ check: "success", selfTest: "success", published: [], body: "Notes" })
   return {
-    previous, candidate, set,
+    previous, candidate, other, set,
     rollback: () => { git("push", "-q", "--force", "origin", `${previous}:refs/tags/v1`) },
     publish: () => spawnSync(process.execPath, [join(root, "scripts/publish.ts"), candidate, "--wait", "1"], {
       cwd: work, encoding: "utf8",
@@ -101,6 +103,29 @@ test("a rerun does not undo a rollback", async (t) => {
   const first = release.publish()
   assert.equal(first.status, 0, first.stderr)
   // The documented rollback, on the throwaway origin.
+  release.rollback()
+  const again = release.publish()
+  assert.equal(again.status, 1, again.stderr)
+  assert.equal(release.tag("v1"), release.previous)
+})
+
+test("publish refuses to move v1 if it changed after the initial check", async (t) => {
+  const release = await rehearsal(t)
+  await release.set({ moveV1DuringDownload: release.other })
+  const result = release.publish()
+  assert.equal(result.status, 1, result.stderr)
+  assert.equal(release.tag("v1"), release.other)
+  assert.doesNotMatch(await release.body(), new RegExp(`Rollback: v1 was ${release.other}`))
+})
+
+test("a repeat does not undo a rollback even if the first run died before noting promotion", async (t) => {
+  const release = await rehearsal(t)
+  // Edit 1 writes Rollback, edit 2 writes attempted, git push moves v1, edit 3 writes Promoted.
+  await release.set({ killOnEdit: 3 })
+  const interrupted = release.publish()
+  assert.equal(interrupted.signal, "SIGKILL", interrupted.stderr)
+  assert.equal(release.tag("v1"), release.candidate)
+  assert.doesNotMatch(await release.body(), /Promoted to v1:/)
   release.rollback()
   const again = release.publish()
   assert.equal(again.status, 1, again.stderr)

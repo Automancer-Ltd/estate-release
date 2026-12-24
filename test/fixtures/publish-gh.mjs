@@ -53,9 +53,21 @@ if (command === "run list" && option("--workflow") === "release.yml") {
   if (!tagExists(args[2])) process.exit(1)
   out({ isDraft: false, body: state.body, assets: [{ name: "release.mjs" }, { name: "SHA256SUMS" }] })
 } else if (command === "release edit") {
+  state.edits = (state.edits ?? 0) + 1
+  if (state.killOnEdit === state.edits) {
+    delete state.killOnEdit
+    save()
+    process.kill(process.ppid, "SIGKILL")
+    process.exit(1)
+  }
   state.body = readFileSync(option("--notes-file"), "utf8")
   save()
 } else if (command === "release download") {
+  if (state.moveV1DuringDownload) {
+    execFileSync("git", ["--git-dir", join(root, "origin.git"), "update-ref", "refs/tags/v1", state.moveV1DuringDownload])
+    delete state.moveV1DuringDownload
+    save()
+  }
   writeFileSync(join(option("--dir"), "release.mjs"), "bundle\n")
   writeFileSync(join(option("--dir"), "SHA256SUMS"), `${createHash("sha256").update("bundle\n").digest("hex")}  release.mjs\n`)
 } else if (command !== "attestation verify") {
