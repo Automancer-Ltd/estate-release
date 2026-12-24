@@ -126,7 +126,7 @@ priv fn Secret.places(s: Secret, bytes: [u8]) -> Vec<(u64, u64)> {
         places.push((at, at + value.len()))
         at = std.bytes.find(bytes, at + value.len(), bytes.len(), value)
     }
-    if s.means.number is .Some(number) {
+    if s.means.number is .Some(_) {
         let i: u64 = 0
         while i < bytes.len() {
             if !is_numeric(bytes[i]) { i += 1; continue }
@@ -135,9 +135,7 @@ priv fn Secret.places(s: Secret, bytes: [u8]) -> Vec<(u64, u64)> {
             let to = i
             while from < to && !is_digit(bytes[from]) { from += 1 }
             while to > from && !is_digit(bytes[to - 1]) { to -= 1 }
-            if from == to { continue }
-            let digits = written_out(bytes[from..to]) ?? []
-            if number_at(bytes, from, to) == .Some(number) || std.bytes.find(digits, 0, digits.len(), value) < digits.len() { places.push((from, to)) }
+            if from < to && s.means.is_number_at(value, bytes, from, to) { places.push((from, to)) }
         }
     }
     if s.means.document is .Some(document) {

@@ -717,6 +717,20 @@ test "an orphan of this step or an earlier one is waited for until its limit, an
         assert Acme.look().writes == ["migrate", "upload", "rollback"] && !Acme.look().orphan
         assert Acme.look().written_at[2] >= until.ms + 20_000
     }
+    // The same call, when the release that has to wait for it is a new one.
+    provide { World } {
+        set_up()?
+        let _ = command(["ship"])
+        let until = Moment { ms: Moment.now().ms + 60_000 }
+        let id = rewrite({ mut r => if r.issue(.Upload) is .Some(i) { r.set_issue(.Upload, Issue { until: .Some(until), ended: .None, ..i }) } })?
+        prepare_call(JOURNAL, call_name(id, .Upload, 1))?
+        save_progress(JOURNAL, call_name(id, .Upload, 1), .Running)?
+        Acme.set("leaves an orphan")
+        Acme.set("new commit")
+        let _ = command(["ship"])
+        assert carry_on().output.state == "live" && !Acme.look().orphan
+        assert Acme.look().writes == ["migrate", "upload", "migrate", "upload"] && Acme.look().written_at[2] >= until.ms
+    }
 }
 
 test "an artifact that was built from another commit is refused before any write" {

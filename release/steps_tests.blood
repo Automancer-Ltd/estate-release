@@ -43,6 +43,11 @@ test "the time limit counts from the start, whatever the program does with its i
         let from = std.sys.Clock.now()
         assert ran("(yes >&2 & sleep 12; kill $$!) & echo '{}'", "", 30_000, [])?.0 == answered("{}")
         assert (std.sys.Clock.now() - from) / 1_000_000 < 6_000
+        // Not even if there is always more to read, because looking for a credential takes longer than
+        // writing does.
+        let again = std.sys.Clock.now()
+        assert ran("for i in 1 2 3; do timeout 12 yes >&2 & done; echo '{}'", "", 30_000, [("TOKEN", "91827364550918273645")])?.0 == answered("{}")
+        assert (std.sys.Clock.now() - again) / 1_000_000 < 6_000
     }
 }
 

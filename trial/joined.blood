@@ -1,0 +1,139 @@
+/// The rules that a write rests on, each broken from outside while the built program runs. None of them
+/// shows in a release that goes well, so each has a trial here that fails when the rule is not used.
+namespace trial
+
+pub enum Rule {
+    /// The approval is gone between `check` and the first `do`.
+    Approval
+    /// Somebody else saved the record while a step ran.
+    Race
+    /// The records' times say that the older release wrote last.
+    Order
+    /// Something is live that the release did not deploy.
+    Elsewhere
+    /// The checkout, a step or the system is not the one that was rehearsed.
+    Binding
+}
+
+pub fn Rule.broken(rule: Rule, p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    match rule {
+        .Approval => withdrawn(p)?,
+        .Race => raced(p)?,
+        .Order => out_of_order(p)?,
+        .Elsewhere => elsewhere(p)?,
+        .Binding => rehearsed_elsewhere(p)?,
+    }
+}
+
+/// Runs `ship`, and `change` while the first `check` waits.
+priv fn Project.ship_and_meanwhile(p: Project, change: str) -> Ran needs { Outside } fails { std.sys.IoError } {
+    p.controls("{\"pause\":\"migrating check\"}")?
+    std.sys.write_text("${p.dir}/change", "#!/bin/sh\nuntil [ -s paused ]; do sleep 0.05; done\n$change\necho > go\n")?
+    std.sys.write_text("${p.dir}/meanwhile", "#!/bin/sh\n/bin/sh ./change > change.log 2>&1 &\nexec \"$$1\" ship\n")?
+    p.run_with(["/bin/sh", "./meanwhile", p.program[0].clone()], [], Map.new())
+}
+
+priv fn Project.wrote_nothing(p: Project) -> Option<str> needs { std.sys.Fs } {
+    let writes = p.lines("writes.log")
+    if writes.is_empty() { .None } else { .Some("it wrote: ${std.text.join(writes, ", ")}") }
+}
+
+priv fn withdrawn(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let ended = p.ship_and_meanwhile("echo '{\"plan_change\":\"needs-approval\"}' > controls.json")?
+    if ended.code != 10 || text_of(ended.line, "reason") != "plan-changed" { return .Some("exit ${ended.code}: ${ended.line}") }
+    p.wrote_nothing()
+}
+
+priv fn raced(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let ended = p.ship_and_meanwhile("for f in .release-records/rel_*.json; do sed 's/\"seq\":/\"seq\":9/' $$f > new; cat new > $$f; done")?
+    if ended.code != 75 || text_of(ended.line, "reason") != "release-journal-busy" { return .Some("exit ${ended.code}: ${ended.line}") }
+    p.wrote_nothing()
+}
+
+/// What stands between `before` and the next `"` or `,`.
+priv fn part(text: str, before: str) -> str {
+    let after = text.split(before)
+    if after.len() < 2 { return "" }
+    after[1].split("\"")[0].split(",")[0].clone()
+}
+
+priv fn out_of_order(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let old = p.git(["rev-parse", "HEAD"])
+    let first = text_of(p.run(["ship"], Map.new()).line, "release")
+    let new = p.commit()
+    let second = text_of(p.run(["ship"], Map.new()).line, "release")
+    // As if the clock had gone back between the two, and an older version had saved them, without numbers.
+    let at = "\"writeStartedAt\":\""
+    for id in [first.clone(), second.clone()] {
+        let path = "${p.dir}/.release-records/$id.json"
+        let text = std.sys.Fs.read_text(path) ?? ""
+        let was = part(text, at)
+        let number = part(text, "\"writeSeq\":")
+        if was.is_empty() || number.is_empty() { return .Some("no time or number in $text") }
+        let year = if id == first { "2027" } else { "2025" }
+        std.sys.write_text(path, text.replace("$at$was", "$at$year${was[4..was.len()].clone()}").replace("\"writeSeq\":$number,", ""))?
+    }
+    p.git(["checkout", "--quiet", "--detach", old])
+    let refused = p.run(["rollback", first], Map.new())
+    if refused.code != 10 || text_of(refused.line, "reason") != "release-superseded" { return .Some("the first: ${refused.line}") }
+    p.git(["checkout", "--quiet", "--detach", new])
+    let back = p.run(["rollback"], Map.new())
+    if text_of(back.line, "state") != "rolledBack" || text_of(back.line, "release") != second { return .Some("the second: ${back.line}") }
+    .None
+}
+
+priv fn elsewhere(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let _ = p.run(["ship"], Map.new())
+    let writes = p.lines("writes.log")
+    let theirs = std.text.repeat("b", 40)
+    p.controls("{\"live_commit\":\"$theirs\"}")?
+    let held = p.run(["rollback"], Map.new())
+    if held.code != 3 || !text_of(held.line, "reason").starts_with("live-version-changed-elsewhere: web=$theirs") { return .Some("exit ${held.code}: ${held.line}") }
+    if writes.len() == 2 && p.lines("writes.log") == writes { .None } else { .Some("it wrote: ${std.text.join(p.lines("writes.log"), ", ")}") }
+}
+
+/// What the journal calls the system, the checkout and its steps, worked out from the documented rule
+/// and not by the program.
+priv fn Project.here(p: Project) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let system = if std.os.target() is .Linux {
+        "${(std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? "").trim()}/${std.sys.Fs.read_link("/proc/self/ns/pid")?}"
+    } else {
+        let command = std.sys.command("/usr/sbin/sysctl")
+        for a in ["-n", "kern.bootsessionuuid"] { std.sys.arg(mut command, a) }
+        std.text.from_utf8_lossy(std.sys.run_bytes(command, 1000)?.stdout).trim()
+    }
+    let parts: Vec<str> = [system, std.path.resolve(p.dir)?]
+    for step in STEPS { parts.push("$step ${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("${p.dir}/$step")?))}") }
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(std.json.encode(parts))))
+}
+
+/// How often a step was tried for a rehearsal.
+priv fn Project.tries(p: Project) -> u64 needs { std.sys.Fs } { [l.len() for l in p.lines("calls.jsonl") if l.contains("\"rehearsal\":true")].len() }
+
+priv fn Project.copied_to(p: Project, dir: str) -> Project needs { Outside } fails { std.sys.IoError } {
+    let command = std.sys.command("cp")
+    for a in ["-Rp", p.dir.clone(), dir.clone()] { std.sys.arg(mut command, a) }
+    let _ = std.sys.run_bytes(command, 1000)?
+    Project { dir: dir.clone(), machine: p.machine.clone(), program: p.program.clone(), github: p.github }
+}
+
+priv fn rehearsed_elsewhere(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let id = text_of(p.run(["rehearse"], Map.new()).line, "release")
+    let tried = p.tries()
+    let here = part(std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "", "\"rehearsedOn\":\"")
+    if tried == 0 || here != p.here()? { return .Some("tried $tried times on $here, not on ${p.here()?}") }
+    // The same journal in three folders: as it was, moved, and with another step.
+    let moved = p.copied_to("${p.dir}-moved")?
+    let changed = p.copied_to("${p.dir}-changed")?
+    let same = p.run(["ship"], Map.new())
+    if same.code != 0 || p.tries() != tried { return .Some("tried again in the same place: ${same.line}") }
+    let there = moved.run(["ship"], Map.new())
+    if there.code != 0 || moved.tries() != 2 * tried { return .Some("not tried again in another folder: ${there.line}") }
+    // Under the name that was rehearsed, with one step changed.
+    std.sys.Fs.rename(p.dir, "${p.dir}-done")?
+    std.sys.Fs.rename(changed.dir, p.dir)?
+    std.sys.write_text("${p.dir}/verify", "${std.sys.Fs.read_text("${p.dir}/verify") ?? ""}# changed\n")?
+    let other = p.run(["ship"], Map.new())
+    if other.code != 0 || p.tries() != 2 * tried { return .Some("not tried again with another step: ${other.line}") }
+    .None
+}

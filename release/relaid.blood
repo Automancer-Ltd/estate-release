@@ -4,14 +4,17 @@ namespace release
 
 /// What a listed value means as JSON, if it means anything.
 pub struct Meaning {
-    /// A number of eight digits or more. Whatever reads it may round it.
+    /// Whatever reads it may round it, and write it another way.
     pub number: Option<f64> = .None
     /// An object or a list with something in it.
     pub document: Option<std.json.Value> = .None
 }
 
-/// Below this the digits of a number are too few to be a credential.
+/// Below this a number is too common to be recognised by its value alone.
 priv const FEWEST: f64 = 1e7
+
+/// The most digits before or behind the point that are looked at. The largest number has 309.
+priv const MOST_DIGITS: i64 = 400
 
 pub fn Meaning.of(value: str) -> Meaning {
     let trimmed = value.trim()
@@ -21,7 +24,7 @@ pub fn Meaning.of(value: str) -> Meaning {
     } else { try { std.num.parse_f64(trimmed)? } }
     let parsed: Option<std.json.Value> = try { std.json.Value.parse(value)? }
     Meaning {
-        number: if number is .Some(n) && n.abs() >= FEWEST && n.is_finite() { .Some(n.abs()) } else { .None }
+        number
         document: if parsed is .Some(v) && (v.is_object() || v.is_array()) && v.len() > 0 { .Some(v.clone()) } else { .None }
     }
 }
@@ -127,28 +130,40 @@ priv fn string_at(bytes: [u8], from: u64) -> Result<(str, u64), bool> {
     .Ok((text, i + 1))
 }
 
+/// Whether what is written there is the listed number, or one that begins or ends with its digits.
+pub fn Meaning.is_number_at(m: Meaning, value: [u8], bytes: [u8], from: u64, to: u64) -> bool {
+    let .Some(listed) = m.number else { return false }
+    if listed.abs() >= FEWEST && number_at(bytes, from, to) is .Some(n) && n.abs() == listed.abs() { return true }
+    let digits = written_out(bytes[from..to]) ?? return false
+    std.bytes.find(digits, 0, digits.len(), value) < digits.len()
+}
+
 pub fn is_numeric(b: u8) -> bool { (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E' }
 
 /// The number that is written there.
-pub fn number_at(bytes: [u8], from: u64, to: u64) -> Option<f64> {
+priv fn number_at(bytes: [u8], from: u64, to: u64) -> Option<f64> {
     try { std.num.parse_f64_bytes(bytes[from..to])? }
 }
 
-/// The digits of `4.82715936e9` as they are written without an exponent. Nothing if there is no
-/// exponent, or if it is one that no program would write out.
-pub fn written_out(bytes: [u8]) -> Option<Vec<u8>> {
+/// `4.82715936e9` as it is written without an exponent. Nothing if there is no exponent, or if it is
+/// one that no program would write out.
+priv fn written_out(bytes: [u8]) -> Option<Vec<u8>> {
     let digits: Vec<u8> = []
     let point: Option<u64> = .None
     for i in 0..bytes.len() {
         let c = bytes[i]
         if c >= '0' && c <= '9' { digits.push(c) } else if c == '.' { point = .Some(digits.len()) } else if c == 'e' || c == 'E' {
             let by: Option<i64> = try { std.num.parse_i64_bytes(bytes[i + 1..bytes.len()])? }
-            let at = (point ?? digits.len()).to_i64() + by?
-            // The largest number that programs share has 309 digits.
-            if at < 0 || at > 309 { return .None }
-            while digits.len() < at.to_u64() { digits.push('0') }
-            if at.to_u64() < digits.len() { let _ = digits.insert(at.to_u64(), '.') ?? () }
-            return .Some(digits)
+            let whole = (point ?? digits.len()).to_i64() + by?
+            if whole < -MOST_DIGITS || whole > MOST_DIGITS { return .None }
+            // At least one digit stands before the point.
+            let before = std.num.max(1 - whole, 0)
+            let out: Vec<u8> = ['0' for _ in 0..before]
+            for d in digits { out.push(d) }
+            while out.len().to_i64() < whole { out.push('0') }
+            let at = (whole + before).to_u64()
+            if at < out.len() { let _ = out.insert(at, '.') ?? () }
+            return .Some(out)
         }
     }
     .None

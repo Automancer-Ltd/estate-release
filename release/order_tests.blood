@@ -106,6 +106,25 @@ test "releases of this version are told apart by a clock that stands still or go
     }
 }
 
+test "without a file the records say who wrote last, in whatever order they are read" {
+    let all: Vec<Began> = [Began { id: "b", at: .Some(Moment { ms: 2 }), seq: .Some(2) }, Began { id: "a", at: .Some(Moment { ms: 1 }), seq: .Some(1) }, Began { id: "c", at: .Some(Moment { ms: 1 }), seq: .Some(3) }]
+    for turn in [[0u64, 1, 2], [2, 0, 1], [1, 2, 0], [2, 1, 0], [0, 2, 1], [1, 0, 2]] { assert last_of(.None, [all[i].clone() for i in turn]) is .Release { id } && id == "c" }
+    // Two that say the same leave it open, wherever the third stands.
+    all.push(Began { id: "d", at: .Some(Moment { ms: 9 }), seq: .Some(3) })
+    for turn in [[0u64, 1, 2, 3], [2, 3, 0, 1], [3, 0, 1, 2]] { assert last_of(.None, [all[i].clone() for i in turn]) is .Unclear }
+}
+
+test "a release that prepares a second time is in the order once, and last" {
+    let w = with_last(.Some(Writers { route: "r", order: ["x", "y"] }), "r", [Began { id: "x", at: .None, seq: .None }, Began { id: "y", at: .None, seq: .None }], "x")
+    assert w.order == ["y", "x"]
+}
+
+test "every step's write is remembered of an old release" {
+    let r = a_record("rel_00000000-0000-4000-8000-000000000001")
+    for step in [WritingStep.Migrate, .Upload, .Rollback] { r.set_issue(step, Issue { count: 2, at: Moment { ms: 5 }, on: .None, until: .None, ended: .None }) }
+    assert ["${c.name[41..c.name.len()].clone()} ${c.confirmed}" for c in Past.of(r).calls] == ["migrate.2 true", "upload.2 false", "rollback.2 false"]
+}
+
 test "an old record that is put into the journal later does not own the route" {
     let h = History {}.add(.Ours, 1).add(.Ours, 1)
     for how in [Origin.Of.Restored, .ByHand] { assert last_of(h.add(how, 5).file, h.add(how, 5).began) is .Unclear }

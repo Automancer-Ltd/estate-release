@@ -62,6 +62,12 @@ test "a credential that comes back as a number or as a document is hidden" {
         assert "$n: ${h.said.object()}" == "$n: ${Option.Some("{\"evidence\":{\"n\":\"[redacted]\",\"size\":48271593,\"e\":4.827e3}}")}"
         assert h.found.len() == 1 && !h.spoiled
     }
+    // By their digits too, where the value alone is too common to count or is one end of the number.
+    let small = Redactor.new([("CODE", "1234.5678901"), ("ZEROS", "00000012"), ("LIST", "[       ]"), ("KEY", "0x5b8d80fe21"), ("TINY", "0.012345678")])
+    for c in [("1.2345678901e3", "CODE"), ("71234.5678901e0", "CODE"), ("393216065057", "KEY"), ("3.93216065057e11", "KEY"), ("1.2345678e-2", "TINY")] {
+        assert "${c.0} ${said.hear("{\"n\":${c.0}}", small).found}" == "${c.0} [${c.1}]"
+    }
+    for line in ["{\"n\":12,\"m\":1.2e1,\"l\":[],\"o\":12345678901,\"p\":1.2345678901e999999999999999999999}"] { assert said.hear(line, small).said.object() == .Some(line.clone()) }
     for d in [KEY_FILE.clone(), "{\"n\":[1.0,null,true],\"key\":\"fixture-only-inner-value\",\"type\":\"\\u0064ummy\"}", "{ \"key\" :\t\"fixture-only-inner-value\" , \"type\" : \"dummy\", \"n\":[ 1e0 ,null, true ] }"] {
         let h = said.hear("{\"a\":$d,\"b\":[$d],\"c\":${std.json.encode(d)}}", r)
         assert h.said.object() == .Some("{\"a\":\"[redacted]\",\"b\":[\"[redacted]\"],\"c\":\"[redacted]\"}") && h.found == ["ACCOUNT"]
@@ -70,7 +76,7 @@ test "a credential that comes back as a number or as a document is hidden" {
         assert whole.said == .Rubbish && whole.spoiled && whole.found == ["ACCOUNT"]
     }
     // Another document is not touched, however much of it is the same.
-    for other in ["{\"type\":\"dummy\"}", "{\"type\":\"dummy\",\"key\":\"fixture-only-inner-value\",\"n\":[1,null]}", "{\"type\":\"dummy\",\"key\":\"other\",\"n\":[1,null,true]}", "{\"type\":\"dummy\",\"key\":\"fixture-only-inner-value\",\"n\":[1,null,true],\"more\":1}", "[]", "{}", "[1,null,true]"] {
+    for other in ["{\"type\":\"dummy\"}", "{\"type\":\"dummy\",\"key\":\"fixture-only-inner-value\",\"n\":[1,null]}", "{\"type\":\"dummy\",\"key\":\"other\",\"n\":[1,null,true]}", "{\"type\":\"dummy\",\"key\":\"fixture-only-inner-value\",\"n\":[1,null,true],\"more\":1}", "[]", "{}", "[1,null,true]", "{\"type\":\"dummy\";\"key\":1}".replace(";", ",")] {
         let h = said.hear("{\"a\":$other}", r)
         assert h.said.object() == .Some("{\"a\":$other}") && h.found.is_empty()
     }

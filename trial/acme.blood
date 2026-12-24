@@ -118,6 +118,8 @@ pub fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fai
     }
     if !controls.says.is_empty() {
         std.sys.Stdio.eprintln("the step says ${controls.says.replace(",", ",\n  ").replace("{", "{\n  ")}")
+        // The last line has no end.
+        let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str("and last ${std.sys.Env.var("ACME_TOKEN") ?? ""}"))
         more = ",\"heard\":${controls.says}"
         add_line("given.log", std.text.from_utf8_lossy(text))?
     }

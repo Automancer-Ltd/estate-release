@@ -24,7 +24,7 @@ pub struct Project { dir: str, machine: Machine, program: Vec<str>, github: bool
 /// What one command did.
 pub struct Ran { code: u8, line: str }
 
-priv const STEPS: [str; 7] = ["identify", "plan", "migrate", "upload", "read_live", "verify", "rollback"]
+pub const STEPS: [str; 7] = ["identify", "plan", "migrate", "upload", "read_live", "verify", "rollback"]
 
 /// `release` is laid over the project's release block, key by key, as JSON.
 pub fn Project.make(m: Machine, name: str, program: Vec<str>, github: bool, release: str, whole: str) -> Project needs { Outside } fails { std.sys.IoError } {
