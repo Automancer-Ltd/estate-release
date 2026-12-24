@@ -22,7 +22,7 @@ pub fn Meaning.of(value: str) -> Meaning {
         let n: Option<u64> = try { std.num.parse_u64_radix(trimmed[2..trimmed.len()].clone(), 16)? }
         if n is .Some(whole) { .Some(whole.to_f64()) } else { .None }
     } else { try { std.num.parse_f64(trimmed)? } }
-    let parsed: Option<std.json.Value> = try { std.json.Value.parse(value)? }
+    let parsed = json_in(value)
     Meaning {
         number
         document: if parsed is .Some(v) && (v.is_object() || v.is_array()) && v.len() > 0 { .Some(v.clone()) } else { .None }

@@ -366,7 +366,7 @@ in both directions.
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115, two of them on purpose different |
 | P6 | Properties: no listed value survives in any form, split at any byte. 288 spellings of 8 values, written by Python, Node, jq, Perl and OpenSSL. Numbers that were rounded or have an exponent. Key files in other layouts, cut at every byte. Values of several lines, longer than what is held back, and across the cut in a very long line | None shown |
-| Each part is used | `trial front`: 25 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 25 of 25 |
+| Each part is used | `trial front`: 26 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 26 of 26 |
 | P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 115 of 115 |
 | D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.13 can leave, each resumed | Same bytes; each taken up, none writes on what it has not read |
 
@@ -419,6 +419,7 @@ one at a time, and at least one trial of that program had to say so by its own m
 | The keeper's own look at the intent | `kill`: "a keeper without a saved record", "a keeper whose intent was saved with another limit" |
 | Cleaning the answers | `front`: eight credentials in every spelling, and "a credential comes back as a number"; two scenarios |
 | The letters of a private key, or the texts of a listed document | `front`: "a private key in every layout", for the key and for its file; "a listed document with odd names" |
+| Settings, and parts that look random | `front`: "a secret alone, listed in settings, an address or a damaged document" |
 | Keeping the form of an answer: the names of the protocol, or a commit | `front`: "listed values that are pieces of an answer" |
 | Cleaning stderr, and its last line without an end | The same trials of `front` |
 | Binding a rehearsal to the system, the checkout or the steps: each, and all | `front`: "a rehearsal of another checkout, system or step does not count" |
@@ -494,7 +495,7 @@ proof is skipped if it has already passed for exactly the code it protects.
 | Model of the writes (`@tag("model")`) | P1, P5 and an end by name, in any order of events | When its code changed | Yes | Yes |
 | Model of the journey | P2, P4 | Always | Yes | Yes |
 | `trial check`, 115 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
-| `trial front`, 25 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
+| `trial front`, 26 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
 | `trial kill`, 65 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
 | The action, in the job `self-test` | W2, W3 | When its code changed | No, only GitHub can | |
 | Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Always | Yes | Yes |

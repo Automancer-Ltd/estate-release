@@ -189,17 +189,21 @@ test "a secret alone is hidden wherever it was in the listed value" {
         "{\"region\":\"$t\"}", "{\"type\":[\"$t\"]}", "{\"type\":{\"type\":\"$t\"}}", "{\"type\":{\"x\":\"$t\"}}", "{\"$t\":true}", "[\"$t\"]", "\"$t\"", "'$t'"
         // In an address, with its scheme or without, and as a password.
         "{\"token_uri\":\"hooks.example/T0/B0/$t\"}", "{\"token_uri\":\"https://hooks.example/T0/B0/$t\"}", "{\"x\":\"https://hooks.example/?a=b&code=$t#c\"}", "https://hooks.example/$t", "https://hooks.example/$t?a=b", "https://hooks.example/?a=b&c=$t"
-        "{\"client_id\":\"https://a.example,https://u:$t@b.example\"}", "postgres://u:$t@db.example/main", "{\"x\":\"amqp://u:$t@b.example/v\"}"
+        "{\"client_id\":\"https://a.example,https://u:$t@b.example\"}", "postgres://u:$t@db.example/main", "{\"client_id\":\"https://hooks.example/$t\"}", "{\"x\":\"amqp://u:$t@b.example/v\"}"
         // In a document that is damaged, or one of several.
         "\u{FEFF}{\"x\":\"$t\"}", "{\"x\":\"$t\",}", "{\"x\":[\"$t\", ], }", "{\"x\":\"$t\"}\n{\"x\":\"b\"}", "{\"x\":\"$t\"},", "{x:\"$t\"}", "{\"x\":\"$t\"", "{\"a\":\"{\\\"x\\\":\\\"$t\\\"}\"}", "\"{\\\"x\\\":\\\"$t\\\"}\""
         // In settings.
-        "A=1\nTOKEN=$t\n", "export TOKEN='$t'", "TOKEN=\"$t\"\r\nA=1", "a: 1\ntoken: $t\n", "a:\n  - token: \"$t\" # made up\n", "list:\n  - $t\n", "Endpoint=sb://b.example/;Key=$t;x=1", "machine b.example login u password $t", "db.example:5432:main:u:$t", "a: 1\ntoken: |\n  $t\n"
+        "A=1\nTOKEN=$t\n", "export TOKEN='$t'", "TOKEN=\"$t\"\r\nA=1", "a: 1\ntoken: $t\n", "a:\n  - token: \"$t\" # made up\n", "list:\n  - $t\n", "Endpoint=sb://b.example/;Key=$t;x=1", "machine b.example login u password $t", "db.example:5432:main:u:$t", "TOKEN=made.$t.up", "a: 1\ntoken: |\n  $t\n"
     ] {
         let r = Redactor.new([("LISTED", listed.clone())])
         assert "$listed: ${r.clean("see $t.").text}" == "$listed: see [redacted]."
     }
+    // A number in a damaged document, and a document that comes back in another layout although its comma was
+    // one too many or it was a text in another one.
+    assert Redactor.new([("DOC", "{\"n\":4711081547110815,}")]).clean("see 4711081547110815.").text == "see [redacted]."
+    for listed in ["{\"a\":\"short\",\"b\":[1,2],}", "{\"text\":\"{\\\"a\\\":\\\"short\\\",\\\"b\\\":[1,2]}\"}"] { assert Redactor.new([("DOC", listed.clone())]).clean("see { \"b\": [1, 2], \"a\": \"short\" }.").text == "see [redacted]." }
     // A password that is a word, or that has what an address is made of in it.
-    for c in [("https://u:made/up,pass@b.example/x", "made/up,pass"), ("https://u:made%2Fup%21@b.example", "made/up!"), ("TOKEN=made-up-words", "made-up-words"), ("token: \"made, up words\"", "made, up words"), ("A=x;Password=made up words;B=y", "made up words")] {
+    for c in [("https://u:made/up,pass@b.example/x", "made/up,pass"), ("https://u:made%2Fup%21@b.example", "made/up!"), ("TOKEN=made-up-words", "made-up-words"), ("token: \"made, up words\"", "made, up words"), ("A=x;Password=made up words;B=y", "made up words"), ("list:\n  - made-up-words\n", "made-up-words"), ("token: made-up-words # why", "made-up-words")] {
         assert "${c.0}: ${Redactor.new([("LISTED", c.0.clone())]).clean("see ${c.1}.").text}" == "${c.0}: see [redacted]."
     }
 }

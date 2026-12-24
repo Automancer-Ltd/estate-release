@@ -38,9 +38,7 @@ pub fn Redactor.new(listed: Vec<(str, str)>) -> Redactor {
         if (json_in(unpacked) is .Some(d) && (d.is_object() || d.is_array())) || unpacked.contains("-----BEGIN ") { values = [v.1.clone(), unpacked] }
         for value in values {
             let document = json_in(value)
-            let means = Meaning.of(value)
-            if document is .Some(d) && (d.is_object() || d.is_array()) && d.len() > 0 { means.document = .Some(d.clone()) }
-            secrets.push(Secret { name: v.0.clone(), value: value.clone(), means, body: .None })
+            secrets.push(Secret { name: v.0.clone(), value: value.clone(), means: Meaning.of(value), body: .None })
             for part in secrets_of(value) {
                 if part.len() >= SHORTEST { secrets.push(Secret { name: v.0.clone(), means: Meaning.of(part), value: part.clone(), body: .None }) }
             }
