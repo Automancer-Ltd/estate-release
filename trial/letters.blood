@@ -14,7 +14,7 @@ priv fn letters() -> Vec<str> {
 priv const DOCUMENTED: [u8; 8] = [0, 1, 2, 3, 4, 5, 10, 75]
 
 /// Every step says the letter on stderr, around a header, a credential and an address, and in its answer.
-priv const SAYS_IT: str = "#!/bin/sh\nL=$$(printf 'LETTER')\nprintf '%sone%stwo%s Authorization: x%sy\\nMADE%sUPkey7Zq81xWv https://u:%spass@h/%s\\n\"Authorization\" : \"%s\"%s' \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" >&2\nsaid=$$('ME' step STEP \"$$1\"); code=$$?\nprintf '%s\\n' \"$$said\" | LC_ALL=C sed \"s/UNUSUAL/$$L/g; s/provider-error/provider$${L}error/; s/release rehearse/ask $$L/\"\nexit $$code\n"
+priv const SAYS_IT: str = "#!/bin/sh\nL=$$(printf 'LETTER')\nprintf '%sone%stwo%s Authorization: x%sy\\nMADE%sUPkey7Zq81xWv https://u:%spass@h/%s\\n\"Authorization\" : \"%s\"%s' \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" >&2\nsaid=$$('ME' step STEP \"$$1\" 2> /dev/null); code=$$?\nprintf '%s\\n' \"$$said\" | LC_ALL=C sed \"s/UNUSUAL/$$L/g; s/provider-error/provider$${L}error/; s/release rehearse/ask $$L/\"\nexit $$code\n"
 
 /// Starts the program with the letter in a listed variable and wherever an argument has the word for it.
 priv const WITH_IT: str = "L=$$(printf 'LETTER'); export ACME_TOKEN=\"MADE$${L}UPkey7Zq81xWv\"; n=$$#; while [ $$n -gt 0 ]; do a=$$1; shift; case \"$$a\" in *UNUSUAL*) a=\"$${a%UNUSUAL}$$L\" ;; esac; set -- \"$$@\" \"$$a\"; n=$$((n - 1)); done; exec \"$$@\""

@@ -76,8 +76,8 @@ the release ID from the ship step's `json` output. See
 | `release ship [--detach] [--instruction-ref REF --instruction-at TIME]` | Probes the route or uses a fresh rehearsal. Checks the saved plan and refreshes the rollback point before writes. Returns once the expected versions are live. |
 | `release status [ID \| --route ROUTE] [--wait SECONDS]` | Reads a saved release. Without an argument it reads the latest record for the configured route. |
 | `release resume ID [--detach]` | Continues from the saved checkpoint. A writing step starts with `check` again. If the checkpoint is `prepared`, it refreshes the plan and rollback point. |
-| `release supersede ID` | Frees the route from a failed write that a newer release has overtaken. Only a conclusive failure at `migrating`, `uploading`, `promoting` or `rollingBack` that is the latest writer qualifies, and only when every service `read_live` reports now serves a strict descendant of the failed commit (`git merge-base --is-ancestor`, run in the checkout). A write still running, crashed, held, temporary or with an uncertain dispatch is refused, so it keeps blocking `ship`. The record, its dispatch files and logs are kept; it gains `context.supersededBy`, and `resume`, `rollback` and `verify` on it are refused as `release-superseded`. Status on it reports reason `superseded`, `retrySafe: false` and next `release ship`. The checkout may be on any commit. It never writes to the provider. |
-| `release rollback [ID] [--detach] [--take-away DEPLOYMENT]` | Restores the rollback point for the most recently started deployment. It first reads what is live. If somebody else has deployed since, it changes nothing, holds the release with `live-version-changed-elsewhere` and says what is live; name that deployment with `--take-away` to replace it. It reports success only once `read_live` shows that the old version is back: see [Going back](#what-counts-as-back). |
+| `release supersede ID` | Frees the route from a failed write that a newer release has overtaken. Only a conclusive failure at `migrating`, `uploading`, `promoting` or `rollingBack` that is the latest writer qualifies, and only when every service `read_live` reports now serves a strict descendant of the failed commit (`git merge-base --is-ancestor`, run in the checkout). After a rollback that has ended and left something live, what is live may be anything, as long as the checkout is on a commit that descends from the failed one: so a mended release can go over it. A write still running, crashed, held, temporary or with an uncertain dispatch is refused, so it keeps blocking `ship`. The record, its dispatch files and logs are kept; it gains `context.supersededBy`, and `resume`, `rollback` and `verify` on it are refused as `release-superseded`. Status on it reports reason `superseded`, `retrySafe: false` and next `release ship`. The checkout may be on any commit. It never writes to the provider. |
+| `release rollback [ID] [--detach] [--take-away DEPLOYMENT]` | Restores the rollback point for the most recently started deployment. It first reads what is live. If it would take away what somebody else deployed, it changes nothing, stops with `live-version-changed-elsewhere` and says what is live; name that deployment with `--take-away` to replace it. The release is held then, or `rollbackFailed` if it never got to live and something of it still is. It reports success only once `read_live` shows that the old version is back: see [Going back](#what-counts-as-back). |
 | `release verify ID` | Runs post-deploy checks. `verified` says how those went, and not whose version is live by now. Measured failure triggers rollback while this release still owns the route. An unknown result holds the release. A version that somebody else made live is left alone in the same way. |
 
 Every command accepts `--env NAME`. When a rollback hits its wait deadline or
@@ -91,23 +91,32 @@ once more before they write.
 
 #### What counts as back
 
-A commit does not say which deployment is live: a change of settings only has the commit that was live before. So the
-machine compares the deployment as well. When the `rollback` step says that it is done, `read_live` is asked, again and
-again until the wait for the phase is over:
+A rollback undoes what this release did, and nothing else. For each service it knows four things: what was live before,
+what this release deployed, what is live now, and what it does not know. What this release deployed is what the answer of its
+`upload` names. Only if that answer never came, a deployment of its commit that appeared since is taken to be its own, and
+stderr says that this is a conclusion. When the `rollback` step says that it is done, `read_live` is asked, again and again until
+the wait for the phase is over. A commit does not say which deployment is live, so the deployment is compared as well:
 
 | `read_live` shows | The release ends as |
 | --- | --- |
-| The deployment that was live before | `rolledBack` |
+| The deployment that was live before, or none where there was none | `rolledBack` |
 | Another deployment of the old commit, because the provider deploys again to go back | `rolledBack`, and stderr names what is live |
 | The same, but the release had that very commit too | `rolledBack`, and stderr says that nobody can tell from this whether the old settings are back |
-| The deployment that was to be taken away, another commit, or a service missing | `rollbackFailed`, exit 4, reason `still-live-after-rollback: SERVICE=COMMIT (DEPLOYMENT)` |
+| Somebody else's version, where nothing was before this release | `rolledBack`, and stderr names what is live |
+| Somebody else's version in place of the old one, and nothing of this release anywhere | `held`, exit 3, reason `live-version-changed-elsewhere: SERVICE=COMMIT (DEPLOYMENT)`. The next `release ship` goes over it |
+| What this release deployed, at any service, or an old service missing | `rollbackFailed`, exit 4, reason `still-live-after-rollback: SERVICE=COMMIT (DEPLOYMENT)` |
 | Nothing: the step fails or never answers | `rollbackFailed`, exit 75, reason `live-state-unreadable`. Nobody knows what is live |
 
+A service that this release never touched may change as it likes: it is neither named nor judged.
+
 **What your own script should do with `rollbackFailed`:** treat it as "the bad version may still be live", and call a person.
-With exit 75, `release resume ID` asks once more. With exit 4 the `rollback` step has said that it was done and it was not,
-so asking again gives the same answer. Look at the provider, mend the step so that its `check` compares deployments, and
-then run `release resume ID`. A step's file may be changed for that at any time: the way back is checked as it is now, and
-never refused because it is not the one that was rehearsed.
+With exit 75, `release resume ID` asks once more. With exit 4 there are two ways on, and `next` names both:
+
+- **Mend it and ask again.** Take the service away at the provider, or mend the `rollback` step so that its `check` compares
+  deployments. Then run `release resume ID`. A step's file may be changed for that at any time: the way back is checked as it
+  is now, and never refused because it is not the one that was rehearsed.
+- **Ship over it,** for instance if the provider cannot remove a service. Check out a mended commit that descends from this
+  one, with its history, run `release supersede ID`, and then `release ship`.
 
 Pass the original request timestamp as ISO 8601 with a timezone if queue time
 should count. Otherwise the clock starts when `ship` starts. `toLiveMs` stops
@@ -120,7 +129,8 @@ towards the time to live.
 
 A rehearsal counts for the running system, the checkout and the step files it was made with. If one of
 them has changed, `ship` and `resume` rehearse again. If a step file changes while a command runs, no forward write is made
-with it: the command ends as `step-changed` with exit 10, and `release resume ID` rehearses it first. They do not look into scripts or tools that a step
+with it: the command ends as `step-changed` with exit 10, and `release resume ID` rehearses it first, also after the first
+write. A step whose file cannot be read counts as not known, and only that one. They do not look into scripts or tools that a step
 calls in turn: after changing one of those, run `release rehearse` again. `rehearsal_max_age_seconds` is
 the limit for what nobody notices.
 
@@ -157,7 +167,7 @@ directory with mode `0600`. The usual journal locks still apply.
 | 0 | The command reached its goal. |
 | 1 | A named step failed. Fix it and resume. |
 | 2 | Verification measured a failure and rollback succeeded. |
-| 3 | Verification held the release. |
+| 3 | The release is held: verification was not certain, or somebody else's version is live. |
 | 4 | Rollback had a named failure, refused, did not match its saved rollback point, or the bad version is still live. |
 | 5 | The machine or a named step crashed. |
 | 10 | The command or step refused. Read `reason` and run the command in `next`. |
@@ -625,8 +635,9 @@ wait out the step's time limit first.
 The program is written in [Blood](https://blood-lang.org) and pinned to one compiler in `workspace.blood`.
 
 - **Before a push, run this one command.** It builds the program and runs every trial of it, in under
-  two minutes: `blood build trial.main --dev -o dist/trial && dist/trial prove`. A new clone first needs
-  `blood pkg fetch`, once. A pull request runs only `dist/trial quick`: the checks, all tests and one release.
+  four minutes: `blood build trial.main --dev -o dist/trial && dist/trial prove`. A new clone first needs
+  `blood pkg fetch`, once. What a commit needs before it is merged is the shorter line in [.proved](.proved): the checks, all
+  tests, one release and a scan for secrets.
 - **Before a release, run the long proof** with the last published `release.mjs`:
   `dist/trial prove --old release.mjs --mistakes 1/1`. It also mixes the two versions and plants every known mistake, which
   takes one machine a night; `--mistakes 3/24` does the third of 24 shares.
@@ -648,6 +659,11 @@ The program is written in [Blood](https://blood-lang.org) and pinned to one comp
 - `dist/trial front "$PWD/dist/release"` tries what only counts when the built program uses it: credentials in every
   spelling (it needs `jq`), damaged journals, an approval that is withdrawn or a record that is saved by somebody else in
   the middle of a release, a journal restored through `curl`, and publishing with real `git`.
+- `dist/trial beside "$PWD/dist/release"` plays 1,392 rollbacks with several services, in which somebody else deploys at every
+  moment and uploads go unconfirmed. It compares each answer with what v1.3.14 gave ([beside.jsonl](contract/beside.jsonl)),
+  and each difference needs its reason in [beside-why.json](contract/beside-why.json).
+- `dist/trial secrets` looks for credentials in every commit, with a pinned `gitleaks`. In a copy without history it fetches
+  the published one, and it fails if there is nothing to scan.
 - `dist/trial kill "$PWD/dist/release"` kills real releases, keepers and steps at every stage and carries them on. Add
   `-- node /path/to/v1.3.8/release.mjs` to carry them on with another version.
 

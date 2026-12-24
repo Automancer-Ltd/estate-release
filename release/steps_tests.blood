@@ -135,3 +135,19 @@ test "a step sees the documented names and the listed ones, and every listed val
     let (in_fleet, hidden_here) = seen("fleet")
     assert in_fleet == sorted("$EVERYWHERE $FLEET_ONLY LISTED PRE_ONE GIT_CONFIG_PARAMETERS") && hidden_here == ["GIT_CONFIG_PARAMETERS", "LISTED", "PRE_ONE"]
 }
+
+test "a listed value with bytes that are no letter reaches the step, and is hidden" {
+    provide { std.sys.Env.Test } {
+        let c = (Deploy.parse(DEPLOY) ?? fail NotFound {}).release ?? fail NotFound {}
+        c.pass_env = ["ACME_KEY"]
+        std.sys.Env.TestControl.set_bytes("ACME_KEY", std.bytes.of_str("MADEUP\u{E9}key"))?
+        let whole = StepEnvironment.read(c)
+        assert whole.entries == ["ACME_KEY=MADEUP\u{E9}key"]
+        // As Latin-1 has the same letter, which is one byte that UTF-8 does not know.
+        std.sys.Env.TestControl.set_bytes("ACME_KEY", ['M', 'A', 'D', 'E', 'U', 'P', 0xE9, 'k', 'e', 'y'])?
+        let e = StepEnvironment.read(c)
+        assert e.entries == ["ACME_KEY=MADEUP\u{FFFD}key"] && e.hidden == ["ACME_KEY"] && variable("ACME_KEY") == .Some("MADEUP\u{FFFD}key") && variable("OTHER") is .None
+        let s = Redactor.Stream.new()
+        assert s.push(e.redactor(), [' ', 'M', 'A', 'D', 'E', 'U', 'P', 0xE9, 'k', 'e', 'y', '\n']) == " [redacted]\n"
+    }
+}

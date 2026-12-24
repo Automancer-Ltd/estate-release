@@ -61,6 +61,18 @@ priv const FLEET: [str; 6] = [
     "LANE_MACHINE_HOME", "LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS", "LANE_MACHINE_XDG_RUNTIME_DIR"
 ]
 
+/// Every variable, as text. One whose value has bytes that are no letter is there as well, with `U+FFFD` for them,
+/// as Node has it and as a step's output is read. `Env.vars` would leave it out: then the step would miss it, and
+/// nobody would hide it.
+pub fn variables() -> Vec<(str, str)> needs { std.sys.Env } {
+    [(std.text.from_utf8_lossy(e.key), std.text.from_utf8_lossy(e.value)) for e in std.sys.Env.vars_bytes()]
+}
+
+/// One variable, in the same way.
+pub fn variable(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_bytes(name) is .Some(value) { .Some(std.text.from_utf8_lossy(value)) } else { .None }
+}
+
 pub fn StepEnvironment.read(c: Config) -> StepEnvironment needs { std.sys.Env } {
     let plain: Vec<str> = ["GITHUB_WORKSPACE"]
     for n in ALWAYS { plain.push(n.clone()) }
@@ -73,7 +85,7 @@ pub fn StepEnvironment.read(c: Config) -> StepEnvironment needs { std.sys.Env } 
         prefixes = c.pass_env_prefixes.clone()
     }
     let out = StepEnvironment { entries: [], hidden: [] }
-    for v in std.sys.Env.vars() {
+    for v in variables() {
         let is_plain = plain.contains(v.0)
         let is_listed = listed.contains(v.0) || prefixes.any({ p => v.0.starts_with(p) })
         if is_plain || is_listed { out.entries.push("${v.0}=${v.1}") }

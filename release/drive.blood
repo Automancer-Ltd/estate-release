@@ -465,7 +465,10 @@ priv fn Site.look_outside(s: Site, mut r: Record, by: u64) -> Result<(), Stop> n
     }
     let seen = std.text.join(["${f.0} runs ${f.1.deployment} (commit ${f.1.commit})" for f in foreign], ", ")
     let names = std.text.join(["--take-away ${shell_word(f.1.deployment)}" for f in foreign], " ")
-    .Err(.Outside { reason: "live-version-changed-elsewhere: ${name_all(foreign)}", next: "$seen, which this release did not deploy. Nothing was changed. To take it away all the same: release rollback ${r.id} $names" })
+    let reason = "live-version-changed-elsewhere: ${name_all(foreign)}"
+    let next = "$seen, which this release did not deploy. Nothing was changed. To take it away all the same: release rollback ${r.id} $names"
+    // Where nothing of this release is live, no rollback has failed, and nobody has to wait for one.
+    .Err(if r.taken_back(live) is .Not { .. } { .Outside { reason, next } } else { .Replaced { reason, next } })
 }
 
 /// Asks what is live once the step has said that the release is taken back, and believes only that. A

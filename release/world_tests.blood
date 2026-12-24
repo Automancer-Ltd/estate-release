@@ -1803,7 +1803,7 @@ test "a rollback takes away only what this release deployed, or what the command
     }
 }
 
-test "a rollback that is written again looks again, and one that has written is no longer held" {
+test "a rollback that is written again looks again, and holds nobody up where nothing of the release is live" {
     provide { World } {
         set_up()?
         allow("\"rollback\":9")?
@@ -1815,7 +1815,7 @@ test "a rollback that is written again looks again, and one that has written is 
         Acme.set("says live ${services(commit_named(3), "theirs")}")
         std.sys.Clock.TestControl.advance(std.time.seconds(300))
         let a = command(["resume", id.clone()])
-        assert "${a.code} ${a.output.state} ${a.output.reason ?? ""}" == "4 rollbackFailed live-version-changed-elsewhere: web=${commit_named(3)} (theirs)" && Acme.look().writes == ["migrate", "upload", "rollback"]
+        assert "${a.code} ${a.output.state} ${a.output.reason ?? ""}" == "3 held live-version-changed-elsewhere: web=${commit_named(3)} (theirs)" && Acme.look().writes == ["migrate", "upload", "rollback"]
     }
 }
 

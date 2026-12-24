@@ -15,10 +15,12 @@ well. One line is left, with its reason: how deep JSON may be nested.
 | `ship` | Same. The approval is read once more right before the first write | Better | `front`: "an approval is withdrawn" |
 | `resume ID` | Same. Before the first write it also rehearses again if the system, the checkout or a step's file has changed | Better | `front`: "a rehearsal of another checkout"; `check`: "migration: crash, then mended" |
 | `verify ID` | Same. A failed check does not take away a version that somebody else made live | Same | `check`: "a newer release takes over"; `front`: "somebody else's version is live" |
-| `rollback [ID]` | Same. It looks at what is live first. If that is somebody else's, the reason is the same (`live-version-changed-elsewhere: ...`), but the release is held (exit 3) and can be verified or rolled back later; there it is `rollbackFailed` (exit 4) for good | Better | `front`: "somebody else's version is live" |
+| `rollback [ID]` | Same. It looks at what is live first, as there, and once more right before the write. If it would take away somebody else's version, the reason is the same (`live-version-changed-elsewhere: ...`) and names only that version. The release is held (exit 3), holds up nobody, and can go on later; there it is `rollbackFailed` (exit 4), and refuses every new release. It is that here as well only while something of a release that never got to live is still there | Better | `beside`; `front`: "somebody else's version is live" |
+| A rollback after an upload that nobody confirmed stops, because it takes its own deployment for somebody else's | Its own is what its upload named, or what appeared since, and is taken back | Better | `beside`: "upload named", "upload silent" |
+| Somebody else deploys while a rollback runs: `rolledBack`, and that version may be gone | Named, and never taken away without being asked | Better | `beside`: "asking to go back", "going back" |
 | A rollback is `rolledBack` as soon as the step says so and names the old commits, whatever is live | Only if `read_live` shows it, by commit and by deployment. Otherwise `rollbackFailed`: exit 4 with `still-live-after-rollback`, or exit 75 with `live-state-unreadable`. A project whose `rollback` says done too early gets this where it got `rolledBack` | Different on purpose | `front`: "a change of settings only"; README, "What counts as back" |
 | A release of the commit that is live already, as for a change of settings, and its rollback | Same | Same | `check`: "the same commit again, ..."; `kill`: "the same commit again", also with v1.3.14 first and second |
-| A step file that changes between its rehearsal and the write does the write | Refused as `step-changed`, exit 10; `resume` rehearses it. A `rollback` is checked again and goes on | Better | Test "what writes is what was rehearsed" |
+| A step file that changes between its rehearsal and the write does the write | Refused as `step-changed`, exit 10; `resume` rehearses it before it writes, also after the first write. A `rollback` is checked again and goes on, and one whose file is missing for a moment is looked for again | Better | Test "what writes is what was rehearsed" |
 | None | `rollback ID --take-away DEPLOYMENT`: replaces somebody else's version, by name | Better | `front`: "somebody else's version is live" |
 | `--env NAME`, `--route`, `--wait SECONDS`, `--instruction-ref`, `--instruction-at`, `--detach` | Same | Same | `check`: "options in any order", "one environment, named", "instruction reference and time", "fleet: detached ship" |
 | `--wait` with a whole number of up to 9007199254740991 seconds; more is refused | Same (`trial front`) | Same | `front`: "the longest wait there is" |
@@ -119,14 +121,14 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 | v1.3.14 | 1.4.0 | | Reached by |
 |---|---|---|---|
-| Its nine inputs | Same | Same | the jobs `check`, `candidate-ship`, `candidate-continue` |
+| Its nine inputs | Same | Same | the jobs `action-ship`, `action-continue` |
 | Outputs `json`, `exit-code` | Same | Same | `front`: "the action goes on" |
 | Restoring a journal has no time limit of its own | It ends after five minutes in all, and says why | Better | Test "taking a journal over ends after five minutes" |
-| Restores the newest record of a run: `live` for `verify`, `failed` for `resume` and `rollback` | Any state that the command can start from. It never deletes or replaces a newer record that is already there, and says why it found none | Better | `front`: "the action goes on"; the job `candidate-continue` |
-| Uploads the journal under a name of its own, and tries again | Same, with the order of writers | Same | the jobs `candidate-ship` and `candidate-continue` |
+| Restores the newest record of a run: `live` for `verify`, `failed` for `resume` and `rollback` | Any state that the command can start from. It never deletes or replaces a newer record that is already there, and says why it found none | Better | `front`: "the action goes on"; the job `action-continue` |
+| Uploads the journal under a name of its own, and tries again | Same, with the order of writers | Same | the jobs `action-ship` and `action-continue` |
 | A journal that is missing where one should be: the upload only warns, and the job stays green | The program says so on stderr and exits 5, or with its own code, and the upload fails. A `plan`, or a release refused before it had a journal, uploads nothing and fails nothing | Better | `front`: "the action goes on"; test "an upload is asked for only if" |
 | The runner's own `gh` reads the journal with the token | The runner's own `curl` does. The token is not in the list of processes and does not go to another host | Same | `front`: "the action goes on", which reads what `curl` was told |
-| Rights: `contents: read`, and `actions: read` to restore | Same | Same | the job `candidate-continue` |
+| Rights: `contents: read`, and `actions: read` to restore | Same | Same | the job `action-continue` |
 
 ## For maintainers
 
@@ -135,6 +137,6 @@ well. One line is left, with its reason: how deep JSON may be nested.
 | `node scripts/publish.ts SHA [--wait SECONDS]`, exits 0, 1, 75 | `trial publish SHA [--wait SECONDS]`, the same exits | Same | `front`: "a commit is published with real git" |
 | What is published is downloaded for the check into a new folder for each run | Same, so two runs at the same moment do not check each other's files | Same | `front`: "a commit is published with real git" |
 | A retry does not move `v1` again after a rollback, but for one case: the answer to the move was lost | Not in that case either, because the move and its receipt are one push (`trial front`, with real git) | Better | `front`: "a commit is published with real git" |
-| `candidate=SHA`: the action against a made-up project | On three platforms, with 118 scenarios and 81 kills, and the action across two jobs. `action_only=true` tries just the action | Better | itself |
-| A pull request: 3.6 job minutes in two jobs, with every test | One job, at most 2 job minutes: 62 to 99 s for its steps, measured in a container and not yet on GitHub. The long proof runs once before a release, and [DESIGN.md](DESIGN.md#where-each-proof-runs) says what a pull request no longer shows | Better | the job `check` |
+| `candidate=SHA`: the action against a made-up project | On three platforms, with 118 scenarios, 1,392 mixtures and 81 kills, and the action across two jobs. A tag needs such a run first | Better | itself |
+@CILINE@
 | `published=REF`, `expected=SHA` | Same inputs. It tries the published file itself, with every scenario, and never a local build (`release --fetch REF`) | Better | itself, once something of this version is published; until then `candidate-fetch` |

@@ -67,14 +67,14 @@ priv fn listen_as_told() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs,
 
 /// Runs one command and prints its one line.
 priv fn obey(argv: Vec<str>, folder: str) -> u8 needs { Working, Provenance, http.Client } {
-    let s = Session.start(argv, folder, std.path.join(folder, std.sys.Env.var("RELEASE_JOURNAL_DIR") ?? ".release-records"))
+    let s = Session.start(argv, folder, std.path.join(folder, variable("RELEASE_JOURNAL_DIR") ?? ".release-records"))
     let refused: Option<Refusal> = .None
     if s.worker is .None {
         match (try choose(argv, folder, s.journal)) {
             .Ok(.Stay) => (),
             .Ok(.Become { path, args }) => {
                 let env: Vec<str> = ["$CHOSEN=1", "ESTATE_RELEASE_LAUNCHER=2"]
-                for v in std.sys.Env.vars() { if v.0 != "ESTATE_RELEASE_LAUNCHER" && v.0 != "ESTATE_RELEASE_GH_TOKEN" { env.push("${v.0}=${v.1}") } }
+                for v in variables() { if v.0 != "ESTATE_RELEASE_LAUNCHER" && v.0 != "ESTATE_RELEASE_GH_TOKEN" { env.push("${v.0}=${v.1}") } }
                 keep.Keep.become(path, args, env)
                 refused = .Some(Refusal.new("cache-unavailable", "Make the estate-release cache executable and rerun release."))
             },
@@ -113,22 +113,22 @@ priv fn act(folder: str) -> u8 needs { Working, Api } {
 
 /// What this process knows before it reads anything.
 priv fn Session.start(argv: Vec<str>, folder: str, journal: str) -> Session needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let ack = std.sys.Env.var("ESTATE_RELEASE_CHILD_ACK")
+    let ack = variable("ESTATE_RELEASE_CHILD_ACK")
     let is_worker = ack is .Some(_) && argv.len() > 3 && argv[0] == "--release-worker"
     Session {
-        folder: folder.clone(), journal: Journal.at(journal, std.sys.Env.var("GITHUB_ACTIONS") == .Some("true"))
+        folder: folder.clone(), journal: Journal.at(journal, variable("GITHUB_ACTIONS") == .Some("true"))
         argv: if is_worker { argv.slice(3, argv.len()) } else { argv.clone() }
         worker: if is_worker { .Some(Worker { id: argv[1].clone(), seq: std.num.parse_u64(argv[2]) ?? 0 }) } else { .None }
-        started_at: Moment.now(), log: std.sys.Env.var("ESTATE_RELEASE_CHILD_LOG"), ack
-        outdated_launcher: std.sys.Env.var("ESTATE_RELEASE_OUTDATED") is .Some(_)
+        started_at: Moment.now(), log: variable("ESTATE_RELEASE_CHILD_LOG"), ack
+        outdated_launcher: variable("ESTATE_RELEASE_OUTDATED") is .Some(_)
         latest: .None, telling: .None, command: "unknown"
     }
 }
 
 /// Runs the command, unless the environment it was given makes no sense.
 priv fn Session.answer(mut s: Session) -> Answered needs { Working } {
-    let place = std.sys.Env.var("GITHUB_ACTIONS")
-    if !(place is .None | .Some("true") | .Some("false")) || std.sys.Env.var("RELEASE_JOURNAL_DIR") == .Some("") {
+    let place = variable("GITHUB_ACTIONS")
+    if !(place is .None | .Some("true") | .Some("false")) || variable("RELEASE_JOURNAL_DIR") == .Some("") {
         // Where this runs is not known then, so the result does not say that it is on GitHub.
         s.journal.github = false
         return s.refuse(Refusal.new("invalid-release-environment", "release status"))

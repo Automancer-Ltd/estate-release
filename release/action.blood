@@ -15,7 +15,7 @@ pub struct Inputs {
 }
 
 pub fn Inputs.read(folder: str) -> Inputs needs { std.sys.Env } {
-    let words: Vec<str> = [std.sys.Env.var("COMMAND") ?? ""]
+    let words: Vec<str> = [variable("COMMAND") ?? ""]
     let named = std.sys.Env.var_non_empty("RELEASE_ID")
     if named is .Some(id) { words.push(id.clone()) }
     let release: Option<str> = if named is .Some(id) && is_release_id(id) { .Some(id.clone()) } else { .None }
@@ -25,12 +25,12 @@ pub fn Inputs.read(folder: str) -> Inputs needs { std.sys.Env } {
             words.push(value)
         }
     }
-    let workspace = std.sys.Env.var("GITHUB_WORKSPACE") ?? folder.clone()
-    let chosen = std.sys.Env.var_non_empty("RECORD_DIRECTORY") ?? std.path.join(std.sys.Env.var("RUNNER_TEMP") ?? workspace.clone(), "estate-release-records")
+    let workspace = variable("GITHUB_WORKSPACE") ?? folder.clone()
+    let chosen = std.sys.Env.var_non_empty("RECORD_DIRECTORY") ?? std.path.join(variable("RUNNER_TEMP") ?? workspace.clone(), "estate-release-records")
     Inputs {
         words, journal: std.path.normalize(std.path.join(workspace, chosen)), release
-        run: std.sys.Env.var("RECORD_RUN_ID") ?? "", this_run: std.sys.Env.var("GITHUB_RUN_ID") ?? ""
-        repository: std.sys.Env.var("GITHUB_REPOSITORY") ?? "", outputs: std.sys.Env.var("GITHUB_OUTPUT") ?? ""
+        run: variable("RECORD_RUN_ID") ?? "", this_run: variable("GITHUB_RUN_ID") ?? ""
+        repository: variable("GITHUB_REPOSITORY") ?? "", outputs: variable("GITHUB_OUTPUT") ?? ""
     }
 }
 

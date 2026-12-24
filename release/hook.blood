@@ -20,7 +20,7 @@ pub struct Hook {
 pub fn Hook.listen(h: Hook) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let command = std.sys.command(h.words[0])
     for a in h.words.slice(1, h.words.len()) { std.sys.arg(mut command, a) }
-    let environment = StepEnvironment { entries: ["${v.0}=${v.1}" for v in std.sys.Env.vars()], hidden: h.hidden.clone() }
+    let environment = StepEnvironment { entries: ["${v.0}=${v.1}" for v in variables()], hidden: h.hidden.clone() }
     let redactor = environment.redactor()
     // Both of its outputs are one, as in a terminal, so that the lines stay in their order.
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: false }
@@ -58,7 +58,7 @@ priv fn Hook.keep(h: Hook, text: str) needs { std.sys.Fs } {
 
 /// From now on this process writes into its log and not to whoever started it. Its caller has made the log.
 pub fn write_to_log() needs { std.sys.Env, std.sys.Fs, keep.Keep } {
-    if std.sys.Env.var("ESTATE_RELEASE_CHILD_ACK") is .Some(_) && std.sys.Env.var("ESTATE_RELEASE_CHILD_LOG") is .Some(log) {
+    if variable("ESTATE_RELEASE_CHILD_ACK") is .Some(_) && variable("ESTATE_RELEASE_CHILD_LOG") is .Some(log) {
         let _: Option<()> = try {
             let fd = std.sys.Fs.open(log, .Append)?
             defer std.sys.Fs.close_quiet(move fd)

@@ -1,7 +1,9 @@
 # Estate Release
 
-Before a push, run every trial: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`. A pull request runs only
-`dist/trial quick`, so what you skip here may be noticed only before a release. A guard that you change or add needs its
+Before a push, run every trial: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`. GitHub runs nothing by
+itself, neither for a push nor for a pull request. What a commit needs before it is merged is the one line in `.proved`, run on a machine of our
+own from a clean copy of the pushed commit; the status `proved` on the commit says that it passed. It is the shorter proof, so what
+you skip here may be noticed only before a release. A guard that you change or add needs its
 mistake in `contract/mistakes.jsonl`. [README.md](README.md#develop) holds the step protocol and the single commands, and [DESIGN.md](docs/blood/DESIGN.md) says why a write is made the way it is.
 
 This is Blood, by Waseem's campaign, 23 Dec 2026. A line that asks for TypeScript here describes an earlier version.
@@ -15,6 +17,8 @@ The repository is public, so keep client details and credentials out of it.
 - Projects rely on `contract/`. `expected.jsonl` is what v1.3.5 answered, and v1.3.8 answers the same: a difference is a
   break, unless `contract/meant.json` says why it is meant.
 - A saved intent comes before its `do`, and evidence comes from the step's `check`. Resume depends on both.
+- What a rollback may take away, and what counts as taken back, is decided by one function, `whose` in `release/whose.blood`. Ask it, and
+  compare no commits or deployments anywhere else. `contract/beside.jsonl` holds what v1.3.14 answers in 1,392 mixtures.
 - Records stay readable by v1.3.5 throughout major version 1. New fields must be optional, and safe to lose.
 
 ## Production
@@ -24,15 +28,16 @@ Moving `v1` changes the production releases of every project that pins it. A mer
 
 ## Publish and move v1
 
-GitHub takes a merge to `main`, and a numbered tag, only after the jobs `check` and `self-test` have passed on that commit.
-Keep those two names. All the work is in `check`; `self-test` is always skipped, which GitHub counts as passed. The version is in the three `package.blood` files and in `VERSION`; a test holds them together.
+Nothing is tagged until a candidate with the same files has passed on macOS, Linux arm64 and Linux x86-64 on GitHub.
+`trial publish` looks for that run itself. It never looks at the status `proved`: whoever can write to the repository can write that
+word. The version is in the three `package.blood` files and in `VERSION`; a test holds them together.
 
 1. Raise the version, run the long proof ([README.md](README.md#develop)) and merge.
 2. Build and drive the merge commit on every platform, and use its action across two jobs:
    `gh workflow run ci.yml --ref main -f candidate=<full-sha>`. This run only reads: it holds no secret and cannot
    publish. A build that is broken on one platform is found here, before its number is used up.
-3. From a clean, current checkout: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial publish <full-sha>`. It waits
-   for `check` on that commit, pushes the numbered tag, checks what was published and who built it, writes
+3. From a clean, current checkout: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial publish <full-sha>`. It looks
+   for the run of step 2 on `main`, for a commit with exactly the same files, and if there is none it stops with the command that starts it. Then it pushes the numbered tag, checks what was published and who built it, writes
    the previous `v1` into the release notes, moves `v1` and runs the published check. Every step reads GitHub first, so
    after an interruption, or exit 75, run the same command again. Do not push a numbered tag by hand: its receipt,
    `refs/release/from/vX.Y.Z`, comes with it. If the command stops with exit 1 it names each reference, what it is and

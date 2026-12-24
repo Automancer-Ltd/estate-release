@@ -310,7 +310,7 @@ pub fn keep_watch(order: Order) needs { Steps, std.sys.Fs, std.sys.Env, std.sys.
     }
     save_progress(order.journal, order.call, .Running)?
 
-    let environment = StepEnvironment { entries: ["${v.0}=${v.1}" for v in std.sys.Env.vars()], hidden: order.hidden.clone() }
+    let environment = StepEnvironment { entries: ["${v.0}=${v.1}" for v in variables()], hidden: order.hidden.clone() }
     let ending = if order.digest.is_empty() || digest_of(std.path.join(order.checkout, order.program)) == order.digest {
         Steps.write(order, order.until.after(Moment.now()), environment, lock.borrow().raw_fd())
     } else {

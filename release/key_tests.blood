@@ -48,6 +48,7 @@ test "a private key is hidden however its lines are broken, joined, indented or 
         for width in [4u64, 5, 10, 16, 48, 64, 76, 200] { for before in ["", "  ", "\t"] {
             assert "$width: ${r.clean("a\n${broken(body, width, before)}\nb").text}" == "$width: a\n$before[redacted]\nb"
         } }
+        assert r.clean("key: ${broken(body, 12, "").replace("\n", "\r\n")}\r\nb").text == "key: [redacted]\r\nb"
         // With what puts it into a list, and alone.
         for text in [body.replace("=", ""), "[\"${broken(body, 64, "").replace("\n", "\", \"")}\"]", key.replace("\n", "\\n"), key.replace("\n", "\\\\n"), "x$key.y"] { assert !is_left(r.clean(text).text, body) && r.clean(text).found == ["KEY"] }
         assert r.clean("[\"${broken(body, 64, "").replace("\n", "\", \"")}\"]").text == "[\"[redacted]\"]"

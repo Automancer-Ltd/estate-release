@@ -54,8 +54,8 @@ pub layer Provenance.Live(move gh: str, move node: str): Provenance needs { std.
 /// Only one may be passed on: programs differ in which of two they take.
 priv fn gh_environment() -> Vec<str> needs { std.sys.Env } {
     let env: Vec<str> = ["GH_PROMPT_DISABLED=1"]
-    let own = std.sys.Env.var("ESTATE_RELEASE_GH_TOKEN")
-    for v in std.sys.Env.vars() { if !(v.0 == "GH_TOKEN" && own is .Some(_)) { env.push("${v.0}=${v.1}") } }
+    let own = variable("ESTATE_RELEASE_GH_TOKEN")
+    for v in variables() { if !(v.0 == "GH_TOKEN" && own is .Some(_)) { env.push("${v.0}=${v.1}") } }
     if own is .Some(t) { env.push("GH_TOKEN=$t") }
     env
 }
@@ -76,10 +76,10 @@ pub fn platform() -> str needs { std.sys.Env } {
 /// program to report, so that one place decides what a bad `deploy.json` means.
 pub fn choose(argv: Vec<str>, folder: str, journal: Journal) -> Choice
     needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refusal } {
-    if std.sys.Env.var(CHOSEN) is .Some(_) { return .Stay }
+    if variable(CHOSEN) is .Some(_) { return .Stay }
     let .Some(pin) = pin_for(argv, folder, journal) else { return .Stay }
     check_pin(pin)?
-    let cache = std.path.join(std.sys.Env.var("HOME") ?? "/", ".cache/estate-release")
+    let cache = std.path.join(variable("HOME") ?? "/", ".cache/estate-release")
     let tag = tag_for(pin, cache)?
     if tag == "v$VERSION" { return .Stay }
     let folder_of = "$cache/$tag"
@@ -103,7 +103,7 @@ pub fn fetch_published(pin: str) -> str needs { http.Client, Provenance, std.sys
     check_pin(pin)?
     let all = tags() catch { u => fail unavailable(u.told("the list of releases")) }
     let tag = if numbered(pin) is .Some(_) { pin.clone() } else { numbered_tag(all, pin) ?? fail unavailable("no published release is at $pin") }
-    let cache = std.path.join(std.sys.Env.var("HOME") ?? "/", ".cache/estate-release")
+    let cache = std.path.join(variable("HOME") ?? "/", ".cache/estate-release")
     for name in ["release", BRIDGE] { if is_kept("$cache/$tag", name) { return "$cache/$tag/$name" } }
     "$cache/$tag/${if get(tag, cache)? { "release" } else { BRIDGE }}"
 }

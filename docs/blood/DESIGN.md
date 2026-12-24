@@ -121,9 +121,15 @@ A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, whi
 - **After the first intent is saved** the old plan and the old rollback point stay, even if a new plan would need approval.
   From then on a write may have begun. If the program died in between, none has, but nobody can know that. Half a
   deployment is finished, or taken back to where it began.
+- **Only what this release did is undone.** For each service `whose` (`release/whose.blood`) compares four things: what was
+  live before, what this release deployed, what is live now, and what is not known. What it deployed is known only from the
+  answer of its own upload. Without such an answer a new deployment of its commit counts as its own, and stderr says that this is a
+  conclusion. Every permission to go back and every word about the end is read off that one function. A test walks through
+  all its combinations and holds them against a table that is written by hand.
 - **A rollback looks first.** Whatever it finds live it would replace, and the journal does not know who else deploys. A
   service may run the very deployment of the rollback point, or what this release deployed; anything else is somebody's, also
-  another deployment of the old commit, and the release is held and says what is live. If it cannot be read, it is held as
+  another deployment of the old commit, and the command stops and says what is live. Unless something of this release is still live
+  after an upload that nobody confirmed, the release is only held, and holds nobody up. If it cannot be read, it stops as
   well. `--take-away DEPLOYMENT` lets a person replace a version by its name. Whether anything has to be taken back is for the
   step's `check` to say: this look never overrules a `done:false`.
 - **What the tool says about the world comes from asking the provider after the act.** The step says that it is done, and then
@@ -133,10 +139,19 @@ A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, whi
   settings was "rolled back" without a write, while the version that had failed stayed live. v1.3.13 and v1.3.14 do this right. The
   comparison missed it because every scenario and every kill made a new commit for each release; three scenarios and 16 kills
   now release the same commit again, and every kill compares the end with what the provider serves.
+- **Neither the scenarios nor the kills saw five more faults of that kind,** because each had one service, nobody else who
+  deployed in the middle, and an upload that was confirmed or never landed. `trial beside` plays what they lacked, in every
+  mixture: six sets of services, somebody else deploying the commit from before, ours or a third one at five moments, uploads
+  that are confirmed, named or silent, and providers that point back, deploy again or say done too early. Each answer is held against what
+  v1.3.14 says and what the made-up provider then serves. In 86 of the 1,392, what v1.3.14 says or does is contradicted by the provider, and here in
+  none. Every difference has a written reason (`contract/beside-why.json`).
+- **There is always a way on.** A service that this release brought in and that is still live after the rollback is
+  `rollbackFailed`, which blocks the route. `next` names two ways out, and a test walks both: mend it and `resume`, or ship a
+  mended commit over it and `supersede`. The second one needs nothing removed.
 - **What writes is what was rehearsed.** The digest of the step files is taken once more right before each intent, and the
   keeper looks at its own program again before it starts it. A forward write is refused if anything differs from when the
-  command began. The way back is not: a person may be mending it while a bad version is live. If its file changed since the
-  `check`, it is checked once more and then taken, by hand and after a failed verification alike, because leaving the bad
+  command began, and `resume` tries the new file with `check` before anything is written, also after the first write. The way back is not refused: a person may be mending it while a bad version is live. If its file changed since the
+  `check`, it is checked once more and then taken; if it is missing for a moment it is looked for again, for 10 seconds. That holds by hand and after a failed verification alike, because leaving the bad
   version live is worse than going back by a way that was not rehearsed.
 - **A rehearsal counts only where it was made.** The record keeps a digest of the running system, the checkout's path, the
   configured step paths and what is in those files. If anything differs, or an earlier version dropped it, the release
@@ -188,6 +203,7 @@ trials always leave two such files open, and every step says which files it was 
 | `release/watch` | What may be concluded about an earlier call, and whether a keeper may start its step | No |
 | `release/journey` | Where a release may go from where it is | No |
 | `release/permit` | Where a saved release really is, and permission to write | Saves the intent |
+| `release/whose` | Whose the live version is, for each service, and what is left of a release after its rollback | No |
 | `release/record`, `moment` | The record as types, with the saved names and JSON | No |
 | `release/protocol` | What a step reads, and what its answer means | No |
 | `release/config`, `command` | `deploy.json`, the command line and the result line | No |
@@ -386,9 +402,11 @@ in both directions.
 | P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back, or not told the truth; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 81 of 81 |
 | Going back and forth | `trial kill` with v1.3.14, and before it v1.3.13, v1.3.12, v1.3.10 and v1.3.8, finishing what this began, and the other way round | 56 of 56, 52 of 52 |
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
+| Only what this release did is undone | `trial beside`: 1,392 mixtures of several services, somebody else's deployments and unconfirmed uploads, beside v1.3.14 | 1,392 of 1,392, each difference with its reason |
 | The contract | `trial check`: 118 scenarios, compared with what v1.3.5 answered | 118 of 118, two of them on purpose different |
 | P6 | Properties: no listed value survives in any form, split at any byte. 288 spellings of 8 values, written by Python, Node, jq, Perl and OpenSSL. Numbers that were rounded or have an exponent. Key files in other layouts, cut at every byte. Values of several lines, longer than what is held back, and across the cut in a very long line | None shown |
-| Each part is used | `trial front`: 35 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 35 of 35 |
+| Each part is used | `trial front`: 36 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 36 of 36 |
+| No text ends the program | Letters of 1 to 4 bytes, and bytes that are no letter, in everything that a step, a provider, a listed secret, `deploy.json`, the command line and an old record can bring; stderr cut at every byte | Always a documented code |
 | P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 118 of 118 |
 | D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.14 can leave, each resumed | Same bytes; each ends where its state says that it should, after exactly the writes that were still missing |
 
@@ -462,6 +480,7 @@ one at a time, and at least one trial of that program had to say so by its own m
 | Cleaning stderr, and its last line without an end | The same trials of `front` |
 | Binding a rehearsal to the system, the checkout or the steps: each, and all | `front`: "a rehearsal of another checkout, system or step does not count" |
 | The look at what is live after a rollback, or the deployment in it | `front`: "a change of settings only"; two scenarios; the kills "the same commit again" |
+| The function that says whose a live version is | `trial beside`; `front`: "somebody else's version is live at a rollback" |
 | Listening to the `detach` hook | `front`: "a detach hook writes a credential" |
 | `curl` in the action, and keeping the token from the next host | `front`: "the action goes on with a journal that another job kept" |
 
@@ -526,18 +545,20 @@ did.
 
 ## Where each proof runs
 
-A pull request gets a quick answer, and a release gets the whole proof. Both are one command of the same program.
+A commit gets a quick answer, and a release gets the whole proof. Both are one command of the same program. **On GitHub
+nothing starts by itself** but the publishing of a numbered tag.
 
-- **`dist/trial quick`**, on each pull request and each push to `main`: `blood check`, `blood lint`, all tests of Blood with
-  both models, and one walk through the built program, which releases, asks for the status and verifies. Blood remembers
-  which tests passed for exactly the code that they reach, so what a change cannot touch is not run again. The same job
-  then tries the action itself, and scans for secrets.
+- **`dist/trial quick`**, on each commit before it is merged, on a machine of our own: `blood check`, `blood lint`, all tests of
+  Blood with both models, one walk through the built program, which releases, asks for the status and verifies, and the scan
+  for secrets. The line in `.proved` is the whole command. It runs in a clean copy of the pushed commit, and the status
+  `proved` on the commit tells the result. That status is for people: nothing that publishes looks at it.
 - **`dist/trial prove --old release.mjs --mistakes 1/1`**, once before a release, on a machine of our own: everything in
   the third column below, with no cache asked. `--old` mixes it with an earlier version, whose published file is named.
   `--mistakes K/N` plants share K of N of the mistakes in `contract/mistakes.jsonl`, each alone in a copy of the checkout, and
   each has to be noticed by a test or trial that names what failed. One machine needs a night for all of them; N machines
-  with a share each need as much less. Without the two options it takes about a minute.
-- **A candidate on GitHub**, once before a tag, builds and drives macOS and Linux arm64 as well.
+  with a share each need as much less. Without the two options it takes about four minutes.
+- **A candidate on GitHub**, started by hand once before a tag, builds and drives macOS and Linux arm64 as well, and the
+  action. Only GitHub can do that.
 
 The program is built and tried in a folder of its own, and lies in `dist/release` once it has passed. So two proofs in one
 checkout do not disturb each other; Blood's own commands take turns.
@@ -546,46 +567,42 @@ Each suite ends with a line that says whether all of it was played, and a whole 
 (`trial/tally.blood`). A selection with `--only` ends well and says that it proves nothing of the rest. A turn that cannot be
 had, a warning or a line that is missing makes the proof fail. Both commands end by naming what they did not try.
 
-| Proof | What it protects | Pull request | `trial prove` | Candidate and tag, 3 platforms |
+| Proof | What it protects | Each commit, `trial quick` | `trial prove` | Candidate and tag on GitHub, 3 platforms |
 |---|---|---|---|---|
 | `blood check`, `blood lint` | Types, effects, linear locks; no warnings | Yes | Yes | Yes |
 | Tests on the simulated world, disk and clock | P1 to P8 around the rules: saving, locks, who may write, records, credentials, pins | Yes | Yes | Yes |
 | Models of the writes and of the journey | P1, P2, P4, P5 and an end by name, in any order of events | Yes | Yes | Yes |
-| Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Yes | Yes | Yes |
+| Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a tried commit; no push twice; a rollback stays | Yes | Yes | Yes |
 | `trial check`, 118 scenarios | The contract: every answer projects rely on | One of them | Yes | Yes |
-| `trial front`, 35 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | | Yes | Yes |
+| `trial beside`, 1,392 mixtures | That a rollback undoes only its own release, and says what is so | | Yes | Yes, Linux x86-64: these are rules, and no matter of the system |
+| `trial front`, 36 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | | Yes | Yes |
 | `trial kill`, 81 kills | P1, P5 with real processes | | Yes | Yes |
 | Mixed with v1.3.14, 56 and 52 kills | Going back and forth | | `--old` | |
-| 820 planted mistakes | That the proofs would notice | | `--mistakes` | |
-| The action: ship, then verify from the uploaded journal | W2, W3 | Yes, in one job | No, only GitHub can | |
-| The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Candidate only, Linux x86-64 |
+| @MISTAKES@ planted mistakes | That the proofs would notice | | `--mistakes` | |
+| `trial secrets` | Nothing private in a public repository | Yes | Yes | |
+| The action: ship, then verify and resume in another job from the uploaded journals | W2, W3 | | No, only GitHub can | Yes, Linux x86-64 |
 | `published=REF` | The published file, how it is fetched and checked, and `v1` | | `release --fetch v1`, then `trial check` with that file | After publishing |
-| Secret scan | Nothing private in a public repository | Yes | No | |
 
-**What a green pull request does not show by itself:** that the other 117 scenarios answer as before, that the built program
+**What a merged commit does not show by itself:** that the other 117 scenarios answer as before, the mixtures, that the built program
 uses each of its parts, that a real kill is survived, that an earlier version can carry on, that the optimised build
-behaves like the quick one, and anything about macOS and Linux arm64. Such a fault can reach `main`. It cannot be published:
-`release.yml` runs `build.yml` on all three platforms first, with every scenario, front trial and kill, and its publishing job
-needs all of them. `trial publish` then moves `v1` only to a release that holds all three programs. A test keeps the
-two workflows that way.
+behaves like the quick one, that the action works on GitHub at all, and anything about macOS and Linux arm64. Until now a pull request tried the
+action in a job on GitHub; this is the one thing that moved to the candidate. Such a fault can reach `main`. It cannot be published:
 
-A pull request is one job, `check`. The repository's rules still ask for a second name, `self-test`, from when the action had
-a job of its own. That job is always skipped, which GitHub counts as passed and does not charge. It can go once the rules ask
-for `check` alone.
+- `trial publish` tags a commit only if a candidate run on `main` has passed for exactly the same files. It asks GitHub for that
+  run, and does not believe a status.
+- The tag starts `release.yml`, which runs the same `build.yml` on all three platforms again, with every scenario, mixture, front
+  trial and kill, and the action across two jobs. Its publishing job needs all of them, and signs what that very run has
+  built. This is the one workflow that starts without a person, because a tag is a person's decision already, and
+  a build that is signed must come from the tag.
+- `trial publish` then moves `v1` only to a release that holds all three programs. Tests keep the workflows that way.
 
-Measured on 24 December 2026 by running the steps of `check` as they are written, in a container with 4 cores, as many as
-GitHub's machine has, on a busy rented machine: 99 s with an empty cache, 72 s with a full one, and 62 s after a change to
-`release/write.blood`. One job, so 1 to 2 job minutes. Version 1.3.14 takes 3.6 job minutes in two jobs. On GitHub itself
-this has not been measured. From a new clone on a rented 8-core Linux machine, `trial prove` takes about a minute.
+A person runs `gh workflow run ci.yml` for the rest. All of it only reads and holds no secret:
 
-On **manual dispatch**, and never on a pull request:
-
-- `candidate=SHA` builds that commit on Linux x86-64, Linux arm64 and macOS arm64, and drives each program through the
-  scenarios and the real kills. A broken Mac or Arm build is found before a tag. Publishing calls the same workflow.
-  Then the action ships in one job, and another job verifies and resumes from the uploaded journals alone. It holds no
-  secret and only reads.
+- `candidate=SHA` builds that commit on Linux x86-64, Linux arm64 and macOS arm64, and drives each program through the trials above. Then the action ships in one job, and another job verifies and resumes from the uploaded journals alone.
 - `published=REF` fetches and checks the published file, proves that a changed copy is replaced, and plays every
   scenario against it.
+
+@TIMES@
 
 ## Dropped
 

@@ -199,6 +199,7 @@ test "nothing is published that was not built and driven on every platform" {
         for what in ["blood check && blood lint && blood test\n", "dist/trial check \"", "dist/trial front \"", "dist/trial kill \""] {
             assert build.contains("      - run: $what")
         }
+        assert build.contains("      - if: matrix.platform == 'linux-x64'\n        run: dist/trial beside \"")
         // Nothing on the way may be left out or fail unseen, but for what one platform needs, and for the failure that is meant.
         for text in [release.clone(), build.clone()] { for l in text.lines() {
             assert !l.trim().starts_with("if:") && (!l.trim().starts_with("- if:") || l.contains("runner.os ") || l.contains("matrix.platform "))

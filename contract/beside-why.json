@@ -1,1 +1,11 @@
-{}
+{
+  "asked-after": "The rollback step says that it is done, and what this release deployed is still live. v1.3.14 believes the step and says rolledBack. This version asks read_live afterwards, and says rollbackFailed with the service that is still there.",
+  "back-by-somebody-else": "Somebody else has deployed the commit from before again, or has deployed where nothing was before this release. So nothing of this release is left and nothing is missing. v1.3.14 calls that a failed rollback and holds everybody up. This version says rolledBack, and names the new deployment on stderr.",
+  "held": "Nothing of this release is live any more, because somebody else has deployed over it. v1.3.14 calls that a failed rollback of this release and refuses every new release until somebody resumes it. Here the release is held, and the next release goes live.",
+  "looked-again-after-the-write": "Somebody else deploys while the rollback runs or right after it, and that version is what is live. v1.3.14 says rolledBack, and nobody hears of it. This version asks read_live afterwards, and says whose version is live. The next release goes live with both.",
+  "looked-again-before-the-write": "Somebody else deploys after v1.3.14 has looked and before its rollback writes. It takes that version away and says rolledBack. This version looks again just before it writes, stops, and names it.",
+  "only-theirs-named": "Both stop, because a rollback would take away what somebody else deployed. v1.3.14 also names this release's own deployment as somebody else's, because its upload was never confirmed. This version names only what is somebody else's.",
+  "unconfirmed-goes-back": "The upload was never confirmed. v1.3.14 then takes its own deployment for somebody else's and refuses to take it back. Here the deployment is this release's own, by the answer of its upload or, without an answer, by what appeared since, and it is taken back.",
+  "unconfirmed-somebody-came": "The upload was never confirmed. v1.3.14 stops at its own deployment, before it can see that somebody else deploys at that moment. This version gets as far as that, and names the version of somebody else instead of its own.",
+  "unconfirmed-still-live": "The upload was never confirmed, and the rollback did not take it away. v1.3.14 refuses before it writes, because it takes its own deployment for somebody else's. This version runs the rollback, asks afterwards, and names what is still live."
+}

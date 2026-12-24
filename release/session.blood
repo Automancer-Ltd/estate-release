@@ -629,7 +629,7 @@ priv fn Session.launch(s: Session, launcher: Option<Hook>, argv: Vec<str>, log: 
     } else { for a in argv { std.sys.arg(mut command, a) } }
     std.sys.in_dir(mut command, s.folder)
     let env: Vec<str> = []
-    for v in std.sys.Env.vars() { if !v.0.starts_with("ESTATE_RELEASE_CHILD_") && v.0 != "RELEASE_JOURNAL_DIR" && v.0 != CHOSEN { env.push("${v.0}=${v.1}") } }
+    for v in variables() { if !v.0.starts_with("ESTATE_RELEASE_CHILD_") && v.0 != "RELEASE_JOURNAL_DIR" && v.0 != CHOSEN { env.push("${v.0}=${v.1}") } }
     env.push("$CHOSEN=1")
     env.push("RELEASE_JOURNAL_DIR=${s.journal.dir}")
     env.push("ESTATE_RELEASE_CHILD_LOG=$log")

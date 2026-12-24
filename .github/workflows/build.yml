@@ -70,6 +70,9 @@ jobs:
       - run: dist/trial check "$PWD/dist/release-${{ matrix.platform }}"
       - run: dist/trial front "$PWD/dist/release-${{ matrix.platform }}"
       - run: dist/trial kill "$PWD/dist/release-${{ matrix.platform }}"
+      # Who deployed what is the same on every system.
+      - if: matrix.platform == 'linux-x64'
+        run: dist/trial beside "$PWD/dist/release-${{ matrix.platform }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: program-${{ matrix.platform }}
