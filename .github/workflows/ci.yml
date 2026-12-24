@@ -12,6 +12,11 @@ on:
         description: Full candidate commit SHA, to build and drive on every platform before it is tagged
         required: false
         type: string
+      action_only:
+        description: With a candidate, build for Linux x86-64 alone and try only the action across two jobs
+        required: false
+        default: false
+        type: boolean
       published:
         description: Published release ref to check (v1, a numbered tag, or a full commit SHA)
         required: false
@@ -163,6 +168,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       ref: ${{ inputs.candidate }}
+      action_only: ${{ inputs.action_only }}
 
   # The action as a project uses it. This job ships twice: once to live, and once with an upload
   # that the provider accepts and the step then reports as failed.
