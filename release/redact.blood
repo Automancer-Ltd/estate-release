@@ -20,8 +20,8 @@ priv const DEEPEST: u64 = 3
 priv const WIDEST: u64 = 36
 
 /// `value` is empty where only a key's `body` counts. `is_word` marks an ordinary word that was only found
-/// inside a listed value.
-priv struct Secret { name: str, value: str, means: Meaning, body: Option<Body>, is_word: bool = false }
+/// inside a listed value. `place` says where in it, if it is only a part.
+priv struct Secret { name: str, value: str, means: Meaning, body: Option<Body>, is_word: bool = false, place: str = "" }
 
 pub struct Redactor { priv secrets: Vec<Secret> }
 
@@ -30,7 +30,10 @@ pub struct Cleaned { pub text: str, pub found: Vec<str> }
 /// Hides the values of `listed`, given as name and value, and what is secret inside them.
 pub fn Redactor.new(listed: Vec<(str, str)>) -> Redactor {
     let secrets: Vec<Secret> = []
-    for v in listed {
+    // By name, because a system gives its variables in any order.
+    let sorted = listed.clone()
+    sorted.sort_by { a, b => a.0.cmp(b.0) }
+    for v in sorted {
         if v.1.len() < SHORTEST { continue }
         // A key file is often listed in Base64, and the program that uses it prints what is inside.
         let packed = v.1.replace("\n", "").replace("\r", "").trim()
@@ -41,7 +44,8 @@ pub fn Redactor.new(listed: Vec<(str, str)>) -> Redactor {
             let document = json_in(value)
             secrets.push(Secret { name: v.0.clone(), value: value.clone(), means: Meaning.of(value), body: .None })
             for part in secrets_of(value) {
-                if part.len() >= SHORTEST { secrets.push(Secret { name: v.0.clone(), means: Meaning.of(part), value: part.clone(), body: .None, is_word: part != bare(value) && !looks_random(part) }) }
+                if part.text.len() < SHORTEST { continue }
+                secrets.push(Secret { name: v.0.clone(), means: Meaning.of(part.text), value: part.text.clone(), body: .None, is_word: part.text != bare(value) && !looks_random(part.text), place: part.place.clone() })
             }
             let texts: Vec<str> = if document is .Some(d) { texts_in(d) } else { [value.clone()] }
             for text in texts { for body in move bodies_in(text) { secrets.push(Secret { name: v.0.clone(), value: "", means: Meaning {}, body: .Some(body) }) } }
@@ -146,13 +150,13 @@ priv fn utf8(code: u32) -> Vec<u8> {
     [(0xF0 | (code >> 18)).to_u8(), (0x80 | ((code >> 12) & 0x3F)).to_u8(), (0x80 | ((code >> 6) & 0x3F)).to_u8(), (0x80 | (code & 0x3F)).to_u8()]
 }
 
-/// The places of the original that spell a value, and whose. From `open` on, something may still become
+/// The places of the original that spell a value, each with the number of the secret, and whose they are.
+/// From `open` on, something may still become
 /// one if the text goes on.
-priv struct Spotted { places: Vec<(u64, u64)>, names: Vec<str>, open: Option<u64>, words: bool, first: u64 = 0 }
+priv struct Spotted { places: Vec<(u64, u64, u64)>, names: Vec<str>, open: Option<u64>, words: bool }
 
 priv fn Spotted.add(mut s: Spotted, r: Reading, from: u64, to: u64, name: str, number: u64) {
-    if s.places.is_empty() || number < s.first { s.first = number }
-    s.places.push((r.start_of(from), r.end_of(to - 1)))
+    s.places.push((r.start_of(from), r.end_of(to - 1), number))
     if !s.names.contains(name) { s.names.push(name.clone()) }
 }
 
@@ -347,6 +351,17 @@ priv fn Redactor.spotted(r: Redactor, text: str, words: bool) -> Spotted {
     spotted
 }
 
+/// The number of the first secret at each place that is hidden as one.
+priv fn Spotted.first_of_each(s: Spotted) -> Vec<u64> {
+    let all: Vec<u64> = []
+    let done: u64 = 0
+    for place in s.places {
+        if all.is_empty() || place.0 >= done { all.push(place.2) } else { let last = all.len() - 1; all[last] = std.num.min(all[last], place.2) }
+        done = std.num.max(done, place.1)
+    }
+    all
+}
+
 /// The text without what was spotted in it.
 priv fn Spotted.without(s: Spotted, text: str) -> str {
     if s.places.is_empty() { return text.clone() }
@@ -375,13 +390,22 @@ pub fn Redactor.clean(r: Redactor, text: str) -> Cleaned {
     Cleaned { text: spotted.without(text), found: spotted.names.clone() }
 }
 
-/// The same for a name or an ID that answers are compared by, such as a service's. An ordinary word in it
-/// stays unless it is listed itself, because a later step has to find the service by it. If nothing is
-/// left of it, it gets the number of the credential, so that two of them stay two in every answer.
-pub fn Redactor.clean_id(r: Redactor, text: str) -> Cleaned {
+/// The same for a name or an ID that a later step finds something by, such as a service's. An ordinary
+/// word in it stays unless it is listed itself. With `told_apart`, for what answers are compared by, it says
+/// which credential was hidden: two of them stay two in every answer, also on another machine, after a
+/// restart, and when other secrets were changed in between.
+pub fn Redactor.clean_id(r: Redactor, text: str, told_apart: bool) -> Cleaned {
     let spotted = r.spotted(text, false)
     let left = spotted.without(text)
-    Cleaned { text: if left == HIDDEN { "$left ${spotted.first + 1}" } else { left }, found: spotted.names.clone() }
+    if told_apart && !spotted.places.is_empty() { left = "$left ${std.text.join([r.label(n) for n in spotted.first_of_each()], ", ")}" }
+    Cleaned { text: left, found: spotted.names.clone() }
+}
+
+/// Which secret it is, without a word that is listed itself.
+priv fn Redactor.label(r: Redactor, number: u64) -> str {
+    let secret = r.secrets[number]
+    if secret.place.is_empty() { return secret.name.clone() }
+    "${secret.name}.${r.spotted(secret.place, false).without(secret.place)}"
 }
 
 /// Cleans text that arrives in pieces. A line is held until it ends, and longer if something in it may go

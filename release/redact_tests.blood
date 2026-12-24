@@ -90,11 +90,11 @@ test "a Basic token is looked into however it is separated, encoded or spelled" 
     ] {
         let clean = r.clean("h: $shown.")
         let scheme = shown[0..std.text.find(shown, "bWU6")?].clone()
-        assert clean.text == "h: $scheme[redacted]." && clean.found == ["PASS", "OTHER"]
+        assert clean.text == "h: $scheme[redacted]." && clean.found == ["OTHER", "PASS"]
     }
     // Twice in one text, and told once. Somebody else's token between them stays.
     let twice = r.clean("Basic bWU6cGF+fn5+c3M/MQ== Basic dXNlcjpvdGhlcg== Basic bWU6cGF+fn5+c3M/MQ==")
-    assert twice.text == "Basic [redacted] Basic dXNlcjpvdGhlcg== Basic [redacted]" && twice.found == ["PASS", "OTHER"]
+    assert twice.text == "Basic [redacted] Basic dXNlcjpvdGhlcg== Basic [redacted]" && twice.found == ["OTHER", "PASS"]
 }
 
 /// What comes out of a stream after each piece, and at the end.
@@ -263,4 +263,39 @@ test "a long value in its widest spelling is hidden whole where a line without a
         out.push(stream.finish(r))
         assert out == "${std.text.repeat("x ", before)}[redacted]${std.text.repeat(" y", 60_000)}"
     }
+}
+
+/// What the redactor makes of a name that a later step looks for.
+priv fn label(listed: Vec<(str, str)>, text: str) -> str { Redactor.new(listed).clean_id(text, true).text }
+
+test "a hidden name says which secret it is, whatever else is listed, changed or moved" {
+    let id = "Zq81xWvNEW7f3Kq9"
+    let settings: Vec<(str, str)> = [
+        ("OLD=one1two2three3\nNEW=$id\n", "NEW"), ("# more\nEXTRA=https://u:pass1Gh5Jk@h.example/\nNEW=$id\nOLD=x\n", "NEW"), ("{\"a\":{\"new\":\"$id\"},\"b\":[1,2]}", "a.new")
+        ("{\"b\":[\"otherSecret1\",{\"c\":\"more9than8\"}],\"a\":{\"z\":\"added7here6\",\"new\":\"$id\"}}", "a.new"), ("{\"keys\":[\"one1two2three3\",\"$id\"]}", "keys.2"), (id.clone(), "")
+    ]
+    for s in settings {
+        let place = if s.1.is_empty() { "FILE" } else { "FILE.${s.1}" }
+        for before in ["x", "otherValue123", "{\"a\":\"plainSecret1\",\"b\":\"plainSecret2\"}"] {
+            for after in ["y", "A=someSecret12\nB=someSecret34\n"] {
+                assert label([("A", before.clone()), ("FILE", s.0.clone()), ("Z", after.clone())], id) == "[redacted] $place"
+                assert label([("Z", after.clone()), ("FILE", s.0.clone()), ("A", before.clone())], "web-$id") == "web-[redacted] $place"
+            }
+        }
+    }
+}
+
+test "two names that hide different secrets stay two, and the place never shows a third" {
+    let listed: Vec<(str, str)> = [("A", "firstSecret1"), ("B", "secondSecret2"), ("C", "thirdSecret3"), ("D", "{\"firstSecret1\":{\"deep\":\"fourthSecret4aZ9\"}}")]
+    assert label(listed.clone(), "firstSecret1-secondSecret2") == "[redacted]-[redacted] A, B"
+    assert label(listed.clone(), "firstSecret1-thirdSecret3") == "[redacted]-[redacted] A, C"
+    assert label(listed.clone(), "fourthSecret4aZ9") == "[redacted] D.[redacted].deep"
+    assert label(listed, "none of them") == "none of them"
+    // One that is made of others is one.
+    assert label([("A", "firstSecret1-and-secondSecret2"), ("B", "firstSecret1"), ("C", "secondSecret2")], "firstSecret1-and-secondSecret2") == "[redacted] A"
+    // A name that is a secret itself is told by its number.
+    assert label([("FILE", "{\"a\":1,\"Zq81xWvNEW7f3Kq9\":{\"deep\":\"Xw42yTrOLD5g8Jp6\"}}")], "Xw42yTrOLD5g8Jp6") == "[redacted] FILE.2.deep"
+    // Two of the same name in one value are not the same.
+    let twice: Vec<(str, str)> = [("FILE", "NAME=Zq81xWvNEW7f3Kq9\nNAME=Xw42yTrOLD5g8Jp6\n")]
+    assert label(twice.clone(), "Zq81xWvNEW7f3Kq9") == "[redacted] FILE.NAME" && label(twice, "Xw42yTrOLD5g8Jp6") == "[redacted] FILE.NAME#2"
 }

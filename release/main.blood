@@ -27,7 +27,7 @@ priv const ACTION: str = "--action"
 /// The hidden command that tries what was published: `--fetch v1` prints the path of the checked file.
 priv const FETCH: str = "--fetch"
 
-priv fn show_published(pin: str) -> u8 needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn show_published(pin: str) -> u8 needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let path = fetch_published(pin) catch { Refusal { reason, next } => { complain("release: $reason. $next\n"); return 10 } }
     say("$path\n", 0)
 }
@@ -92,9 +92,10 @@ priv fn act(folder: str) -> u8 needs { Working, Api } {
     let done = s.answer()
     let line = std.json.encode(done.output)
     let code = say("$line\n", done.code)
-    if i.report(line, done.code, done.output) { return code }
-    // The next step of the workflow would go on without knowing which release this was.
-    complain("release: could not write the action's outputs\n")
+    let told = i.report(line, done.code, done.output)
+    // The workflow would go on without knowing which release this was, or a later job without its record.
+    let lost = if !told { "could not write the action's outputs" } else if !i.has_record(done.output) { "the record of ${done.output.release ?? ""} is not in the journal ${i.journal}, so it cannot be kept for a later job" } else { return code }
+    complain("release: $lost\n")
     if code == 0 { 5 } else { code }
 }
 

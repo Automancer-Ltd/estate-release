@@ -36,7 +36,7 @@ priv fn load() -> Vec<Scenario> needs { std.sys.Fs } fails { std.sys.IoError, st
 /// Plays one scenario and describes everything a project could notice, on one line.
 priv fn Scenario.play(s: Scenario, m: Machine, at: u64, program: Vec<str>) -> str needs { Outside } {
     let seen: Option<str> = try { s.act_out(m, at, program)? }
-    seen ?? "{\"scenario\":\"${s.name}\",\"broke\":true}"
+    seen ?? "{\"scenario\":${std.json.encode(s.name)},\"broke\":true}"
 }
 
 pub fn Scenario.act_out(s: Scenario, m: Machine, at: u64, program: Vec<str>) -> str needs { Outside } fails { std.sys.IoError } {
@@ -71,7 +71,7 @@ pub fn Scenario.act_out(s: Scenario, m: Machine, at: u64, program: Vec<str>) -> 
     }
     let notices = [names.tidy(l) for l in p.lines("notices.jsonl")]
     let launched = p.lines("launched.log").len()
-    "{\"scenario\":\"${s.name}\",\"answers\":[${std.text.join(answers, ",")}],\"records\":[${std.text.join(records, ",")}],\"calls\":[${std.text.join(calls, ",")}],\"moves\":[${std.text.join(moves, ",")}],\"notices\":[${std.text.join(notices, ",")}],\"launched\":$launched,\"private\":${p.is_private()},\"leaks\":${p.leaks()}}"
+    "{\"scenario\":${std.json.encode(s.name)},\"answers\":[${std.text.join(answers, ",")}],\"records\":[${std.text.join(records, ",")}],\"calls\":[${std.text.join(calls, ",")}],\"moves\":[${std.text.join(moves, ",")}],\"notices\":[${std.text.join(notices, ",")}],\"launched\":$launched,\"private\":${p.is_private()},\"leaks\":${p.leaks()}}"
 }
 
 /// Whether the program is this version, and not an earlier one that Node runs.

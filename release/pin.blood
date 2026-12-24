@@ -75,7 +75,7 @@ pub fn platform() -> str needs { std.sys.Env } {
 /// The version to run for these arguments. Any problem with the pin itself is left to the chosen
 /// program to report, so that one place decides what a bad `deploy.json` means.
 pub fn choose(argv: Vec<str>, folder: str, journal: Journal) -> Choice
-    needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refusal } {
+    needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refusal } {
     if std.sys.Env.var(CHOSEN) is .Some(_) { return .Stay }
     let .Some(pin) = pin_for(argv, folder, journal) else { return .Stay }
     check_pin(pin)?
@@ -99,7 +99,7 @@ priv fn check_pin(pin: str) fails { Refusal } {
 /// Fetches, checks and keeps the published file that a pin stands for now, and answers its path. This
 /// never answers with the program that is asked, or from memory, so that what was published can be
 /// tried by the very version that was published.
-pub fn fetch_published(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refusal } {
+pub fn fetch_published(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refusal } {
     check_pin(pin)?
     let all = tags() catch { u => fail unavailable(u.told("the list of releases")) }
     let tag = if numbered(pin) is .Some(_) { pin.clone() } else { numbered_tag(all, pin) ?? fail unavailable("no published release is at $pin") }
@@ -156,7 +156,7 @@ priv fn is_kept(folder: str, name: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Fetches and checks a version. Answers whether it is a program; the older ones are a bridge.
-priv fn get(tag: str, cache: str) -> bool needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refusal } {
+priv fn get(tag: str, cache: str) -> bool needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refusal } {
     let folder = "$cache/$tag"
     // Only a release that has no program is an older one. Any other failure is no sign of that.
     let program: Option<Vec<u8>> = .None
@@ -173,7 +173,7 @@ priv fn get(tag: str, cache: str) -> bool needs { http.Client, Provenance, std.s
         if sums.trim() != "$digest  $BRIDGE" { fail Refusal.new("release-hash-mismatch", "Use a published release ref with matching release.mjs and SHA256SUMS assets.") }
     }
     // Checked under a name of its own, and given its real name only once it has passed.
-    let candidate = ".$name-${std.sys.Clock.wall().ns}"
+    let candidate = ".$name-${std.sys.Clock.wall().ns}-${std.enc.hex_str(std.sys.Random.bytes(6) ?? [])}"
     keep_file(folder, candidate, bytes)?
     let passed = is_unattested(tag, digest) || Provenance.is_ours("$folder/$candidate", tag)
     remove_quiet("$folder/$candidate")

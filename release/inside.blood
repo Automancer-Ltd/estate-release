@@ -138,22 +138,32 @@ priv fn past_string(bytes: [u8], from: u64) -> u64 {
     std.num.min(i + 1, bytes.len())
 }
 
+/// A secret text, and the place in the listed value where it stands, as a person would say it: the names
+/// that lead to it. That stays the same when the secrets themselves are changed.
+pub struct Inner { pub text: str, pub place: str }
+
+/// A place one level further down. A name that looks random is a secret itself, so its number stands for it.
+priv fn below(place: str, name: str, number: u64) -> str {
+    let step = if name.is_empty() || looks_random(name) { "$number" } else { name.clone() }
+    if place.is_empty() { step } else { "$place.$step" }
+}
+
 /// Every text and long number of a JSON document that is not harmless where it stands, and every name that
 /// looks random. `name` is what `v` stands directly under.
-priv fn secrets_in(v: std.json.Value, name: str) -> Vec<str> {
-    let all: Vec<str> = []
+priv fn secrets_in(v: std.json.Value, name: str, place: str) -> Vec<Inner> {
+    let all: Vec<Inner> = []
     match v {
         .Str { value } => {
-            if !is_harmless(name, value) { all.push(value.clone()) }
-            all.append_move(passwords_in(value))
+            if !is_harmless(name, value) { all.push(Inner { text: value.clone(), place: place.clone() }) }
             // A document may stand in another one as a text.
-            if json_in(value) is .Some(d) && (d.is_object() || d.is_array()) { all.append_move(secrets_in(d, "")) }
+            if json_in(value) is .Some(d) && (d.is_object() || d.is_array()) { all.append_move(secrets_in(d, "", place)) }
         },
-        .Number { .. } => if !is_harmless(name, "") { all.push(v.encode()) },
-        .List { items } => for i in 0..items.len() { all.append_move(secrets_in(items.get(i), "")) },
+        .Number { .. } => if !is_harmless(name, "") { all.push(Inner { text: v.encode(), place: place.clone() }) },
+        .List { items } => for i in 0..items.len() { all.append_move(secrets_in(items.get(i), "", below(place, "", i + 1))) },
         .Object { keys, values } => for i in 0..keys.len() {
-            if looks_random(keys.get(i)) { all.push(keys.get(i).clone()) }
-            all.append_move(secrets_in(values.get(i), keys.get(i)))
+            let there = below(place, keys.get(i), i + 1)
+            if looks_random(keys.get(i)) { all.push(Inner { text: keys.get(i).clone(), place: "$there/name" }) }
+            all.append_move(secrets_in(values.get(i), keys.get(i), there))
         },
         _ => (),
     }
@@ -162,24 +172,29 @@ priv fn secrets_in(v: std.json.Value, name: str) -> Vec<str> {
 
 /// The same for a text that is no JSON document: settings such as `NAME=value` and `name: value`, a
 /// document on each line, or one that is damaged.
-priv fn secrets_in_lines(text: str) -> Vec<str> {
-    let all: Vec<str> = []
-    for line in text.replace("\u{FEFF}", "").replace("\r", "\n").split("\n") {
-        if json_in(line) is .Some(d) && (d.is_object() || d.is_array()) { all.append_move(secrets_in(d, "")); continue }
-        all.append_move(settings_in(line))
+priv fn secrets_in_lines(text: str) -> Vec<Inner> {
+    let all: Vec<Inner> = []
+    let lines = text.replace("\u{FEFF}", "").replace("\r", "\n").split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        if json_in(line) is .Some(d) && (d.is_object() || d.is_array()) { all.append_move(secrets_in(d, "", "${i + 1}")); continue }
+        all.append_move(settings_in(line, i + 1))
     }
     // Quoted texts, with what stands before them as their name.
     let bytes = std.bytes.of_str(text)
+    let number: u64 = 0
     let i: u64 = 0
     while i < bytes.len() {
         if bytes[i] != '"' { i += 1; continue }
+        number += 1
         let end = past_string(bytes, i)
         let written = std.text.from_utf8_lossy(bytes[i..end])
         let plain = std.json.decode<str>(written) ?? written.replace("\"", "")
         let next = end
         while next < bytes.len() && bytes[next] == ' ' { next += 1 }
         let is_name = next < bytes.len() && (bytes[next] == ':' || bytes[next] == '=')
-        if if is_name { looks_random(plain) } else { !is_harmless(name_before(bytes, i), plain) } { all.push(plain) }
+        let name = name_before(bytes, i)
+        if if is_name { looks_random(plain) } else { !is_harmless(name, plain) } { all.push(Inner { text: plain, place: below("", name, number) }) }
         i = end
     }
     all
@@ -203,8 +218,8 @@ priv fn before_marks(bytes: [u8], at: u64, marks: str) -> u64 {
 }
 
 /// What stands after the first `=` or `: ` of a line, and of each part of it between `;` or `&`.
-priv fn settings_in(line: str) -> Vec<str> {
-    let all: Vec<str> = []
+priv fn settings_in(line: str, number: u64) -> Vec<Inner> {
+    let all: Vec<Inner> = []
     let parts: Vec<str> = [line.clone()]
     for mark in [";", "&"] { if line.contains(mark) { for p in line.split(mark) { parts.push(p.clone()) } } }
     for part in parts {
@@ -214,14 +229,15 @@ priv fn settings_in(line: str) -> Vec<str> {
         if at == part.len() {
             // A list has the text alone, behind a dash.
             let item = part.trim()
-            if item.starts_with("- ") { all.push(bare(item[2..item.len()].clone())) }
-            all.append_move(random_parts(part))
+            if item.starts_with("- ") { all.push(Inner { text: bare(item[2..item.len()].clone()), place: "$number" }) }
+            for p in random_parts(part) { all.push(Inner { text: p.clone(), place: "$number/part" }) }
             continue
         }
-        all.append_move(random_parts(part[0..at].clone()))
+        for p in random_parts(part[0..at].clone()) { all.push(Inner { text: p.clone(), place: "$number/name" }) }
         let words = bare(part[0..at].clone()).split(" ")
+        let name = words[words.len() - 1].clone()
         let value = part[at + 1..part.len()].clone()
-        for v in [bare(value), bare(value.split(" #")[0].clone())] { if !is_harmless(words[words.len() - 1], v) { all.push(v.clone()) } }
+        for v in [bare(value), bare(value.split(" #")[0].clone())] { if !is_harmless(name, v) { all.push(Inner { text: v.clone(), place: below("", name, number) }) } }
     }
     all
 }
@@ -234,8 +250,8 @@ pub fn bare(text: str) -> str {
     plain
 }
 
-/// All that is secret in a listed value beside the value itself, each once.
-pub fn secrets_of(value: str) -> Vec<str> {
+/// All that is secret in a listed value beside the value itself, each once and each with a place of its own.
+pub fn secrets_of(value: str) -> Vec<Inner> {
     // Of what is no document, or a JSON text, the lines count too. What is random in them, or harmless, is
     // told by where it stands.
     let whole: Option<str> = match json_in(value) {
@@ -243,22 +259,37 @@ pub fn secrets_of(value: str) -> Vec<str> {
         .Some(d) if d.is_object() || d.is_array() => .None,
         _ => .Some(value.clone()),
     }
-    let found: Map<str, ()> = Map.new()
-    let texts: Vec<str> = []
+    let texts: Vec<Inner> = []
+    let all: Vec<Inner> = []
     if whole is .Some(text) {
-        found.insert(text.clone(), ())
-        for part in lines_of(text) { found.insert(part.clone(), ()) }
-        for part in passwords_in(text) { found.insert(part.clone(), ()) }
-        texts = if json_in(text) is .Some(d) && (d.is_object() || d.is_array()) { secrets_in(d, "") } else { secrets_in_lines(text) }
-    } else if json_in(value) is .Some(d) { texts = secrets_in(d, "") }
-    for text in texts {
-        found.insert(text.clone(), ())
-        for part in lines_of(text) { found.insert(part.clone(), ()) }
-        for part in passwords_in(text) { found.insert(part.clone(), ()) }
+        all.push(Inner { text: text.clone(), place: "" })
+        texts = if json_in(text) is .Some(d) && (d.is_object() || d.is_array()) { secrets_in(d, "", "") } else { secrets_in_lines(text) }
+    } else if json_in(value) is .Some(d) { texts = secrets_in(d, "", "") }
+    for p in texts {
+        all.push(Inner { text: p.text.clone(), place: p.place.clone() })
+        all.append_move(pieces_of(p.text, p.place))
         // The lines of a key are known by their letters.
-        if !text.contains("-----BEGIN ") { for part in random_parts(text) { found.insert(part.clone(), ()) } }
+        if !p.text.contains("-----BEGIN ") { for piece in random_parts(p.text) { all.push(Inner { text: piece.clone(), place: "${p.place}/part" }) } }
     }
-    [f.0.clone() for f in found.entries() if f.0 != value]
+    if whole is .Some(text) { all.append_move(pieces_of(text, "")) }
+    let found: Map<str, str> = Map.new()
+    let taken: Set<str> = Set.new()
+    for p in all {
+        if p.text == value || found.contains(p.text) { continue }
+        let place = p.place.clone()
+        let n: u64 = 2
+        while !taken.insert(place.clone()) { place = "${p.place}#$n"; n += 1 }
+        found.insert(p.text.clone(), place)
+    }
+    [Inner { text: f.0.clone(), place: f.1.clone() } for f in found.entries()]
+}
+
+/// The lines of a secret text, and the passwords in it.
+priv fn pieces_of(text: str, place: str) -> Vec<Inner> {
+    let all = [Inner { text: p.clone(), place: "$place/password" } for p in passwords_in(text)]
+    let lines = lines_of(text)
+    for i in 0..lines.len() { all.push(Inner { text: lines[i].clone(), place: "$place/line${i + 1}" }) }
+    all
 }
 
 /// Each line without the blanks around it. What frames a key says nothing of it.

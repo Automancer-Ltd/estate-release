@@ -160,7 +160,7 @@ priv fn Project.here(p: Project) -> str needs { std.sys.Fs, std.sys.Process } fa
 /// How often a step was tried for a rehearsal.
 priv fn Project.tries(p: Project) -> u64 needs { std.sys.Fs } { [l.len() for l in p.lines("calls.jsonl") if l.contains("\"rehearsal\":true")].len() }
 
-priv fn Project.copied_to(p: Project, dir: str) -> Project needs { Outside } fails { std.sys.IoError } {
+pub fn Project.copied_to(p: Project, dir: str) -> Project needs { Outside } fails { std.sys.IoError } {
     let command = std.sys.command("cp")
     for a in ["-Rp", p.dir.clone(), dir.clone()] { std.sys.arg(mut command, a) }
     let _ = std.sys.run_bytes(command, 1000)?

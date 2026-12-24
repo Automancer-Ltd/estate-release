@@ -148,13 +148,14 @@ priv fn Publication.note(p: Publication, line: str) needs { Forge } fails { Trou
     let _ = p.gh(["release", "edit", p.tag.clone(), "--notes", std.text.join(notes, "\n")])?
 }
 
+priv fn Publication.unread(p: Publication, name: str) -> Trouble { Trouble { why: "${p.tag}: $name cannot be read after its download. v1 was not moved." } }
+
 /// Downloads what was published and checks its hash, and who built each file from what.
 priv fn Publication.inspect(p: Publication) needs { Forge, std.sys.Fs } fails { Trouble, Halt } {
-    let broken = stop("${p.tag}: release.mjs does not match SHA256SUMS. v1 was not moved.")
     let _ = p.gh(["release", "download", p.tag.clone(), "--dir", p.folder.clone(), "--clobber"])?
-    let bytes = std.sys.Fs.read("${p.folder}/release.mjs") catch { std.sys.IoError { .. } => fail broken }
-    let sums = std.sys.Fs.read_text("${p.folder}/SHA256SUMS") ?? ""
-    if sums.trim() != "${std.enc.hex_32(std.crypto.sha256(bytes))}  release.mjs" { fail broken }
+    let bytes = std.sys.Fs.read("${p.folder}/release.mjs") catch { std.sys.IoError { .. } => fail p.unread("release.mjs") }
+    let sums = std.sys.Fs.read_text("${p.folder}/SHA256SUMS") catch { std.sys.IoError { .. } | std.Malformed { .. } => fail p.unread("SHA256SUMS") }
+    if sums.trim() != "${std.enc.hex_32(std.crypto.sha256(bytes))}  release.mjs" { fail stop("${p.tag}: release.mjs does not match SHA256SUMS. v1 was not moved.") }
     for name in PUBLISHED {
         if name == "SHA256SUMS" { continue }
         let _ = p.gh(["attestation", "verify", "${p.folder}/$name", "--signer-workflow", "${p.repo}/.github/workflows/release.yml", "--source-ref", "refs/tags/${p.tag}", "--source-digest", p.commit.clone(), "--deny-self-hosted-runners"])?
@@ -173,7 +174,7 @@ priv fn Publication.promote(p: Publication, from: str) needs { Forge, std.sys.Fs
         if v1 == p.commit { fail stop("v1 is ${p.commit} already, but ${p.promoted_ref()} is not there, so this command did not move it. If a person did, all that is left is the published check: ${p.check_by_hand()}") }
         if v1 != from { fail stop("v1 was $from when ${p.tag} was checked and is $v1 now, so somebody moved it since. It stays where it is. ${p.tag} is published and can be used by its number.") }
         p.inspect()?
-        tell("the files match their hash and provenance")
+        tell("release.mjs matches its hash, and it and each program were built from this commit")
         // For people. Nothing reads it again.
         p.note("Rollback: v1 was $from")?
         p.move_v1(from)?

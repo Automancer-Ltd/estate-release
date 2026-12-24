@@ -76,6 +76,10 @@ pub fn Task.run(t: Task) -> Told needs { Outside } {
     for a in t.args { std.sys.arg(mut command, a) }
     if t.env.len() > 0 { command.env = .Some(t.env.clone()) }
     std.sys.timeout(mut command, 900_000_000_000)
+    // Blood ends an older command when the same one starts in the same checkout, so two proofs take turns.
+    let turn: Option<std.os.Fd> = if t.program == "blood" { try { std.sys.Fs.open("$PASSED/.turn", .ReadWriteCreateNoFollow)? } } else { .None }
+    defer { if move turn is .Some(fd) { std.sys.Fs.close_quiet(move fd) } }
+    if turn is .Some(fd) { let _ = try std.sys.Fs.lock(fd, .Exclusive) }
     let out = std.sys.run_bytes(command, 4_000_000) catch { std.sys.IoError { .. } => return Told { ok: false, text: "FAILED  ${t.name}: could not start ${t.program}" } }
     let said = "${std.text.from_utf8_lossy(out.stdout)}${std.text.from_utf8_lossy(out.stderr)}"
     let ok = out.status is .Code { code: 0 } && !out.timed_out
@@ -95,17 +99,19 @@ priv fn run_in_turn(tasks: Vec<Task>) -> bool needs { Outside } {
     true
 }
 
-/// `env` is this program's own environment, `outputs` the file GitHub reads a step's outputs from.
-pub fn prove(changed: bool, env: Vec<str>, outputs: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
+/// `env` is this program's own environment, `outputs` the file GitHub reads a step's outputs from. The
+/// program is built and tried in the folder `at`, so that nothing can replace it on the way, and is put in
+/// `dist` once it has passed.
+pub fn prove(changed: bool, env: Vec<str>, outputs: str, at: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
     let from = std.sys.Clock.now()
     std.sys.Fs.make_dir_all(PASSED)?
     let files = all_files()?
     let me = std.sys.Process.self_path()?
-    let program = "${std.path.resolve(".")?}/dist/release"
+    let program = "${std.path.resolve(at)?}/release"
     std.sys.Fs.make_dir_all("dist")?
 
     // Everything a proof needs is built once. A full proof builds what would be published.
-    let build = Task { name: "build", program: "blood", args: ["build", "release.main", if changed { "--dev" } else { "--release" }, "-o", "dist/release"], env: env.clone() }
+    let build = Task { name: "build", program: "blood", args: ["build", "release.main", if changed { "--dev" } else { "--release" }, "-o", program.clone()], env: env.clone() }
     if !run_in_turn([build]) { return 1 }
     let size = std.sys.Fs.read(program)?.len()
     std.sys.Stdio.write_out("size    ${size / 1000} kB${if changed { ", before the optimised build" } else { "" }}\n")?
@@ -136,8 +142,17 @@ pub fn prove(changed: bool, env: Vec<str>, outputs: str) -> u8 needs { Outside, 
         }
     }
     let ok = !std.tasks.run_workers(lanes.len(), { i => run_in_turn(lanes[i]) }).contains(false)
+    if ok { put_down("dist/release", std.sys.Fs.read(program)?)? }
+    std.sys.Stdio.write_out("not tried here: the action, which only GitHub can run, and the other platforms\n")?
     std.sys.Stdio.write_out("${if ok { "proved" } else { "NOT PROVED" }} in ${seconds_since(from)}\n")?
     if ok { 0 } else { 1 }
+}
+
+/// A program under its name, whole or not at all.
+priv fn put_down(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 0o755)?
+    file.write_all(bytes) catch { e => { std.sys.AtomicFile.abort(move file); fail e } }
+    std.sys.AtomicFile.commit_durable(move file, .Stable)?
 }
 
 priv fn for_blood(verb: str, env: Vec<str>) -> Task { Task { name: verb.clone(), program: "blood", args: [verb.clone()], env: env.clone() } }

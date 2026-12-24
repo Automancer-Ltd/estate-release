@@ -50,6 +50,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 | A credential that a step gives back as a JSON number, rounded or not, or as a JSON document in another layout is hidden, in the answer and on stderr | Same, and in Base64 as well | Better | `front`: "a credential comes back as a number" |
 | A listed private key, or one in a listed key file: each whole line of it is hidden. Broken into other lines, in part, or in Base64, it stays readable | Any 16 letters in a row of it are hidden, also in Base64, and each whole line | Better | `front`: "a private key in every layout", with the key listed and with its file listed |
 | Every text in a listed JSON document is hidden wherever it stands alone, so a project's name or an account's e-mail is lost from the evidence | All of that is hidden as well, but for an identifier under 8 harmless names, such as `project_id`, and an ordinary word or an open address under 11 others, such as `region` | Better | `front`: "a listed document with odd names, against what v1.3.13 hides of it" |
+| Every hidden name or ID reads `[redacted]`, so two services or two deployments with listed IDs look like one | Which variable it was, and where in it: `[redacted] SETTINGS.API_KEY`. It is the same after a restart, elsewhere, and with other secrets | Better | `front`: "a release knows its own version after a restart, elsewhere, and with other secrets" |
 | The secret alone is readable if it is a part of the listed value: a line `TOKEN=...` in a settings file, a password in an address, a document with a comma too many, a name | Hidden | Better | `front`: "a secret alone, listed in settings, an address or a damaged document" |
 | A listed value that is a name of the protocol, such as `location`, or a commit, breaks the answer: the release crashes, or cannot go back | No listed value changes the form of an answer | Better | `front`: "listed values that are pieces of an answer" |
 | Which variable was removed from a step's answer | Same | Same | `check`: "a credential in a refusal" |
@@ -70,6 +71,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 |---|---|---|---|
 | `read`, `check`, `do`; one JSON object in, one out, also over several lines if a credential is listed; 64 KiB; exits 0, 10, 75 and others | Same, and over several lines in any case | Same | `check`: "two lines", "too much output", and four endings of every step; `front`: "what only this version has" |
 | JSON nested as deep as fits in 64 KiB | At most 100 levels; a deeper answer counts as malformed, and stderr says so. A record holds the answer a few levels down and is read to 128 | Poorer, on purpose: every level is a call on the stack, and a limit that is known is safer than one that depends on the machine. Nothing that a provider answers comes near it | Test "what is no line with an object" |
+| A check that `verify` names twice: the last one counts, so `failed` and then `ok` goes live | Neither counts. It is no answer: the release ends as crashed with exit 5 and does not roll back, because a contradiction is no measured failure | Different on purpose | `front`: "a check that is named twice counts for nothing" |
 | A step that does not read its input can hold the command past its time limit | It is inside the time limit like everything else (test "the time limit counts from the start") | Better | `front`: "what only this version has" |
 | The variables a step sees | Same, and `do` sees `ESTATE_RELEASE_CALL` instead of `ESTATE_RELEASE_OWNER` and `LC_CTYPE` | Same | `check`: "ship, status and verify", "fleet: ship, then checks after live" |
 | Files that the caller had open do not reach a step | Same | Same | `kill`: each step says what it was given |
@@ -112,6 +114,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 | Outputs `json`, `exit-code` | Same | Same | `front`: "the action goes on" |
 | Restores the newest record of a run: `live` for `verify`, `failed` for `resume` and `rollback` | Any state that the command can start from. It never deletes or replaces a newer record that is already there, and says why it found none | Better | `front`: "the action goes on"; the job `candidate-continue` |
 | Uploads the journal under a name of its own, and tries again | Same, with the order of writers | Same | the jobs `candidate-ship` and `candidate-continue` |
+| A journal that is missing where one should be: the upload only warns, and the job stays green | The program says so on stderr and exits 5, or with its own code, and the upload fails. A `plan`, or a release refused before it had a journal, uploads nothing and fails nothing | Better | `front`: "the action goes on"; test "an upload is asked for only if" |
 | The runner's own `gh` reads the journal with the token | The runner's own `curl` does. The token is not in the list of processes and does not go to another host | Same | `front`: "the action goes on", which reads what `curl` was told |
 | Rights: `contents: read`, and `actions: read` to restore | Same | Same | the job `candidate-continue` |
 
@@ -120,6 +123,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 | v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `node scripts/publish.ts SHA [--wait SECONDS]`, exits 0, 1, 75 | `trial publish SHA [--wait SECONDS]`, the same exits | Same | `front`: "a commit is published with real git" |
+| What is published is downloaded for the check into a new folder for each run | Same, so two runs at the same moment do not check each other's files | Same | `front`: "a commit is published with real git" |
 | A retry does not move `v1` again after a rollback, but for one case: the answer to the move was lost | Not in that case either, because the move and its receipt are one push (`trial front`, with real git) | Better | `front`: "a commit is published with real git" |
 | `candidate=SHA`: the action against a made-up project | On three platforms, with 115 scenarios and 65 kills, and the action across two jobs. `action_only=true` tries just the action | Better | itself |
 | `published=REF`, `expected=SHA` | Same inputs. It tries the published file itself, with every scenario, and never a local build (`release --fetch REF`) | Better | itself, once something of this version is published; until then `candidate-fetch` |

@@ -20,18 +20,25 @@ pub fn main() -> u8 {
         }
         if args.len() > 0 && args[0] == "prove" {
             let env = ["${v.0}=${v.1}" for v in std.sys.Env.vars()]
-            return prove(args.contains("--changed"), env, std.sys.Env.var("GITHUB_OUTPUT") ?? "") ?? 1
+            let at = own_folder() ?? return 1
+            let code = prove(args.contains("--changed"), env, std.sys.Env.var("GITHUB_OUTPUT") ?? "", at) ?? 1
+            let _ = try std.sys.Fs.remove_tree(at)
+            return code
         }
         if args.len() < 2 { return usage() }
-        if args[0] == "publish" { provide { Forge.Live } { return publish(args.slice(1, args.len()), "dist/published") ?? 1 } }
+        if args[0] == "publish" {
+            let at = own_folder() ?? return 1
+            let code: u8 = provide { Forge.Live } { publish(args.slice(1, args.len()), at) ?? 1 }
+            let _ = try std.sys.Fs.remove_tree(at)
+            return code
+        }
         // `ONLY=text` picks scenarios by name.
         let only = std.sys.Env.var("ONLY") ?? ""
-        let base = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/estate-release-trial-${std.sys.Process.pid()}"
+        let base = own_folder() ?? return 1
         // `PIN=v1` tries a published version, through the launcher in PROGRAM.
         let m = Machine { pin: std.sys.Env.var("PIN"), home: std.sys.Env.var("HOME") ?? "", token: std.sys.Env.var("GH_TOKEN") ?? "", path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", host: std.sys.Env.hostname() ?? "", base: base.clone() }
         let rest = args.slice(1, args.len())
         let code: Option<u8> = try {
-            std.sys.Fs.make_dir_all(base)?
             provide { std.os.Libc } { leave_files_open(m)? }
             match args[0] {
                 "check" => check(rest, m, only)?,
@@ -55,6 +62,22 @@ pub fn main() -> u8 {
         // A failure keeps its folder, so that it can be looked at.
         if code == .Some(0) { let _ = try std.sys.Fs.remove_tree(base) } else { std.sys.Stdio.eprintln("kept: $base") }
         code ?? 1
+    }
+}
+
+/// A folder that no other run of this program uses, also not one at the same moment in the same checkout.
+priv fn own_folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/estate-release-trial-${std.enc.hex_str(std.sys.Random.bytes(8) ?? [])}"
+    std.sys.Fs.make_dir_all(at)?
+    at
+}
+
+test "no two runs share a folder" {
+    provide { std.sys.Host } {
+        let one = own_folder()?
+        let two = own_folder()?
+        assert one != two && std.sys.Fs.exists(one)? && std.sys.Fs.exists(two)?
+        for at in [one, two] { std.sys.Fs.remove_tree(at)? }
     }
 }
 
@@ -93,9 +116,28 @@ pub fn check(program: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, st
         }
     }
     // One that nobody plays any more would not be missed otherwise.
+    let count = answers.len()
     if only.is_empty() {
-        for name in expected.keys_view() { if !answers.any({ a => text_of(a, "scenario") == name }) { wrong += 1; std.sys.Stdio.write_out("WRONG $name: it was not played\n")? } }
+        for name in not_played([n.clone() for n in expected.keys_view()], answers) { wrong += 1; count += 1; std.sys.Stdio.write_out("WRONG $name: it was not played\n")? }
     }
-    std.sys.Stdio.write_out("${answers.len() - std.num.min(wrong, answers.len())} of ${answers.len()} scenarios answered as expected${if ours { ", ${meant()?.len()} of them on purpose not as v1.3.5 did" } else { "" }}\n")?
+    let meant_here = if ours { [one.scenario.clone() for one in meant()? if answers.any({ a => text_of(a, "scenario") == one.scenario })].len() } else { 0 }
+    std.sys.Stdio.write_out("${count - wrong} of $count scenarios answered as expected${if meant_here > 0 { ", $meant_here of them expected on purpose not to be as in v1.3.5" } else { "" }}\n")?
     if wrong == 0 && answers.len() > 0 { 0 } else { 1 }
+}
+
+/// The scenarios that an answer is expected of and none came.
+priv fn not_played(expected: Vec<str>, answers: Vec<str>) -> Vec<str> {
+    [name.clone() for name in expected if !answers.any({ a => text_of(a, "scenario") == name })]
+}
+
+test "a scenario that nobody plays any more is missed" {
+    let answers: Vec<str> = ["{\"scenario\":\"one\"}", "{\"scenario\":\"two\"}"]
+    assert not_played(["one", "two"], answers).is_empty() && not_played(["one", "two", "three"], answers) == ["three"] && not_played(["one"], []) == ["one"]
+    // Each one that is expected can be played.
+    provide { std.sys.SystemFs } {
+        let names = ["{\"scenario\":${std.json.encode(s.name)}}" for s in load()?]
+        let wanted: Vec<str> = []
+        for line in std.sys.Fs.read_text(EXPECTED)?.lines() { if !line.is_empty() { wanted.push(text_of(line, "scenario")) } }
+        assert wanted.len() == names.len() && not_played(wanted, names).is_empty()
+    }
 }

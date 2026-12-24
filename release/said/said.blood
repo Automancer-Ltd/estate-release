@@ -63,9 +63,12 @@ priv const NAMES: [str; 18] = [
 /// The words that the protocol has for `change` and `schema`.
 priv const WORDS: [str; 6] = ["update", "no-op", "needs-approval", "additive", "none", "breaking"]
 
-/// What stands under these is compared between answers, and handed to later steps to find something by. So
-/// are the names of what stands under the next.
-priv const IDS: [str; 4] = ["deployment", "digest", "location", "hash"]
+/// What a text is for: only to be read, to find something by in a later step, or also to be compared with
+/// what another answer said.
+@derive(Copy)
+priv enum Kind { Text, Found, Compared }
+
+/// The names of what stands under these are compared.
 priv const MAPS: [str; 4] = ["deployments", "services", "restored", "checks"]
 
 /// And those for a check.
@@ -78,8 +81,8 @@ priv struct Open { under: str, names: Map<str, str> }
 /// `under` is the last name. Up to `document` everything is part of a listed document.
 priv struct Cleaning { out: str, found: Vec<str>, open: Vec<Open>, under: str, document: u64 }
 
-priv fn Cleaning.clean(mut c: Cleaning, text: str, hide: release.Redactor, is_id: bool) -> str {
-    let clean = if is_id { hide.clean_id(text) } else { hide.clean(text) }
+priv fn Cleaning.clean(mut c: Cleaning, text: str, hide: release.Redactor, kind: Kind) -> str {
+    let clean = match kind { .Text => hide.clean(text), .Found => hide.clean_id(text, false), .Compared => hide.clean_id(text, true) }
     for name in clean.found { if !c.found.contains(name) { c.found.push(name.clone()) } }
     clean.text.clone()
 }
@@ -101,7 +104,7 @@ priv fn Cleaning.go_over(mut c: Cleaning, line: str, hide: release.Redactor) {
         } else if b == '-' || release.is_digit(b) {
             while i < line.len() && release.is_numeric(line.byte(i)) { i += 1 }
             let number = line[start..i].clone()
-            let hidden = c.clean(number, hide, false) != number || start < c.document
+            let hidden = c.clean(number, hide, .Text) != number || start < c.document
             c.out.push(if hidden { std.json.encode(release.HIDDEN) } else { number })
         } else {
             if b == '{' || b == '[' {
@@ -126,9 +129,10 @@ priv fn Cleaning.text(mut c: Cleaning, plain: str, at: u64, hide: release.Redact
     if c.under == "activatedAt" && (try release.Moment.parse(plain)) is .Ok(_) { return plain.clone() }
     if (c.under == "change" || c.under == "schema") && WORDS.any({ w => w == plain }) { return plain.clone() }
     if c.open.len() > 0 && c.open[c.open.len() - 1].under == "checks" && HEALTH.any({ w => w == plain }) { return plain.clone() }
-    let is_id = IDS.any({ name => name == c.under }) || (c.open.len() > 0 && c.open[c.open.len() - 1].under == "deployments")
-    if at < c.document && !is_id { return release.HIDDEN.clone() }
-    c.clean(plain, hide, is_id)
+    let in_deployments = c.open.len() > 0 && c.open[c.open.len() - 1].under == "deployments"
+    let kind: Kind = if in_deployments || c.under == "deployment" || c.under == "hash" { .Compared } else if c.under == "digest" || c.under == "location" { .Found } else { .Text }
+    if at < c.document && kind is .Text { return release.HIDDEN.clone() }
+    c.clean(plain, hide, kind)
 }
 
 /// The names of the object at `from`, and what each is written as now. Two that would be the same are
@@ -146,7 +150,7 @@ priv fn Cleaning.names_at(mut c: Cleaning, line: str, from: u64, hide: release.R
             if depth != 1 || !is_key(line, i) { continue }
             let plain = std.json.decode<str>(line[start..i]) ?? ""
             if names.contains(plain) || hidden.any({ h => h.0 == plain }) { continue }
-            let now = if NAMES.any({ n => n == plain }) { plain.clone() } else { c.clean(plain, hide, MAPS.any({ m => m == c.under })) }
+            let now = if NAMES.any({ n => n == plain }) { plain.clone() } else { c.clean(plain, hide, if MAPS.any({ m => m == c.under }) { .Compared } else { .Text }) }
             if now == plain { names.insert(plain, now) } else { hidden.push((plain, now)) }
             continue
         }

@@ -154,8 +154,9 @@ priv layer Forge.MadeUp: Forge needs { Github, std.sys.Fs } {
         if args.len() > 1 && args[1] == "download" {
             let _: Option<()> = try {
                 std.sys.Fs.make_dir_all("/published")?
-                std.sys.write_text("/published/release.mjs", "bundle")?
-                std.sys.write_text("/published/SHA256SUMS", "${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(Github.look().bundle)))}  release.mjs\n")?
+                for name in ["release.mjs", "SHA256SUMS"] { let _ = try std.sys.Fs.remove("/published/$name") }
+                if Github.look().bundle != "lost" { std.sys.write_text("/published/release.mjs", "bundle")? }
+                if Github.look().bundle != "lost sums" { std.sys.write_text("/published/SHA256SUMS", "${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(Github.look().bundle)))}  release.mjs\n")? }
             }
         }
         said
@@ -198,12 +199,14 @@ test "nothing is tagged until check and self-test have both passed on that commi
 }
 
 test "v1 moves only to a release that is out, whole and built here from this commit" {
-    for c in [("built", "failure", 1u8), ("built", "running", 75), ("missing", "SHA256SUMS", 75), ("missing", "release-linux-arm64", 75), ("draft", "", 75), ("forged", "", 1), ("bundle", "another", 1)] {
+    for c in [("built", "failure", 1u8), ("built", "running", 75), ("missing", "SHA256SUMS", 75), ("missing", "release-linux-arm64", 75), ("draft", "", 75), ("forged", "", 1), ("bundle", "another", 1), ("bundle", "lost", 1), ("bundle", "lost sums", 1)] {
         provide { Rehearsal } {
             started()
             if c.0 == "built" && c.1 == "running" { Github.change("missing", "release.mjs") }
             Github.change(c.0, c.1)
             assert published("30")? == c.2
+            // It says what it saw: a file that is not there matches nothing, but was not compared either.
+            if c.0 == "bundle" { assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("does not match") == (c.1 == "another") && std.sys.Stdio.CaptureControl.stderr_text()?.contains("cannot be read") == (c.1 != "another") }
             assert Github.look().pushes == [TAG, FROM] && Github.look().refs.lookup(V1) == .Some(OLD)
         }
     }

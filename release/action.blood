@@ -163,11 +163,26 @@ priv fn Journal.take_in(mut j: Journal, kept: Kept) -> Result<(), str> needs { s
 ///
 /// The journal is kept under a name of its own, so two uploads of one run never collide. It
 /// carries the release ID, so that a later job can find it.
-pub fn Inputs.outputs_text(i: Inputs, line: str, code: u8, output: Output, unique: str) -> str {
+pub fn Inputs.outputs_text(i: Inputs, line: str, code: u8, output: Output, unique: str, keeps: bool) -> str {
     let command = if Wanted.parse(i.words) is .Some(w) { w.command.name() } else { "refused" }
     let id = output.release.clone() ?? i.release.clone() ?? ""
-    let name = if is_release_id(id) { "release-record-$id-$command-$unique" } else { "release-record-$command-$unique" }
+    // Without a release there is nothing to keep, and the upload is left out.
+    let name = if !keeps { "" } else if is_release_id(id) { "release-record-$id-$command-$unique" } else { "release-record-$command-$unique" }
     "json=$line\nexit-code=$code\nartifact=$name\njournal=${i.journal}\n"
+}
+
+/// Whether there is a journal to keep: this command's release is in it, or another one. What cannot be
+/// looked at is to be kept, so that the upload says what is wrong with it.
+priv fn Inputs.has_journal(i: Inputs, output: Output) -> bool needs { std.sys.Fs } {
+    if output.release is .Some(_) { return true }
+    let entries = std.sys.Fs.list(i.journal) catch { std.sys.IoError { kind, .. } => return !(kind is .NotFound) }
+    entries.any({ e => e.name.starts_with("rel_") && e.name.ends_with(".json") })
+}
+
+/// Whether the record of the release that a command answered with is where the upload will look for it.
+pub fn Inputs.has_record(i: Inputs, output: Output) -> bool needs { std.sys.Fs } {
+    let .Some(id) = output.release else { return true }
+    std.sys.Fs.exists("${i.journal}/$id.json") ?? false
 }
 
 /// Tells the workflow the result, and where the journal is and what to keep it under.
@@ -176,7 +191,7 @@ pub fn Inputs.report(i: Inputs, line: str, code: u8, output: Output) -> bool nee
     let written: Option<()> = try {
         let fd = std.sys.Fs.open(i.outputs, .Append)?
         defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.write_all(fd, std.bytes.of_str(i.outputs_text(line, code, output, unique)))?
+        std.sys.Fs.write_all(fd, std.bytes.of_str(i.outputs_text(line, code, output, unique, i.has_journal(output))))?
     }
     written is .Some(_)
 }

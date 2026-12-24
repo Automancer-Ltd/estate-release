@@ -397,8 +397,12 @@ credentials redacted, and stays out of the journal and JSON result.
 | `migrate` | `migrations`, an array of applied migration names. |
 | `upload` | `deployments`, a map from service name to expected live deployment ID. Submit activation here. A no-op can adopt a deployment already serving the expected commit. |
 | `read_live` | `services`, a map from service name to `{commit, deployment, activatedAt}`. Activation time is a timestamp. At promotion, return `done:false` while the expected deployment is pending. The machine polls until every expected ID and commit is live or the promotion wait expires. |
-| `verify` | `checks`, a map from check name to `ok\|failed\|unknown`. Exit 0 with `failed` for measured failure. An empty map or an unknown result holds unless another check measured failure. |
+| `verify` | `checks`, a map from check name to `ok\|failed\|unknown`. Exit 0 with `failed` for measured failure. An empty map or an unknown result holds unless another check measured failure. A name that is there twice is no answer: see below. |
 | `rollback` | `restored`, a map from service name to the restored commit. Read provider state and compare it to the rollback point before returning `done:true`. Include any required removal of newly introduced services in that check. |
+
+**A name that is there twice in the answer of `verify`** makes the whole answer worthless, because the two may contradict each
+other. The release then ends as crashed with exit 5 and does not roll back: a contradiction is no measured failure. Mend the
+step and run `release resume ID`. Versions before 1.4.0 took the last one, so a failure that stood first was lost.
 
 ### What is hidden and what is not
 
@@ -423,7 +427,16 @@ journal, the result and the notification.
 
 **Services and deployments stay two.** In the names of services, deployments and checks, and under `deployment`, `digest`,
 `location` and `hash`, an ordinary word that was only found inside a listed value stays, because later steps look things up by
-it. What is hidden there gets a number, as in `[redacted] 3`, which is the same in every answer of a release.
+it. In the names, and under `deployment` and `hash`, what is hidden says which secret it was: the variable, and the place in
+its value if it was only a part, as in `[redacted] SETTINGS.API_KEY`. That says nothing of the secret itself. It stays the
+same after a restart, on another machine, and when other secrets are changed, added or listed in another order. So a release
+that is resumed or rolled back still knows its own version. Two cases remain, and only for an ID that is itself a secret:
+
+- **That very value is changed, moved to another place, or no longer listed while a release is on its way.** Then nobody can
+  tell whether the version is its own. The release does not go live, writes nothing again and says what to run. List the
+  value as before, and `resume` goes on. The same holds for a release that v1.3.13 or earlier began with such an ID.
+- **Another ID takes its place in the same variable.** The two read the same, and only the commit tells them apart. So do
+  not list deployment IDs as credentials.
 
 **An answer keeps its form.** Only its texts, names and numbers are cleaned, each for itself, so no listed value can turn an
 answer into none. That is why these stay, even if a listed value is the same: the names of the protocol, its words for
@@ -534,6 +547,9 @@ The action exposes `json` and `exit-code`, logs each saved move as
 `RELEASE_RECORD_JSON=`, and uploads the journal as a uniquely named
 `release-record-*` artifact even when the command fails. Set a workflow
 concurrency group for each route.
+
+A command that leaves nothing to keep uploads nothing, and the upload does not fail for it: a `plan`, or a release that was
+refused before it had a journal. If a record should be there and is not, the action says so on stderr and the job fails.
 
 For `verify` or `resume`, check out the recorded project commit and pass the
 `release-id` and `record-run-id` of the run that uploaded the journal. Use

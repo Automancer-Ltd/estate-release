@@ -102,7 +102,8 @@ runs:
         path: |
           ${{ steps.release.outputs.journal }}/rel_*.json
           ${{ steps.release.outputs.journal }}/writers-*.json
-        if-no-files-found: ignore
+        # The program names an artifact only if there is a journal to keep.
+        if-no-files-found: error
         overwrite: true
         include-hidden-files: true
     - name: Wait before uploading again
@@ -117,6 +118,6 @@ runs:
         path: |
           ${{ steps.release.outputs.journal }}/rel_*.json
           ${{ steps.release.outputs.journal }}/writers-*.json
-        if-no-files-found: ignore
+        if-no-files-found: error
         overwrite: true
         include-hidden-files: true

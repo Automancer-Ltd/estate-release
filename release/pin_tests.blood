@@ -9,6 +9,12 @@ priv const REFS: str = "001e# service=git-upload-pack\n0000000000000000000000000
 priv layer Provenance.Ours: Provenance { fn is_ours(_path: str, _tag: str) -> bool { true } fn has_node() -> bool { true } }
 priv layer Provenance.Forged: Provenance { fn is_ours(_path: str, _tag: str) -> bool { false } fn has_node() -> bool { false } }
 
+/// Says which file it was asked about, and accepts none.
+priv layer Provenance.Telling: Provenance needs { std.sys.Stdio } {
+    fn is_ours(path: str, _tag: str) -> bool { complain("asked about $path\n"); false }
+    fn has_node() -> bool { true }
+}
+
 priv fn route(path: str, body: str) -> http.StubRoute { http.StubRoute.text(.Get, .Exact { path: "/$REPOSITORY$path" }, 200, body) }
 
 /// A GitHub that also has `more`, asked first.
@@ -35,14 +41,14 @@ priv fn github() -> http.ClientStubConfig {
 priv const NOTHING: Journal = Journal { dir: "/app/.release-records", github: false }
 
 /// What the launcher makes of a pin, in words.
-priv fn chosen(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn chosen(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     std.sys.Env.TestControl.set("HOME", "/home")
     std.sys.Env.TestControl.set("RELEASE_MACHINE_REF", pin)
     let c = choose(["plan"], "/app", NOTHING) catch { Refusal { reason, .. } => return reason }
     match c { .Stay => "stay", .Become { path, args } => "$path ${std.text.join(args, " ")}" }
 }
 
-bundle Machine = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture }
+bundle Machine = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Env.Test, Acme.Memory, Dice.Acme, std.sys.Stdio.Capture }
 
 test "a pin becomes the version it stands for, and the program itself stays when it is that version" {
     provide { Machine, http.Client.Stub(github()), Provenance.Ours } {
@@ -55,9 +61,18 @@ test "a pin becomes the version it stands for, and the program itself stays when
 }
 
 /// What `--fetch` answers, or why it refuses.
-priv fn fetched(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn fetched(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     std.sys.Env.TestControl.set("HOME", "/home")
     fetch_published(pin) catch { Refusal { reason, .. } => reason }
+}
+
+test "two commands that fetch one version at the same moment check a file of their own each" {
+    provide { Machine, http.Client.Stub(github()), Provenance.Telling } {
+        // The clock of this test stands still.
+        for _ in 0..2 { assert fetched("v1.9.0") == "release-provenance-unverified" }
+        let asked = [l.clone() for l in std.sys.Stdio.CaptureControl.stderr_text()?.lines() if l.starts_with("asked about ")]
+        assert asked.len() == 2 && asked[0] != asked[1]
+    }
 }
 
 test "what was published is fetched and checked even by the very version that it is" {

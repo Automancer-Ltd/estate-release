@@ -9,7 +9,7 @@ priv fn told(given: Vec<(str, str)>) -> str needs { std.sys.Env, std.sys.Env.Tes
     let i = Inputs.read("/work/project")
     if i.problem() is .Some(why) { return why }
     let output = Output { state: "refused", store: "github", reason: .Some("a\nb") }
-    i.outputs_text(std.json.encode(output), 10, output, "unique")
+    i.outputs_text(std.json.encode(output), 10, output, "unique", true)
 }
 
 /// The names of the outputs, in order.
@@ -35,7 +35,7 @@ test "a result that names no valid release cannot add an output either" {
         let output = Output { state: "refused", store: "github", release: .Some("x\njournal=/etc") }
         let i = Inputs.read("/work/project")
         assert i.release is .None
-        let text = i.outputs_text(std.json.encode(output), 10, output, "unique")
+        let text = i.outputs_text(std.json.encode(output), 10, output, "unique", true)
         assert names(text) == ["json", "exit-code", "artifact", "journal"] && text.contains("\nartifact=release-record-refused-unique\n")
     }
 }
@@ -63,5 +63,38 @@ test "a lagging list of artifacts does not hand back an earlier copy" {
             assert is_wanted("resume", r) == (r.settled() && !(r.state is .Live))
             assert is_wanted("rollback", r) == r.settled()
         }
+    }
+}
+
+test "an upload is asked for only if there is a journal, and a record that is gone is missed" {
+    let without = Output { state: "refused", store: "github" }
+    let with_one = Output { state: "live", store: "github", release: .Some(ID) }
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Env.Test, Acme.Memory, Dice.Acme } {
+        std.sys.Env.TestControl.set("GITHUB_OUTPUT", "/outputs")
+        std.sys.Env.TestControl.set("RECORD_DIRECTORY", "/kept")
+        std.sys.Env.TestControl.set("COMMAND", "ship")
+        let i = Inputs.read("/")
+        for c in [("no folder", false, false), ("an empty folder", false, false), ("a lock", false, false), ("somebody else's file", false, false), ("another record", true, false), ("its record", true, true)] {
+            match c.0 {
+                "an empty folder" => std.sys.Fs.make_dir_all("/kept")?,
+                "a lock" => std.sys.write_text("/kept/.lock-1", "")?,
+                "somebody else's file" => std.sys.write_text("/kept/package.json", "{}")?,
+                "another record" => std.sys.write_text("/kept/rel_x.json", "{}")?,
+                "its record" => std.sys.write_text("/kept/$ID.json", "{}")?,
+                _ => (),
+            }
+            for output in [without.clone(), with_one.clone()] {
+                std.sys.write_text("/outputs", "")?
+                assert i.report("{}", 0, output)
+                let kept = !std.sys.Fs.read_text("/outputs")?.contains("\nartifact=\n")
+                // A release that was answered with has to be there, so its upload is asked for in any case.
+                assert "${c.0} $kept ${i.has_record(output)}" == "${c.0} ${c.1 || output.release is .Some(_)} ${c.2 || output.release is .None}"
+            }
+        }
+        // What cannot be looked at is asked for as well, so that the upload says what is wrong.
+        std.sys.write_text("/no-folder", "")?
+        std.sys.Env.TestControl.set("RECORD_DIRECTORY", "/no-folder")
+        std.sys.write_text("/outputs", "")?
+        assert Inputs.read("/").report("{}", 0, without) && !std.sys.Fs.read_text("/outputs")?.contains("\nartifact=\n")
     }
 }
