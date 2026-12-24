@@ -73,7 +73,7 @@ test("unfinished or failed checks never reach a numbered tag", async (t) => {
 
 test("an interrupted publication resumes without repeating a tag or restarting the clock", async (t) => {
   const release = await rehearsal(t)
-  const clock = (stderr: string) => /release clock started (\S+)/.exec(stderr)?.[1]
+  const clock = (stderr: string) => /the clock runs from the merge at (\S+)/.exec(stderr)?.[1]
 
   await release.set({ killAt: "release download" })
   const afterPublication = release.publish()

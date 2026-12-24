@@ -13,6 +13,8 @@ step's `check`. Resume depends on both.
 
 Moving `v1` changes the production releases of every project that pins it. A merge to `main` publishes nothing; pushing a
 `vX.Y.Z` tag publishes a release, and numbered tags cannot be moved afterwards.
+GitHub refuses a numbered tag until `check` and `self-test` have passed on its
+commit (tag ruleset "numbered release tags never move").
 
 ## Publish and move v1
 

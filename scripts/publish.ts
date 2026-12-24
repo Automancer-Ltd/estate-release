@@ -60,7 +60,7 @@ async function publish() {
   const gh = (...args: string[]) => run("gh", [...args, "--repo", repo])
   const json = <T>(...args: string[]): T => JSON.parse(gh(...args)) as T
 
-  git("fetch", "--quiet", "--no-tags", "origin", "main")
+  git("fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
   const onMain = (sha: string, descendant: string) => {
     try {
       git("merge-base", "--is-ancestor", sha, descendant)
@@ -78,7 +78,7 @@ async function publish() {
   const elapsed = () => Math.round((Date.now() - Date.parse(instructionAt)) / 1000)
   const remoteTag = (name: string) =>
     git("ls-remote", "origin", `refs/tags/${name}`).split(/\s/)[0] || undefined
-  say(`${tag} from ${commit} in ${repo}; release clock started ${instructionAt} (${elapsed()}s ago)`)
+  say(`${tag} from ${commit} in ${repo}; the clock runs from the merge at ${instructionAt} (${elapsed()}s ago)`)
 
   const tagged = remoteTag(tag)
   if (tagged && tagged !== commit) {
@@ -131,7 +131,7 @@ async function publish() {
     return !found.isDraft && names.includes("release.mjs") && names.includes("SHA256SUMS") ? found : undefined
   })
 
-  let body = release.body
+  let body = release.body.replaceAll("\r", "")
   const note = (line: string) => {
     if (body.split("\n").includes(line)) return
     const directory = mkdtempSync(join(tmpdir(), "publish-notes-"))
@@ -143,7 +143,6 @@ async function publish() {
     }
     body = readRelease().body.replaceAll("\r", "")
   }
-  body = body.replaceAll("\r", "")
   const promoted = `Promoted to v1: ${commit}`
 
   if (remoteTag("v1") === commit) {
