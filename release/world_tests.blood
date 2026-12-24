@@ -73,6 +73,7 @@ struct Acme.State {
     swaps: str = ""
     swaps_at: str = ""
     swaps_after: u64 = 0
+    swaps_to: str = "another program"
     /// To go back it deploys the old commit once more.
     redeploys: bool = false
     /// Its rollback says that it is done and does nothing.
@@ -163,6 +164,7 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "nothing is broken" => a.broken = "",
                 "redeploys" => a.redeploys = true,
                 "lies" => a.lies = true,
+                "swaps for nothing" => a.swaps_to = "",
                 "is honest" => a.lies = false,
                 "shows it back late" => a.back_lag_ms = 5000,
                 "is not heard after going back" => a.mute = true,
@@ -260,7 +262,7 @@ layer Steps.Acme: Steps needs { Acme, std.sys.Fs, std.sys.Clock } {
         if takes > 0 { std.sys.Clock.sleep(std.time.millis(std.num.min(takes, limit_ms.to_i64()))) }
         if !now.swaps.is_empty() && "$program ${question.name()}" == now.swaps_at && (now.swaps_after == 0 || [c.len() for c in now.calls if c == now.swaps_at].len() == now.swaps_after) {
             // Without a number it changes every time.
-            let _ = try std.sys.write_text("$FOLDER/${now.swaps}", if now.swaps_after == 0 { "program ${now.calls.len()}" } else { "another program" })
+            let _ = try std.sys.write_text("$FOLDER/${now.swaps}", if now.swaps_after == 0 { "program ${now.calls.len()}" } else { now.swaps_to })
         }
         // The rehearsal reads it once; this is the reading before a write.
         if program == "read_live" && !now.during_live.is_empty() && [c.len() for c in now.calls if c == "read_live read"].len() == 2 { Acme.set(now.during_live) }
@@ -1606,6 +1608,24 @@ test "a rollback whose file is gone for a moment is looked for again, and one th
             }
         }
     } }
+}
+
+test "a rollback whose file goes right after its check is looked for again before it is started" {
+    for back_after in [3000i64, 0] {
+        provide { World } {
+            set_up()?
+            let id = command(["ship"]).output.release ?? ""
+            Acme.set("swaps for nothing")
+            Acme.set("swaps rollback rollback check ${count_calls("rollback check") + 1}")
+            let from = Moment.now().ms
+            if back_after > 0 { Acme.set("saved again at ${from + back_after}") }
+            let a = command(["rollback", id.clone()])
+            let spent = Moment.now().ms - from
+            if back_after > 0 { assert a.output.state == "rolledBack" && spent >= back_after && spent < back_after + 1500 && Acme.look().writes.len() == 3 } else {
+                assert a.output.state == "rollbackCrashed" && spent >= 10_000 && spent < 11_500 && Acme.look().writes == ["migrate", "upload"]
+            }
+        }
+    }
 }
 
 test "one step that cannot be read does not hide that another has changed" {

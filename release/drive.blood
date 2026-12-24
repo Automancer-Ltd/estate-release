@@ -210,6 +210,14 @@ priv fn Site.is_away(s: Site, step: Step) -> bool needs { std.sys.Fs } {
     match there { .Ok(bytes) => bytes.is_empty(), .Err(e) => e.kind is .NotFound }
 }
 
+/// Waits a moment for the file of a rollback to come back, and says no once that has taken too long.
+priv fn Site.look_for(s: Site, step: WritingStep, mut until: Option<u64>, mut tries: Tries) -> bool needs { std.sys.Clock, std.sys.Stdio } {
+    if until is .None { complain("release: ${s.program(step.step())} is being changed or is not there, so it is looked for again, for ${AWAY_NS / 1_000_000_000} seconds.\n") }
+    let end = until ?? std.sys.Clock.now() + AWAY_NS
+    until = .Some(end)
+    std.sys.Clock.now() < end && tries.again(true, 1000)
+}
+
 /// Makes the one write that `right` is for: asks `check`, and calls `do` only when [[next]] says so.
 /// `r` is saved with each intent and each reply. All of it is over by `until`.
 priv fn Site.write(s: Site, route: permit.Route, mut right: permit.Right, mut r: Record, until: u64, mut run_now: Vec<Step>) -> Result<Reply, Stop>
@@ -254,10 +262,7 @@ priv fn Site.write(s: Site, route: permit.Route, mut right: permit.Right, mut r:
                 .Err(stop) => {
                     // An editor that saves the file takes it away for a moment, or empties it.
                     if !(stop is .Crashed { .. }) || !(step is .Rollback) || !(s.is_away(step.step()) || s.steps_now() != steps_seen) { return .Err(stop.clone()) }
-                    if away_until is .None { complain("release: ${s.program(step.step())} is being changed or is not there, so it is looked for again, for ${AWAY_NS / 1_000_000_000} seconds.\n") }
-                    let end = away_until ?? std.sys.Clock.now() + AWAY_NS
-                    away_until = .Some(end)
-                    if std.sys.Clock.now() >= end || !tries.again(true, 1000) { return .Err(stop.clone()) }
+                    if !s.look_for(step, mut away_until, mut tries) { return .Err(stop.clone()) }
                 },
             },
             .Adopt => return if found is .Some(reply) { .Ok(reply.clone()) } else { .Err(.Crashed { reason: .None }) },
@@ -297,6 +302,11 @@ priv fn Site.write(s: Site, route: permit.Route, mut right: permit.Right, mut r:
                     told_changed = true
                     // Whoever saves it all the time is not to be asked without a pause.
                     let _ = tries.again(true, 0)
+                    continue
+                }
+                // It may have gone right after its check, and then nothing can be started.
+                if step is .Rollback && s.is_away(step.step()) {
+                    if !s.look_for(step, mut away_until, mut tries) { return .Err(.Crashed { reason: .None }) }
                     continue
                 }
                 let left = tries.left_ms()

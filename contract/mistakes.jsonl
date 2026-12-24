@@ -842,7 +842,7 @@
 {"name": "a file that is away ends it", "file": "release/drive.blood", "was": "if !(stop is .Crashed { .. }) || !(step is .Rollback) ||", "now": "if true ||"}
 {"name": "a file that is away is waited for by all", "file": "release/drive.blood", "was": "!(s.is_away(step.step()) || s.steps_now() != steps_seen)", "now": "false"}
 {"name": "an empty file is there", "file": "release/drive.blood", "was": ".Ok(bytes) => bytes.is_empty()", "now": ".Ok(bytes) => false"}
-{"name": "a file that stays away is waited for to the end", "file": "release/drive.blood", "was": "if std.sys.Clock.now() >= end || !tries.again(true, 1000)", "now": "if !tries.again(true, 1000)"}
+{"name": "a file that stays away is waited for to the end", "file": "release/drive.blood", "was": "std.sys.Clock.now() < end && tries.again(true, 1000)", "now": "tries.again(true, 1000)"}
 {"name": "rehearsed anywhere", "file": "release/drive.blood", "was": "    if !is_unchanged(r.context.rehearsed_on ?? \"\", s.here, step) { return false }\n", "now": ""}
 {"name": "here: system left out", "file": "release/session.blood", "was": "stands_for([system, folder.clone()])", "now": "stands_for([folder.clone()])"}
 {"name": "here: folder left out", "file": "release/session.blood", "was": "stands_for([system, folder.clone()])", "now": "stands_for([system])"}
@@ -880,10 +880,11 @@
 {"name": "release without the action", "file": ".github/workflows/build.yml", "was": "    needs: action-ship\n", "now": "    needs: build\n"}
 {"name": "platform step skipped", "file": ".github/workflows/build.yml", "was": "      - run: dist/trial kill ", "now": "      - if: false\n        run: dist/trial kill "}
 {"name": "scan of nothing passes", "file": "trial/secrets.blood", "was": "if !scanned.0 || commits == 0 {", "now": "if !scanned.0 {"}
+{"name": "crlf-key", "file": "release/key.blood", "was": " || bytes[i] == '\\r'", "now": ""}
+{"name": "foreign after nothing of ours is a failure", "file": "release/drive.blood", "was": ".Err(if r.taken_back(live) is .Not { .. } { .Outside { reason, next } } else { .Replaced { reason, next } })", "now": ".Err(.Outside { reason, next })"}
+{"name": "foreign never holds a release that is still live", "file": "release/drive.blood", "was": ".Err(if r.taken_back(live) is .Not { .. } { .Outside { reason, next } } else { .Replaced { reason, next } })", "now": ".Err(.Replaced { reason, next })"}
+{"name": "rollback gone after its check", "file": "release/drive.blood", "was": "if step is .Rollback && s.is_away(step.step()) {", "now": "if false {"}
 {"name": "same name not told", "file": "release/drive.blood", "was": "if whose(r.facts_of(one.0, now)) is .BeforeAndOurs {", "now": "if false {"}
 {"name": "no answer is success", "file": "release/drive.blood", "was": "        if last is .Temporary { .. } { complain(", "now": "        if last is .Temporary { .. } { return .Ok(()) }\n        if last is .Temporary { .. } { complain("}
 {"name": "supersede: live need not descend", "file": "release/session.blood", "was": "if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {", "now": "if false {"}
 {"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}
-{"name": "crlf-key", "file": "release/key.blood", "was": " || bytes[i] == '\\r'", "now": ""}
-{"name": "foreign after nothing of ours is a failure", "file": "release/drive.blood", "was": ".Err(if r.taken_back(live) is .Not { .. } { .Outside { reason, next } } else { .Replaced { reason, next } })", "now": ".Err(.Outside { reason, next })"}
-{"name": "foreign never holds a release that is still live", "file": "release/drive.blood", "was": ".Err(if r.taken_back(live) is .Not { .. } { .Outside { reason, next } } else { .Replaced { reason, next } })", "now": ".Err(.Replaced { reason, next })"}
