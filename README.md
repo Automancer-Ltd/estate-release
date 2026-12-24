@@ -385,6 +385,7 @@ with a valid response is a named failure. A diagnostic object on stdout supplies
 usable diagnostic is supplied. A rehearsal probe exiting 75 must still return
 an empty or valid response. Other missing or malformed responses, signals, and
 per-command timeouts are crashes. The subprocess stdout limit is 64 KiB.
+JSON nested deeper than 128 levels counts as malformed.
 Text a step writes to stderr goes to the command's stderr, with listed
 credentials redacted, and stays out of the journal and JSON result.
 
@@ -499,6 +500,8 @@ handoff between jobs in the same run. For a later run, take the ID from the
 earlier run's URL. The action saves the updated artifact to the current run.
 You can also restore a journal yourself and pass its `record-directory`.
 
+The action takes over a journal of up to 64 MB, packed, which is that of tens of thousands of releases.
+From a larger one it says so on stderr and runs nothing.
 A runner that dies before its artifact is uploaded takes the journal with it.
 The log keeps every saved record, but a new `ship` then has only `check` to
 tell it what the lost one did.
@@ -516,7 +519,8 @@ wait out the step's time limit first.
 The program is written in [Blood](https://blood-lang.org) and pinned to one compiler in `workspace.blood`.
 
 - **Before a push, run this one command.** It builds the program and runs every proof this machine can give, in under
-  two minutes: `blood build trial.main --dev -o dist/trial && dist/trial prove`. With `--changed` it skips a slow proof
+  two minutes: `blood build trial.main --dev -o dist/trial && dist/trial prove`. A new clone first needs
+  `blood pkg fetch`, once. With `--changed` it skips a slow proof
   that has already passed for the same code, and says so. Pull requests run that.
   [Where each proof runs](docs/blood/DESIGN.md#where-each-proof-runs) lists them all.
 - `blood check`, `blood lint` and `blood test` are the quicker half. The tests hold a model of every order of events
@@ -532,7 +536,8 @@ The program is written in [Blood](https://blood-lang.org) and pinned to one comp
 - `dist/trial check "$PWD/dist/release"` plays the commands in [scenarios.json](contract/scenarios.json) and compares
   every answer with what v1.3.5 gave. `ONLY=verify` picks scenarios by name.
 - `dist/trial front "$PWD/dist/release"` tries what only counts when the built program uses it: credentials in every
-  spelling (it needs `jq`), damaged journals, a journal restored through `curl`, and publishing with real `git`.
+  spelling (it needs `jq`), damaged journals, an approval that is withdrawn or a record that is saved by somebody else in
+  the middle of a release, a journal restored through `curl`, and publishing with real `git`.
 - `dist/trial kill "$PWD/dist/release"` kills real releases, keepers and steps at every stage and carries them on. Add
   `-- node /path/to/v1.3.8/release.mjs` to carry them on with another version.
 

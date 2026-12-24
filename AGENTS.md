@@ -1,6 +1,6 @@
 # Estate Release
 
-Before a push, run every proof: `blood build trial.main --dev -o dist/trial && dist/trial prove`. A pull request skips a
+Before a push, run every proof: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`. A pull request skips a
 slow proof only when `trial/prove.blood` can tell that nothing it protects has changed. When unsure whether a file
 matters to a proof, leave it out of that list, so that the proof runs. [README.md](README.md#develop) holds the step
 protocol and the single commands, and [DESIGN.md](docs/blood/DESIGN.md) says why a write is made the way it is.
@@ -32,7 +32,7 @@ Keep those two names. The version is in the three `package.blood` files and in `
 2. Build and drive the merge commit on every platform, and use its action across two jobs:
    `gh workflow run ci.yml --ref main -f candidate=<full-sha>`. This run only reads: it holds no secret and cannot
    publish. A build that is broken on one platform is found here, before its number is used up.
-3. From a clean, current checkout: `blood build trial.main --dev -o dist/trial && dist/trial publish <full-sha>`. It waits
+3. From a clean, current checkout: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial publish <full-sha>`. It waits
    for `check` and `self-test` on that commit, pushes the numbered tag, checks what was published and who built it, writes
    the previous `v1` into the release notes, moves `v1` and runs the published check. Every step reads GitHub first, so
    after an interruption, or exit 75, run the same command again. Do not push a numbered tag by hand: its receipt,

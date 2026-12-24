@@ -57,7 +57,7 @@ priv const KEY_FILE: str = "{\"type\": \"dummy\", \"key\": \"fixture-only-inner-
 test "a credential that comes back as a number or as a document is hidden" {
     let r = Redactor.new([("PIN", DIGITS), ("LONG", ROUNDED), ("ACCOUNT", KEY_FILE)])
     // Python, Node and jq round a long number, each in its own spelling.
-    for n in ["4827159360", "4.82715936e9", "4.82715936E+09", "48271593600e-1", "4827159360.0", "-4827159360", "1.4827159360e10", "91827364550918273645", "91827364550918270000", "9.182736455091827e+19", "-9.182736455091827e+19"] {
+    for n in ["4827159360", "4.82715936e9", "4.82715936E+09", "48271593600e-1", "4827159360.0", "-4827159360", "1.482715936e10", "91827364550918273645", "91827364550918270000", "9.182736455091827e+19", "-9.182736455091827e+19"] {
         let h = said.hear("{\"evidence\":{\"n\":$n,\"size\":48271593,\"e\":4.827e3}}", r)
         assert "$n: ${h.said.object()}" == "$n: ${Option.Some("{\"evidence\":{\"n\":\"[redacted]\",\"size\":48271593,\"e\":4.827e3}}")}"
         assert h.found.len() == 1 && !h.spoiled

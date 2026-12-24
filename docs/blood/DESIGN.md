@@ -101,8 +101,9 @@ memory, made in this command, and the namespace `release.permit` is the only cod
 | Value | Made from | What the compiler refuses |
 |---|---|---|
 | `Route` (linear) | The route's lock | Forgetting to give it back |
-| `Checked`, `Fresh` | A plan read now that equals the rehearsed one in every part and needs no approval; then the live version read now | Making one from a record |
-| `Permit` | The route, and `Fresh` for a first write, or a record that has already written | A write with no plan, way back or route |
+| `Checked`, `Seen` | A plan read now that equals the rehearsed one in every part and needs no approval; then the live version read now | Making one from a record |
+| `Proposal` | The route and `Seen` | Saving an intent before the approval is read again |
+| `Permit` | A proposal and a `Checked` that is newer, or a record that has already written | A write with no plan, way back or route |
 | `Intent` (linear) | A permit, once the record with this call is on the disk | Calling `do` without one, or twice with one |
 
 A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, which has only those two values.
@@ -130,7 +131,7 @@ A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, whi
 - **The keeper takes nobody's word.** It is another process, so it reads the record itself, and runs the step only if this
   very intent is there, with the same number and time limit.
 - **A record that cannot be true** is refused before any step runs, with what is missing and what to do. No version can save
-  such a record: the state machines of v0.1.0 to v1.3.8 were walked through every event, and all 946 kinds of record that
+  such a record: the state machines of v0.1.0 to v1.3.12 were walked through every event, and all 946 kinds of record that
   they can leave are taken up.
 
 ### Who wrote last
@@ -175,11 +176,11 @@ trials always leave two such files open, and every step says which files it was 
 | `release/record`, `moment` | The record as types, with the saved names and JSON | No |
 | `release/protocol` | What a step reads, and what its answer means | No |
 | `release/config`, `command` | `deploy.json`, the command line and the result line | No |
-| `release/redact` | Removing credentials from text and streams, however they were encoded | No |
+| `release/redact`, `relaid` | Removing credentials from text and streams, however they were encoded, rounded or laid out | No |
 | `release/said` | What a step answered, once it is safe to keep. The only way in | No |
 | `release/drive` | Runs each phase, saves, and goes on until the goal or a stop | Through services |
 | `release/session` | One command: who may touch the route, who is told, what goes on afterwards | Through services |
-| `release/journal` | The folder of records and its locks | Files |
+| `release/journal`, `past`, `order` | The folder of records and its locks; what is kept in mind of old releases; who wrote last | Files |
 | `release/steps`, `call` | Runs a step; keeps watch over a `do`. Services `Steps` and `Keeper` | Processes, files |
 | `release/checkout` | Commit, project, is-this-a-descendant. Service `Checkout` | Files, through `pkg/git` |
 | `release/pin`, `github`, `action` | The launcher and the action. Service `Provenance` | Network, through `pkg/http`; `gh` once |
@@ -197,6 +198,13 @@ trials always leave two such files open, and every step says which files it was 
 - **No list of spellings.** `redact` reads a text as its next reader would, through JSON's escapes, percent codes, forms
   and Base64, up to three deep. Each byte remembers where it came from, so whatever spelled a credential is covered.
   Deeper nesting is not read.
+- **A credential is also found by what it means as JSON** (`relaid`): digits as a number that was rounded or written with
+  an exponent, and a key file as an object with other spaces, order and escapes. Output that may still become a listed key
+  file is held back from the line on which it begins, and nothing else is.
+- **Phases come in six kinds, by the evidence that they need and leave.** `drive` has one function for each kind. A phase of
+  the rehearsal cannot reach the route, and one that writes cannot be entered without it.
+- **Old releases cost little.** Each record of a route is read whole and refused if it is damaged, but only its name, time,
+  place in the order and issued writes stay in memory. The order is worked out in one pass.
 - **One time limit covers a whole call**: the input that the step is slow to read, both of its outputs, and its exit.
 - **Failures are typed.** `Refused`, `Failed`, `Temporary`, `Crashed` and `Held` are cases, and exit codes come from
   one exhaustive `match`.
@@ -343,9 +351,10 @@ in both directions.
 | Going back and forth | `trial kill` with v1.3.8 finishing what this began, and the other way round | 40 of 40, 36 of 36 |
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115, two of them on purpose different |
-| P6 | Properties: no listed value survives in any form, split at any byte. Every form of three values, worked out with JavaScript's own encoders. Values of several lines, longer than what is held back, and across the cut in a very long line | 900 random cases, and none shown |
+| P6 | Properties: no listed value survives in any form, split at any byte. 288 spellings of 8 values, written by Python, Node, jq, Perl and OpenSSL. Numbers that were rounded or have an exponent. Key files in other layouts, cut at every byte. Values of several lines, longer than what is held back, and across the cut in a very long line | None shown |
+| Each part is used | `trial front`: 20 trials that break something from outside while the built program runs. See [below](#each-part-is-joined) | 20 of 20 |
 | P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 115 of 115 |
-| D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.8 can leave, each resumed | Same bytes; each taken up, none writes on what it has not read |
+| D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.12 can leave, each resumed | Same bytes; each taken up, none writes on what it has not read |
 
 v1.3.5 fails five of the 33 kills it can be put through, all of them orphans that write twice or after a rollback.
 
@@ -371,6 +380,27 @@ limit and refusal in `redact`, `protocol`, `config`, `pin`, `github` and `steps`
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
 within the settle time, and an orphan that nobody can find ends by its time limit.
 
+### Each part is joined
+
+A part that works in its own test may still not be used by the program. So each of these was taken out of the built program,
+one at a time, and at least one trial of that program had to say so by its own message:
+
+| Taken out | What failed |
+|---|---|
+| The approval check before the first intent | `trial front`: "an approval is withdrawn right before the first write"; the calls of 79 scenarios |
+| Saving the record | Nearly all of `check`, `front` and `kill` |
+| The look at the number of the save that it follows | `front`: "somebody else saves the record while a step runs" |
+| Writing down who wrote last, and reading it | `front`: "the clock went back between two releases", "the order of writers is damaged" |
+| The look at what is live before a rollback | `front`: "somebody else's version is live at a rollback"; 13 scenarios |
+| The keeper's own look at the intent | `kill`: "a keeper without a saved record", "a keeper whose intent was saved with another limit" |
+| Cleaning the answers | `front`: eight credentials in every spelling, and "a credential comes back as a number"; two scenarios |
+| Cleaning stderr, and its last line without an end | The same trials of `front` |
+| Binding a rehearsal to the system, the checkout or the steps: each, and all | `front`: "a rehearsal of another checkout, system or step does not count" |
+| `curl` in the action, and keeping the token from the next host | `front`: "the action goes on with a journal that another job kept" |
+
+The notification has no cleaning of its own: it is made from the record, which holds only cleaned answers. The trials read
+what the hook was given as well.
+
 ### What the model found while this was being designed
 
 Each of these would have been built in otherwise:
@@ -386,8 +416,12 @@ still counts as running, and the command stops by name.
 
 ### Not shown
 
-- The workflows and the action have not run on GitHub. The action's part of the program has run here with a real journal
-  from a real run, and the candidate's jobs have been rehearsed by hand; the upload steps have not run.
+- **macOS.** No Mac has run this version. Without one, this is known: the macOS branches of the code pass the type check,
+  and an earlier state of this branch passed every proof on macOS 27 (Apple silicon). Not known is whether this version
+  builds, links and keeps its locks there. On a Mac with Blood 0.0.20, `git` and `jq`, somebody has to run
+  `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`. MEMORY
+- On GitHub, a candidate has been built on Linux x86-64, and the action has shipped in one job and gone on in the next, from
+  an earlier commit of this branch. Linux arm64, macOS and the `published` check have not run there.
 - Nothing has been published, so the new launcher has fetched v1.3.5 but not a Blood program from GitHub.
 - The simulated disk treats a new folder as safe at once, so it cannot test the loss of the journal folder itself. The
   program flushes the parent folder anyway, because POSIX does not promise it.

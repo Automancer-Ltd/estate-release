@@ -30,8 +30,12 @@ pub fn Redactor.new(listed: Vec<(str, str)>) -> Redactor {
 }
 
 /// A text as one of its readers sees it. `from` and `to` say which bytes of the original each byte
-/// stands for.
+/// stands for. They are empty for the original itself, whose bytes stand for themselves.
 priv struct Reading { bytes: Vec<u8>, from: Vec<u64>, to: Vec<u64> }
+
+priv fn Reading.start_of(r: Reading, i: u64) -> u64 { if r.from.is_empty() { i } else { r.from[i] } }
+
+priv fn Reading.end_of(r: Reading, i: u64) -> u64 { if r.to.is_empty() { i + 1 } else { r.to[i] } }
 
 priv fn Reading.push(mut r: Reading, byte: u8, from: u64, to: u64) {
     r.bytes.push(byte)
@@ -41,17 +45,20 @@ priv fn Reading.push(mut r: Reading, byte: u8, from: u64, to: u64) {
 
 /// What a reader of percent codes sees, or of JSON's escapes. Nothing if there is none of either.
 priv fn Reading.decoded(r: Reading, how: Encoding) -> Option<Reading> {
-    let out = Reading { bytes: [], from: [], to: [] }
+    // Most of what a step writes has none, and is not copied.
+    let first = how.first_in(r.bytes)
+    if first == r.bytes.len() { return .None }
+    let out = Reading { bytes: [r.bytes[i] for i in 0..first], from: [r.start_of(i) for i in 0..first], to: [r.end_of(i) for i in 0..first] }
     let changed = false
-    let i: u64 = 0
+    let i = first
     while i < r.bytes.len() {
         let (length, plain) = how.at(r.bytes, i)
         if length == 0 {
-            out.push(r.bytes[i], r.from[i], r.to[i])
+            out.push(r.bytes[i], r.start_of(i), r.end_of(i))
             i += 1
             continue
         }
-        for b in plain { out.push(b, r.from[i], r.to[i + length - 1]) }
+        for b in plain { out.push(b, r.start_of(i), r.end_of(i + length - 1)) }
         changed = true
         i += length
     }
@@ -64,6 +71,15 @@ priv enum Encoding {
     Percent
     /// Percent codes, with `+` for a space.
     Form
+}
+
+/// Where the first byte is that may begin something encoded, or the end.
+priv fn Encoding.first_in(e: Encoding, bytes: [u8]) -> u64 {
+    match e {
+        .Json => std.bytes.find_byte(bytes, 0, bytes.len(), '\\'),
+        .Percent => std.bytes.find_byte(bytes, 0, bytes.len(), '%'),
+        .Form => std.bytes.find_byte2(bytes, 0, bytes.len(), '%', '+'),
+    }
 }
 
 /// What is encoded at `i`: how many bytes that takes, or none, and the bytes it stands for.
@@ -113,7 +129,7 @@ priv fn utf8(code: u32) -> Vec<u8> {
 priv struct Spotted { places: Vec<(u64, u64)>, names: Vec<str> }
 
 priv fn Spotted.add(mut s: Spotted, r: Reading, from: u64, to: u64, name: str) {
-    s.places.push((r.from[from], r.to[to - 1]))
+    s.places.push((r.start_of(from), r.end_of(to - 1)))
     if !s.names.contains(name) { s.names.push(name.clone()) }
 }
 
@@ -139,12 +155,16 @@ priv fn Secret.places(s: Secret, bytes: [u8]) -> Vec<(u64, u64)> {
         }
     }
     if s.means.document is .Some(document) {
-        for i in 0..bytes.len() {
-            if (bytes[i] == '{' || bytes[i] == '[') && along(bytes, i, document) is .To { end } { places.push((i, end)) }
+        let i = next_opening(bytes, 0)
+        while i < bytes.len() {
+            if along(bytes, i, document) is .To { end } { places.push((i, end)) }
+            i = next_opening(bytes, i + 1)
         }
     }
     places
 }
+
+priv fn next_opening(bytes: [u8], from: u64) -> u64 { std.bytes.find_byte2(bytes, from, bytes.len(), '{', '[') }
 
 /// The JSON object or list at `at`, if it is a listed value in whatever layout: where it ends, and whose.
 pub fn Redactor.document_at(r: Redactor, line: str, at: u64) -> Option<(u64, str)> {
@@ -210,7 +230,7 @@ pub fn Redactor.clean(r: Redactor, text: str) -> Cleaned {
     let spotted = Spotted { places: [], names: [] }
     if !r.secrets.is_empty() {
         let bytes = std.bytes.of_str(text)
-        r.spot(Reading { bytes: [b for b in bytes], from: [at for at in 0..bytes.len()], to: [at + 1 for at in 0..bytes.len()] }, DEEPEST, mut spotted)
+        r.spot(Reading { bytes: [b for b in bytes], from: [], to: [] }, DEEPEST, mut spotted)
     }
     if spotted.places.is_empty() { return Cleaned { text: text.clone(), found: [] } }
     spotted.places.sort_by { a, b => a.0.cmp(b.0) }
@@ -239,9 +259,8 @@ pub fn Redactor.Stream.new() -> Redactor.Stream { Redactor.Stream { held: std.by
 
 pub fn Redactor.Stream.push(mut s: Redactor.Stream, r: Redactor, piece: [u8]) -> str {
     s.held.push_bytes(piece)
-    let end: u64 = 0
     let bytes = s.held.view_of()
-    for i in 0..bytes.len() { if bytes[i] == '\n' || bytes[i] == '\r' { end = i + 1 } }
+    let end = end_of_line(bytes)
     // A value may itself span lines, and then only the end of the text is safe.
     if r.spans_lines() { end = 0 }
     end = r.before_documents(bytes, end)
@@ -257,9 +276,7 @@ pub fn Redactor.Stream.push(mut s: Redactor.Stream, r: Redactor, piece: [u8]) ->
         return clean[0..cut].clone()
     }
     let out = r.clean(std.text.from_utf8_lossy(s.held.view_of()[0..end])).text
-    let rest = std.bytes.Bytes.new()
-    rest.push_bytes(s.held.view_of()[end..s.held.len()])
-    s.held = rest
+    s.held.consume(end)
     out
 }
 
@@ -269,16 +286,25 @@ pub fn Redactor.Stream.finish(mut s: Redactor.Stream, r: Redactor) -> str {
     out
 }
 
+/// Where the last whole line ends.
+priv fn end_of_line(bytes: [u8]) -> u64 {
+    let feed: u64 = if std.bytes.rfind_byte(bytes, '\n') is .Some(at) { at + 1 } else { 0 }
+    let back: u64 = if std.bytes.rfind_byte(bytes[feed..bytes.len()], '\r') is .Some(at) { feed + at + 1 } else { 0 }
+    std.num.max(feed, back)
+}
+
 /// The end of the last line, up to `end`, before anything that may still become a listed document.
 priv fn Redactor.before_documents(r: Redactor, bytes: [u8], end: u64) -> u64 {
-    let line: u64 = 0
-    for i in 0..end {
-        if bytes[i] == '\n' || bytes[i] == '\r' { line = i + 1 }
-        if bytes[i] != '{' && bytes[i] != '[' { continue }
-        for s in r.secrets {
-            let .Some(document) = s.means.document else { continue }
-            match along(bytes, i, document) { .Cut => return line, .To { end: past } => if past > end { return line }, .Other => () }
+    let documents = [s.means.document.clone() for s in r.secrets if s.means.document is .Some(_)]
+    if documents.is_empty() { return end }
+    let i = next_opening(bytes, 0)
+    while i < end {
+        for d in documents {
+            let .Some(document) = d else { continue }
+            let open = match along(bytes, i, document) { .Cut => true, .To { end: past } => past > end, .Other => false }
+            if open { return end_of_line(bytes[0..i]) }
         }
+        i = next_opening(bytes, i + 1)
     }
     end
 }
