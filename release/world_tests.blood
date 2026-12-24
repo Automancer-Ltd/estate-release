@@ -864,6 +864,20 @@ test "what an earlier rehearsal tried is forgotten when it is tried again" {
     }
 }
 
+test "a rehearsal of another commit or environment is left alone, and a new release begins" {
+    for other in ["commit", "environment"] {
+        provide { World } {
+            set_up()?
+            assert command(["rehearse"]).output.state == "rehearsed"
+            let old = saved_id() ?? ""
+            if other == "commit" { Acme.set("new commit") } else { let _ = rewrite({ mut r => r.env = "another" })? }
+            let shipped = command(["ship"])
+            assert shipped.output.state == "live" && shipped.output.release != .Some(old.clone())
+            assert saved(old)?.state is .Rehearsed
+        }
+    }
+}
+
 test "a step that failed its rehearsal is tried again before anything is written" {
     provide { World } {
         set_up()?
