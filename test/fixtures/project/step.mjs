@@ -153,12 +153,11 @@ if (mode === "do") {
   if (provider[flag] && !(controls.hideWrite && step === "upload")) throw Error("Duplicate write")
   // A slow write the release can be killed during. The step starts a worker, then waits.
   if (controls.slowWrite === step && !read("slow-started.json", false)) {
-    writeFileSync("slow-started.json", JSON.stringify({ owner: Number(process.env.ESTATE_RELEASE_OWNER) || process.ppid }))
     const worker = spawn(process.execPath, [
       new URL("./worker.mjs", import.meta.url).pathname, flag, input.commit, input.release,
     ], {
       detached: true, stdio: "ignore",
-      env: { ...process.env, ESTATE_RELEASE_CALL: process.env.ESTATE_RELEASE_CALL },
+      env: {},
     })
     worker.unref()
     setInterval(() => {}, 1000)
@@ -167,7 +166,7 @@ if (mode === "do") {
   // The step has finished, but a helper it started keeps a file open for a long time.
   if (controls.leaveHelper === step) {
     const helper = spawn(process.execPath, ["-e", "const fs=require('node:fs'); const fd=fs.openSync('helper-holds','a'); setInterval(()=>{},1000)"], {
-      detached: true, stdio: "ignore",
+      detached: true, stdio: ["ignore", "inherit", "inherit"],
     })
     helper.unref()
     writeFileSync("helper-started.json", String(helper.pid))

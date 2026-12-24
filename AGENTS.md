@@ -32,3 +32,12 @@ The tag must match the version in `package.json`.
 
 To roll back, push the recorded SHA to `v1` the same way, read it back and repeat
 the `published=v1` check.
+
+## Watching local writes
+
+Keep the CLI and step protocol in TypeScript with Effect and XState. On Linux
+the bundled CLI uses the system Python 3 standard library when present to call
+`prctl(PR_SET_CHILD_SUBREAPER)` and wait for orphaned workers. Node 24 has no
+public binding for these operations. A process group alone misses detached
+workers. Do not install packages or require a writable cgroup. On Node-only
+hosts keep the journal marker after interruption and require manual clearance.

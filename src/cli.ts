@@ -696,11 +696,6 @@ async function main() {
     store, directory, cwd, checkout, github, worker, log, invokedAt, argv,
     latest: undefined, args: undefined, activeConfig: undefined, started: false,
   }
-  if (argv[0] === "--keep") {
-    const { keepFromStdin } = await import("./watch.ts")
-    await keepFromStdin()
-    return
-  }
   let outcome: Outcome
   try {
     if (!env) refuse("invalid-release-environment", "release status")

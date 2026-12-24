@@ -190,6 +190,25 @@ release ID, including attempts that lost their reply.
 `rehearsal_max_age_seconds` defaults to 900. Set it to 0 to run probes again
 when starting or resuming a release that has yet to issue a write.
 
+### After a write is interrupted
+
+Resume or roll back on the original host with the original journal. Before
+each write the CLI creates `.<release-id>.writing` in that journal. On Linux
+with system Python 3 at `/usr/bin/python3`, a separate supervisor waits for
+the step and its descendants, including detached workers. A completed step
+can leave a helper behind. The CLI can still confirm the result with
+`check`, but another write must wait for the helper to exit.
+
+If the previous write cannot be cleared within five seconds or the phase
+deadline, the CLI refuses a new write with `previous-write-not-cleared`.
+Wait for the step, workers and helpers to finish or stop them safely. If
+the supervisor also died or the host has no system Python, the marker can
+remain. Only after confirming all those processes have ended, remove the
+one marker named in the message and rerun the suggested command. Keep the
+release record. A copied journal, an older release without this guard, or
+work dispatched to another host needs an independent check that no writer
+remains. Provider operations still need the pending check described below.
+
 ### Staging and production in one file
 
 Use `environments` in place of the top-level `release` and `environment`.
