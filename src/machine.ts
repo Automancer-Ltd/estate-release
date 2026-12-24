@@ -284,6 +284,46 @@ const releaseStep = (
         case "rollingBack": {
           const prior = record.context.rollbackPoint
           if (!prior) return yield* Effect.die(Error("Rollback requires a saved rollback point"))
+          // A rollback this release already issued is resumed by readback, never
+          // re-judged against live state: its write may be in flight as live
+          // already starts to move. Before any rollback write, read live: only
+          // the version this release made live, or the rollback point itself,
+          // may be rolled back. Anything else was put live after this release
+          // (by another journal, or by hand) and must be left alone.
+          const alreadyIssued = Object.values(record.context.doIssued?.rollback ?? {})
+            .some(issue => issue !== undefined)
+          if (!alreadyIssued) {
+            const nowLive = yield* steps.read("read_live")
+            const thisRelease = (service: string) => {
+              const deployment = record.context.upload?.deployments?.[service]
+                ?? record.context.live?.services[service]?.deployment
+              return deployment !== undefined && { commit: record.commit, deployment }
+            }
+            const ownOrPrior = (service: string) => {
+              const liveService = nowLive.services[service]
+              if (!liveService) return false
+              const matches = (version: { commit: string; deployment: string } | false) =>
+                version !== false && liveService.commit === version.commit && liveService.deployment === version.deployment
+              return matches(thisRelease(service)) || matches(prior.services[service] ?? false)
+            }
+            const services = new Set([
+              ...Object.keys(prior.services), ...Object.keys(nowLive.services),
+              ...Object.keys(record.context.upload?.deployments ?? {}),
+            ])
+            const foreign = [...services].filter(service => !ownOrPrior(service))
+            if (foreign.length > 0) {
+              const describe = foreign.map(service => {
+                const liveService = nowLive.services[service]
+                return liveService
+                  ? `${service}=${liveService.commit} (${liveService.deployment})`
+                  : `${service}=missing`
+              }).join(", ")
+              return yield* new Refusal({
+                reason: `live-version-changed-elsewhere: ${describe}`,
+                next: `release status ${record.id}`,
+              })
+            }
+          }
           const rollback = yield* steps.write("rollback")
           const targets = Object.entries(prior.services)
           if (targets.length !== Object.keys(rollback.restored).length
