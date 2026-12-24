@@ -45,6 +45,7 @@ test "whatever program spelled a value, no part of an answer keeps it" {
 
 test "a number that is a credential is hidden, and one that is not is left" {
     let r = Redactor.new([("PIN", "12345678")])
+    assert said.hear("{\"a\":12345678}", r).found == ["PIN"]
     assert said.hear("{\"a\":12345678,\"b\":[-9123456780,1234567,12345678.0]}", r).said.object() == .Some("{\"a\":\"[redacted]\",\"b\":[\"-9[redacted]0\",1234567,\"[redacted].0\"]}")
 }
 
@@ -52,14 +53,20 @@ test "an answer that cannot be mended is not kept" {
     let r = Redactor.new([("A", "plainSecretValue99"), ("B", "otherSecretValue1"), ("C", "\"a\":1,\"b\":2")])
     for bad in [
         // Two keys that are one now.
-        "{\"plainSecretValue99\":1,\"otherSecretValue1\":2}", "{\"e\":{\"[redacted]\":1,\"plainSecretValue99\":2}}", "{\"plainSecretValue99\":2,\"[redacted]\":1}"
+        "{\"plainSecretValue99\":1,\"otherSecretValue1\":2}", "{\"plainSecretValue99\" :1,\"otherSecretValue1\"\t:2}", "{\"e\":{\"[redacted]\":1,\"plainSecretValue99\":2}}", "{\"plainSecretValue99\":2,\"[redacted]\":1}"
         // A value that is itself a piece of JSON.
         "{\"a\":1,\"b\":2}", "{\"e\":{\"a\":1,\"b\":2}}"
     ] {
         let h = said.hear(bad, r)
         assert h.said == .Rubbish && h.spoiled && !h.found.is_empty()
     }
+    // Without a credential it would only be rubbish, and it says whose was in it either way.
+    let rubbish = said.hear("token otherSecretValue1", r)
+    assert rubbish.said == .Rubbish && rubbish.found == ["B"] && !rubbish.spoiled
+    // Values may well be the same.
+    assert said.hear("{\"x\":\"plainSecretValue99\",\"y\":\"plainSecretValue99\",\"z\":0}", r).said.object() == .Some("{\"x\":\"[redacted]\",\"y\":\"[redacted]\",\"z\":0}")
     // The same name in two objects is no clash.
+    assert said.hear("{\"[redacted]\":1,\"x\":{\"plainSecretValue99\":2}}", r).said.object() == .Some("{\"[redacted]\":1,\"x\":{\"[redacted]\":2}}")
     let two = said.hear("{\"x\":{\"plainSecretValue99\":1},\"y\":{\"plainSecretValue99\":1}}", r)
     assert two.said.object() == .Some("{\"x\":{\"[redacted]\":1},\"y\":{\"[redacted]\":1}}") && !two.spoiled
 }

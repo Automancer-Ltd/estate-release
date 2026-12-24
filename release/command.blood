@@ -60,6 +60,7 @@ pub struct Wanted { pub command: Command, pub env: Option<str> }
 pub fn Wanted.parse(argv: Vec<str>) -> Option<Wanted> {
     let a = cli.parse<Arguments>(argv) catch { cli.Usage { .. } => return .None }
     if a.words.is_empty() || a.words.len() > 2 { return .None }
+    if a.wait is .Some(seconds) && seconds > MOST { return .None }
     if a.env == .Some("") || a.route == .Some("") || a.instruction_ref == .Some("") { return .None }
     if a.instruction_at is .Some(at) { let _ = Moment.parse(at) catch { std.Malformed { .. } => return .None } }
     let id: Option<str> = if a.words.len() == 2 { .Some(a.words[1].clone()) } else { .None }

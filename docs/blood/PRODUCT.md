@@ -123,7 +123,7 @@ the next write until the step and everything it started have ended.
 | D1, D3, D4 | Scenarios compare the final records and every logged state; test "a ship cut at any disk operation" |
 | D2 | Tests "every state the Node version saves", "the oldest records", "every record that an earlier version can save" |
 | W2, W3 | Tests "no input can add an output", "a journal path or run ID", "a journal is kept under", "a lagging list", "the newest journal", "only plain record names"; the hidden `--action` command run by hand with a real saved journal. Not run on GitHub |
-| W5 | The workflows: written, and their commands run by hand. Not run on GitHub. Publishing: tests "publishing that is cut off at any call", "nothing is tagged until", "v1 moves only", "a rollback is not undone", against a made-up GitHub. It has published nothing yet |
+| W5 | The workflows: written, and their commands run by hand. Not run on GitHub. Publishing: tests "publishing that is cut off at any call", "nothing is tagged until", "v1 moves only", "a rollback is not undone", "a retry after a lost answer", "a push that GitHub refuses", "when only a part of a push", "when neither reference", "v1 is moved only from", against a made-up GitHub; `trial front`, with real `git`. It has published nothing yet |
 
 ## Figures before the rebuild
 

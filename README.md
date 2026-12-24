@@ -527,6 +527,8 @@ The program is written in [Blood](https://blood-lang.org) and pinned to one comp
   `usr`. On a Mac, `BLOOD_CPU=generic` with the plain command is the published build.
 - `dist/trial check "$PWD/dist/release"` plays the commands in [scenarios.json](contract/scenarios.json) and compares
   every answer with what v1.3.5 gave. `ONLY=verify` picks scenarios by name.
+- `dist/trial front "$PWD/dist/release"` tries what only counts when the built program uses it: credentials in every
+  spelling (it needs `jq`), damaged journals, a journal restored through `curl`, and publishing with real `git`.
 - `dist/trial kill "$PWD/dist/release"` kills real releases, keepers and steps at every stage and carries them on. Add
   `-- node /path/to/v1.3.8/release.mjs` to carry them on with another version.
 

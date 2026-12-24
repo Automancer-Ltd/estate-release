@@ -2,8 +2,8 @@
 
 Everything that a person, a project or a workflow can use or see in v1.3.11, taken from its source: `src/cli.ts`,
 `contract.ts`, `steps.ts`, `store.ts`, `launcher/release`, `action.yml`, `scripts/` and the workflows. "Same" means that
-the scenarios in [contract/](../../contract/) compare it. **Poorer** marks what still has to be mended before this version
-may replace that one.
+the scenarios in [contract/](../../contract/) compare it. **Poorer** would mark what has to be mended before this version
+may replace that one. There is nothing left of that kind.
 
 ## Commands and options
 
@@ -16,7 +16,8 @@ may replace that one.
 | `rollback [ID]` | Same. It looks at what is live first. If that is somebody else's, the reason is the same (`live-version-changed-elsewhere: ...`), but the release is held (exit 3) and can be verified or rolled back later; there it is `rollbackFailed` (exit 4) for good | Better |
 | None | `rollback ID --take-away DEPLOYMENT`: replaces somebody else's version, by name | Better |
 | `--env NAME`, `--route`, `--wait SECONDS`, `--instruction-ref`, `--instruction-at`, `--detach` | Same | Same |
-| `--wait` with any whole number up to 18446744073709551615 | Same. More is refused, not cut short | Same |
+| `--wait` with a whole number of up to 9007199254740991 seconds; more is refused | Same (`trial front`) | Same |
+| `--instruction-at` with a day that there is not, such as 30 February: taken for another day | Refused as `invalid-arguments` | Better |
 | None: refused as `invalid-arguments` | `--help`, `--version` | Better |
 
 ## Results
@@ -54,14 +55,14 @@ may replace that one.
 | v1.3.11 | 1.4.0 | |
 |---|---|---|
 | `project`, `environment`, `release`, `environments` | Same | Same |
-| `machine`, `route`, `runs_in`, `verify_minutes`, `rehearsal_max_age_seconds`, `notify`, `detach`, `step_timeout_seconds`, `step_wait_seconds`, `write_settle_ms`, `write_attempt_limit`, `retry_delay_ms`, `pass_env`, `pass_env_prefixes`, `steps` | Same names, limits and defaults | Same |
+| `machine`, `route`, `runs_in`, `verify_minutes`, `rehearsal_max_age_seconds`, `notify`, `detach`, `step_timeout_seconds`, `step_wait_seconds`, `write_settle_ms`, `write_attempt_limit`, `retry_delay_ms`, `pass_env`, `pass_env_prefixes`, `steps` | Same names, limits and defaults. A number may be written `20`, `20.0` or `2e1`, and up to 9007199254740991 where it has no limit of its own | Same |
 
 ## Steps and hooks
 
 | v1.3.11 | 1.4.0 | |
 |---|---|---|
 | `read`, `check`, `do`; one JSON object in, one line out; 64 KiB; exits 0, 10, 75 and others | Same | Same |
-| A step that does not read its input can hold the command past its time limit | The same fault | Same |
+| A step that does not read its input can hold the command past its time limit | It is inside the time limit like everything else (test "the time limit counts from the start") | Better |
 | The variables a step sees | Same, and `do` sees `ESTATE_RELEASE_CALL` instead of `ESTATE_RELEASE_OWNER` and `LC_CTYPE` | Same |
 | Files that the caller had open do not reach a step | Same | Same |
 | `notify`: once for each stop, with `event`, `resume`, `log`, `origin`, `command` | Same | Same |
@@ -111,6 +112,6 @@ may replace that one.
 | v1.3.11 | 1.4.0 | |
 |---|---|---|
 | `node scripts/publish.ts SHA [--wait SECONDS]`, exits 0, 1, 75 | `trial publish SHA [--wait SECONDS]`, the same exits | Same |
-| A retry does not move `v1` again after a rollback | It can, if the answer to the move was lost | **Poorer** |
+| A retry does not move `v1` again after a rollback, but for one case: the answer to the move was lost | Not in that case either, because the move and its receipt are one push (`trial front`, with real git) | Better |
 | `candidate=SHA`: the action against a made-up project | On three platforms, with 115 scenarios and 65 kills, and the action across two jobs. `action_only=true` tries just the action | Better |
-| `published=REF`, `expected=SHA` | Same inputs, but if the pin is the version just built, it tries that build and not the published file | **Poorer** |
+| `published=REF`, `expected=SHA` | Same inputs. It tries the published file itself, with every scenario, and never a local build (`release --fetch REF`) | Better |

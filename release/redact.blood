@@ -184,7 +184,7 @@ pub fn Redactor.clean(r: Redactor, text: str) -> Cleaned {
         r.spot(Reading { bytes: [b for b in bytes], from: [at for at in 0..bytes.len()], to: [at + 1 for at in 0..bytes.len()] }, DEEPEST, mut spotted)
     }
     if spotted.places.is_empty() { return Cleaned { text: text.clone(), found: [] } }
-    spotted.places.sort_by { a, b => if a.0 == b.0 { b.1.cmp(a.1) } else { a.0.cmp(b.0) } }
+    spotted.places.sort_by { a, b => a.0.cmp(b.0) }
     let out = ""
     let done: u64 = 0
     for place in spotted.places {

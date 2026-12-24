@@ -35,13 +35,16 @@ Keep those two names. The version is in the three `package.blood` files and in `
 3. From a clean, current checkout: `blood build trial.main --dev -o dist/trial && dist/trial publish <full-sha>`. It waits
    for `check` and `self-test` on that commit, pushes the numbered tag, checks what was published and who built it, writes
    the previous `v1` into the release notes, moves `v1` and runs the published check. Every step reads GitHub first, so
-   after an interruption, or exit 75, run the same command again. Do not push a numbered tag by hand.
+   after an interruption, or exit 75, run the same command again. Do not push a numbered tag by hand: its receipt,
+   `refs/release/from/vX.Y.Z`, comes with it. If the command stops with exit 1 it names each reference, what it is and
+   what it should be. [Publishing](docs/blood/DESIGN.md#publishing) says why.
 
 Before step 3, start your release clock at the merge time, which the command prints, and note the command on your task so
 that another session can finish it.
 
-To roll back, take the commit from the `Rollback: v1 was` line in the release notes, push it with
-`git push --force origin <sha>:refs/tags/v1`, read it back, then run
+To roll back, take the commit from the `Rollback: v1 was` line in the release notes, or from
+`git ls-remote origin refs/release/from/vX.Y.Z`, push it with
+`git push --force-with-lease=refs/tags/v1:<the commit it has> origin <sha>:refs/tags/v1`, read it back, then run
 `gh workflow run ci.yml --ref main -f published=v1 -f expected=<sha>`.
 
 `SHA256SUMS` must hold only the line for `release.mjs`: installed launchers compare the whole file.

@@ -3,6 +3,8 @@ Package {
     name: "trial"
     version: "1.4.0"
     entry: "trial.main"
+    // To hand a journal to the action the way GitHub does.
+    deps: [Dep { name: "zip", source: .Blood, caps: [] }]
     // Only for `later`, which closes the files that it was given.
     ffi: Ffi {}
 }

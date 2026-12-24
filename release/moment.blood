@@ -9,15 +9,33 @@ pub fn Moment.now() -> Moment needs { std.sys.Clock } { Moment { ms: std.sys.Clo
 /// Milliseconds from `earlier` to this, never less than none.
 pub fn Moment.after(m: Moment, earlier: Moment) -> u64 { std.num.max(m.ms - earlier.ms, 0).to_u64() }
 
-/// Reads a timestamp with any offset.
+/// The calendar repeats itself after this long.
+priv const YEARS_400_MS: i64 = 146_097 * 86_400_000
+/// The first moments of the years 1800 and 0, and of 10000.
+priv const YEAR_1800: i64 = -5_364_662_400_000
+priv const YEAR_0: i64 = -62_167_219_200_000
+priv const YEAR_10000: i64 = 253_402_300_800_000
+
+/// Reads a timestamp with any offset. Providers write `0001-01-01T00:00:00Z` for never, and nanoseconds
+/// do not reach that far, so another year of the same calendar is read in its place.
 pub fn Moment.parse(text: str) -> Moment fails { std.Malformed } {
-    Moment { ms: std.time.parse_rfc3339(text)?.ns / 1_000_000 }
+    if text.len() < 20 { fail std.Malformed { at: 0 } }
+    let year = std.num.parse_u64(text[0..text.floor_char_boundary(4)].clone()) catch { _ => fail std.Malformed { at: 0 } }
+    let near = 1800 + (year + 200) % 400
+    let ms = std.time.parse_rfc3339("$near${text[text.floor_char_boundary(4)..text.len()].clone()}")?.ns.div_floor(1_000_000)
+    let all = ms + (year.to_i64() - near.to_i64()) / 400 * YEARS_400_MS
+    if all < YEAR_0 || all >= YEAR_10000 { fail std.Malformed { at: 0 } }
+    Moment { ms: all }
 }
 
+/// `2026-01-02T03:04:05.678Z`, for any moment of the years 0 to 9999.
 pub fn Moment.text(m: Moment) -> str {
-    let whole = std.time.format_rfc3339(std.time.Timestamp { ns: m.ms / 1000 * 1_000_000_000 })
-    let part = "${1000 + m.ms % 1000}"
-    "${whole[0..19].clone()}.${part[1..4].clone()}Z"
+    let ms = std.num.min(std.num.max(m.ms, YEAR_0), YEAR_10000 - 1)
+    let turns = (ms - YEAR_1800).div_floor(YEARS_400_MS)
+    let near = ms - turns * YEARS_400_MS
+    let whole = std.time.format_rfc3339(std.time.Timestamp { ns: near.div_floor(1000) * 1_000_000_000 })
+    let year = (std.num.parse_u64(whole[0..4].clone()) ?? 0).to_i64() + turns * 400
+    "${"${10_000 + year}"[1..5].clone()}${whole[4..19].clone()}.${"${1000 + (near - near.div_floor(1000) * 1000)}"[1..4].clone()}Z"
 }
 
 impl std.Json for Moment {

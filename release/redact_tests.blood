@@ -187,9 +187,36 @@ test "a value behind other letters of the same token is hidden with all of it, a
             let token = std.enc.base64_str(std.bytes.of_str("${user}plainSecretValue99"), .Url)
             let scheme = if before == "Basic+" { before } else { "" }
             assert r.clean("$before$token.").text == "$scheme[redacted]."
+            // Letters may follow as well, where no padding is written.
+            let bare = token.replace("=", "")
+            for behind in ["x", "xy", "xyz"] { assert r.clean("$before$bare$behind.").text == "$scheme[redacted]." }
         }
     }
     for other in ["dXNlcjpvdGhlcjp0b2tlbg==", "rel_00000000-0000-4000-8000-000000000001", "https://example.com/a/very/long/path/of/words", "%zz%4", "\\u12", "\\q\\", "100%", "a+b"] {
         assert r.clean(other).text == other
+    }
+}
+
+/// Each byte as `\u00xx`.
+fn escaped(text: str) -> str { std.text.join(["\\u00${std.enc.hex_str([b])}" for b in std.bytes.of_str(text)], "") }
+
+test "a long value in its widest spelling is hidden whole where a line without an end is passed on in parts" {
+    // As long as a key file, and 36 characters for each of its own.
+    let value = std.text.repeat("k3yFile/", 300)
+    let written = escaped(escaped(value))
+    assert written.len() == 36 * value.len()
+    let r = Redactor.new([("KEY", value)])
+    for before in [1_000u64, 60_000, 120_000] {
+        let text = "${std.text.repeat("x ", before)}$written${std.text.repeat(" y", 60_000)}"
+        let stream = Redactor.Stream.new()
+        let out = ""
+        let at: u64 = 0
+        while at < text.len() {
+            let to = std.num.min(at + 40_000, text.len())
+            out.push(stream.push(r, std.bytes.of_str(text)[at..to]))
+            at = to
+        }
+        out.push(stream.finish(r))
+        assert out == "${std.text.repeat("x ", before)}[redacted]${std.text.repeat(" y", 60_000)}"
     }
 }

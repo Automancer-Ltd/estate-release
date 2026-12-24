@@ -1522,10 +1522,10 @@ test "no number of seconds is too large to wait, or for a rehearsal to last" {
         let a = command(["status", id.clone(), "--wait", "5"])
         assert a.code == 75 && Moment.now().after(from) >= 5000 && Moment.now().after(from) < 5200
         let _ = rewrite({ mut r => r.state = .Failed })?
-        for wait in ["0", "18446744074", "18446744073709551615"] { assert command(["status", id.clone(), "--wait", wait.clone()]).code == 0 }
-        for bad in ["18446744073709551616", "-1", "1.5", "x", ""] { assert command(["status", id.clone(), "--wait", bad.clone()]).output.reason == .Some("invalid-arguments") }
+        for wait in ["0", "18446744074", "9007199254740991"] { assert command(["status", id.clone(), "--wait", wait.clone()]).code == 0 }
+        for bad in ["9007199254740992", "18446744073709551615", "18446744073709551616", "99999999999999999999", "1e400", "-1", "1.5", "x", ""] { assert command(["status", id.clone(), "--wait", bad.clone()]).output.reason == .Some("invalid-arguments") }
     }
-    for c in [("18446744073709551615", 1u64), ("3601", 1), ("3600", 2), ("0", 2)] {
+    for c in [("9007199254740991", 1u64), ("3600.0", 2), ("36010e-1", 1), ("3601", 1), ("3600", 2), ("0", 2)] {
         provide { World } {
             set_up()?
             std.sys.write_text("$FOLDER/deploy.json", DEPLOY.replace("\"verify_minutes\":1", "\"verify_minutes\":1,\"rehearsal_max_age_seconds\":${c.0}"))?

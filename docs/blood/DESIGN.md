@@ -245,6 +245,36 @@ then one job signs and publishes.
    with `curl`, check it with `gh attestation verify`, and run it with its token removed. Workflows no
    longer need `setup-node` for this.
 
+## Publishing
+
+`trial publish SHA` can be cut off anywhere and is run again. What it decided must therefore be where it took effect, so it
+goes into the same push, as two references beside the tags:
+
+- With the numbered tag: `refs/release/from/vX.Y.Z`, the commit that `v1` had when this publication was checked. `v1` is
+  only ever moved from there. Every later run uses this one and never a newer reading.
+- With the move of `v1`: `refs/release/promoted/<commit>`. If it is there, `v1` was moved to this commit once, and is
+  never moved there again. That is how a rollback stays, even if the answer to the move was lost.
+
+Both pushes are `git push --atomic` with a lease on each reference. The release notes name the rollback commit for
+people, and decide nothing. What GitHub answers is not believed: both references are read back.
+
+| Found | Then |
+|---|---|
+| Both are as they should be | Go on |
+| Neither has changed | Stop. Say what GitHub answered, that `v1` is unchanged, and how to move it by hand. The numbered release can be used |
+| Only one, or a third value | Stop. Name both, what each is and what it should be. Touch nothing more, now or in the next run |
+| They cannot be read | Stop and say so. The next run reads them again |
+
+**What is known about GitHub:** its server offers `atomic`, and a dry-run push of a `refs/release/` name to this repository
+raised no objection. A dry run does not prove that GitHub would accept the name, or that neither reference moves when one
+is out of date. Real `git` keeps both promises: `trial front` moves `v1` while such a push is on its way, and neither
+changes. If GitHub does not accept the names, publishing stops after its first push with nothing published. Only
+`trial/receipt.blood` knows the names, so the receipts can move elsewhere.
+
+**The published check tries the published file.** `release --fetch REF` always fetches what is published, checks who built
+it and keeps it, even for its own version, and prints the path. `action.yml` uses a local program only if
+`ESTATE_RELEASE_PROGRAM` names one, which only this repository's own workflows do. It used to take one that was lying there.
+
 ## What stays outside Blood, and what forces it
 
 | Piece | Why |
@@ -399,7 +429,7 @@ proof is skipped if it has already passed for exactly the code it protects.
 | Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Always | Yes | Yes |
 | The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Linux x86-64 |
 | Mixed with v1.3.8, 40 and 36 kills | Going back and forth | | By hand: `trial kill A -- B` | |
-| `published=REF` | The launcher, the signed build and `v1` | | `PIN=v1 trial check` | After publishing |
+| `published=REF` | The published file, how it is fetched and checked, and `v1` | | `release --fetch v1`, then `trial check` with that file | After publishing |
 | Secret scan | Nothing private in a public repository | Always | No | |
 
 What "its code changed" means is in `trial/prove.blood`. A proof is tied to a digest of **every** file in the repository,
@@ -431,7 +461,7 @@ On **manual dispatch**, and never on a pull request:
   scenarios and the real kills. A broken Mac or Arm build is found before a tag. Publishing calls the same workflow.
   Then the action ships in one job, and another job verifies and resumes from the uploaded journals alone. It holds no
   secret and only reads.
-- `published=REF` runs a published pin through the launcher, proves that a changed copy is replaced, and plays every
+- `published=REF` fetches and checks the published file, proves that a changed copy is replaced, and plays every
   scenario against it.
 
 ## Dropped

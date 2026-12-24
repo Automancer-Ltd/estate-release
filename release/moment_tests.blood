@@ -1,0 +1,38 @@
+/// Moments against what JavaScript makes of them, which wrote and read the older records.
+namespace release
+
+test "a moment is read and written as JavaScript does, in every year of four digits" {
+    // `new Date(ms).toISOString()`, worked out with Node.
+    for c in [
+        (0i64, "1970-01-01T00:00:00.000Z"), (-1, "1969-12-31T23:59:59.999Z"), (-62_135_596_800_000, "0001-01-01T00:00:00.000Z"), (-62_167_219_200_000, "0000-01-01T00:00:00.000Z")
+        (253_402_300_799_999, "9999-12-31T23:59:59.999Z"), (-11_676_096_000_000, "1600-01-01T00:00:00.000Z"), (-5_364_662_400_000, "1800-01-01T00:00:00.000Z"), (-5_364_662_400_001, "1799-12-31T23:59:59.999Z")
+        (7_258_118_400_000, "2200-01-01T00:00:00.000Z"), (7_258_118_399_999, "2199-12-31T23:59:59.999Z"), (951_782_400_001, "2000-02-29T00:00:00.001Z"), (13_574_563_200_000, "2400-02-29T00:00:00.000Z"), (1_766_534_400_123, "2025-12-24T00:00:00.123Z")
+    ] {
+        assert (Moment { ms: c.0 }).text() == c.1 && Moment.parse(c.1)?.ms == c.0
+    }
+    for c in [
+        ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05.000Z"), ("2026-01-02T03:04:05.6789999Z", "2026-01-02T03:04:05.678Z"), ("2026-01-02T03:04:05+05:30", "2026-01-01T21:34:05.000Z")
+        ("0001-01-01T00:00:00+01:00", "0000-12-31T23:00:00.000Z"), ("9999-12-31T23:59:59-00:00", "9999-12-31T23:59:59.000Z"), ("1969-12-31T23:59:59.9995Z", "1969-12-31T23:59:59.999Z")
+    ] { assert Moment.parse(c.0)?.text() == c.1 }
+}
+
+test "what is no moment of a year with four digits is refused" {
+    for bad in ["", "2026", "2026-01-02", "now", "0000-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00", "99999-01-01T00:00:00Z", "+2026-01-01T00:00:00Z", "-001-01-01T00:00:00Z", "2026-02-30T00:00:00Z", "2100-02-29T00:00:00Z", "2026-13-01T00:00:00Z", "2026-01-01T00:00:00", "20\u{00e4}6-01-01T00:00:00Z", "\u{1f511}-01-01T00:00:00Z"] {
+        let read: Result<Moment, std.Malformed> = try Moment.parse(bad)
+        assert "$bad ${read is .Err(_)}" == "$bad true"
+    }
+}
+
+test "every day of the calendar comes back as it was" {
+    let text = ""
+    let day: i64 = -62_167_219_200_000
+    let count: u64 = 0
+    while day < 253_402_300_800_000 {
+        text = Moment { ms: day }.text()
+        assert Moment.parse(text)?.ms == day
+        // A prime number of days, so that every date of the year is met.
+        day += 37 * 86_400_000
+        count += 1
+    }
+    assert count > 90_000
+}

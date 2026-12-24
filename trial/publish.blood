@@ -2,7 +2,7 @@
 /// `v1` to it.
 ///
 /// Every step reads from GitHub how far things are, so after any interruption the same command
-/// goes on where it stopped. It answers 0 once `v1` serves the commit and the published check has
+/// goes on where it stopped. What it has decided is kept there too: see [[Standing]]. It answers 0 once `v1` serves the commit and the published check has
 /// passed, 75 while it is still waiting, and 1 when somebody has to look.
 namespace trial
 
@@ -61,12 +61,6 @@ fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
 fn git(args: Vec<str>) -> str needs { Forge } fails { Trouble } { Forge.run("git", args)? }
 
-/// The commit of a tag at `origin`, if there is one.
-fn tag_at_origin(name: str) -> Option<str> needs { Forge } fails { Trouble } {
-    let line = git(["ls-remote", "origin", "refs/tags/$name"])?
-    if line.len() < 40 { .None } else { .Some(line[0..40].clone()) }
-}
-
 fn is_ancestor(earlier: str, later: str) -> bool needs { Forge } {
     (try git(["merge-base", "--is-ancestor", earlier.clone(), later.clone()])) is .Ok(_)
 }
@@ -104,6 +98,8 @@ fn Publication.of(commit: str, wait_seconds: u64, folder: str) -> Publication ne
     let version = line.split("\"")[1].clone()
     Publication { commit: commit.clone(), repo, tag: "v$version", merged: git(["show", "-s", "--format=%cI", commit.clone()])?, folder: folder.clone(), until: std.sys.Clock.now() + wait_seconds * 1_000_000_000 }
 }
+
+fn Publication.check_by_hand(p: Publication) -> str { "gh workflow run ci.yml --repo ${p.repo} --ref main -f published=v1 -f expected=${p.commit}" }
 
 /// Seconds since the merge.
 fn Publication.elapsed(p: Publication) -> i64 needs { std.sys.Clock } {
@@ -165,21 +161,25 @@ fn Publication.inspect(p: Publication) needs { Forge, std.sys.Fs } fails { Troub
     }
 }
 
-/// Moves `v1`, unless it is there already or has been taken away from this commit since.
-fn Publication.promote(p: Publication) needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
-    let promoted = "Promoted to v1: ${p.commit}"
-    let before = tag_at_origin("v1")?
-    if before == .Some(p.commit.clone()) { tell("v1 already serves this commit") } else {
-        if p.notes()?.contains(promoted) { fail stop("v1 was moved to ${p.tag} earlier and has since been moved away, probably rolled back. It stays where it is.") }
+/// Moves `v1` once, from where it was when this publication was checked. Every run after that finds
+/// the receipt, whatever became of `v1` since.
+fn Publication.promote(p: Publication, from: str) needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
+    let now = p.standing()?
+    let v1 = now.v1 ?? "gone"
+    if now.promoted is .Some(_) {
+        if v1 != p.commit { fail stop("v1 was moved to ${p.tag} earlier and is $v1 now, so somebody moved it since, probably to roll back. It stays where it is.") }
+        tell("v1 already serves this commit")
+    } else {
+        if v1 == p.commit { fail stop("v1 is ${p.commit} already, but ${p.promoted_ref()} is not there, so this command did not move it. If a person did, all that is left is the published check: ${p.check_by_hand()}") }
+        if v1 != from { fail stop("v1 was $from when ${p.tag} was checked and is $v1 now, so somebody moved it since. It stays where it is. ${p.tag} is published and can be used by its number.") }
         p.inspect()?
         tell("the files match their hash and provenance")
-        if before is .Some(old) { p.note("Rollback: v1 was $old")? }
-        // Only if `v1` is still what was read above.
-        let _ = git(["push", "--force-with-lease=refs/tags/v1:${before ?? ""}", "origin", "${p.commit}:refs/tags/v1"])?
-        if tag_at_origin("v1")? != .Some(p.commit.clone()) { fail stop("v1 did not read back as the new commit.") }
-        tell("v1 moved from ${before ?? "nothing"} to ${p.commit}, ${p.elapsed()} s after the merge")
+        // For people. Nothing reads it again.
+        p.note("Rollback: v1 was $from")?
+        p.move_v1(from)?
+        tell("v1 moved from $from to ${p.commit}, ${p.elapsed()} s after the merge")
     }
-    p.note(promoted)?
+    p.note("Promoted to v1: ${p.commit}")?
 }
 
 /// The runs of the published check for this commit, which `ci.yml` names after it.
@@ -204,7 +204,7 @@ fn Publication.confirm(p: Publication, rollback: str) -> u64 needs { Forge, std.
         let found = now.find({ r => if going is .Some(g) { r.id == g.id } else { !old.any({ o => o.id == r.id }) } })
         if found is .Some(r) && r.status == "completed" {
             if r.conclusion == "success" { return r.id }
-            fail stop("Published check ${r.id} ended ${r.conclusion}. v1 serves ${p.commit}; to roll back, push $rollback to refs/tags/v1.")
+            fail stop("Published check ${r.id} ended ${r.conclusion}. v1 serves ${p.commit}; to roll back: git push --force-with-lease=$V1:${p.commit} origin $rollback:$V1")
         }
         p.pause(what, trouble)?
     }
@@ -212,9 +212,14 @@ fn Publication.confirm(p: Publication, rollback: str) -> u64 needs { Forge, std.
 
 fn Publication.publish(p: Publication) -> str needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
     tell("${p.tag} from ${p.commit} in ${p.repo}; the clock runs from the merge at ${p.merged}, ${p.elapsed()} s ago")
-    let tagged = tag_at_origin(p.tag)?
-    if tagged is .Some(other) && other != p.commit { fail stop("${p.tag} already names $other. Numbered tags never move: raise the version.") }
-    if tag_at_origin("v1")? is .Some(pinned) && !is_ancestor(pinned, p.commit) { fail stop("v1 is at $pinned, which is not an ancestor of ${p.commit}. A newer release owns v1.") }
+    let before = p.standing()?
+    if before.tag is .Some(other) && other != p.commit { fail stop("${p.tag} already names $other. Numbered tags never move: raise the version.") }
+    if (before.tag is .Some(_)) != (before.from is .Some(_)) {
+        fail stop("${p.tag} was not published by this command: ${p.tag_ref()} is ${before.tag ?? "not there"} and ${p.from_ref()} is ${before.from ?? "not there"}, and they only come together. Nothing was changed.")
+    }
+    let v1 = before.v1 ?? fail stop("$V1 is not there, so nothing says where it would be moved from. Push it once by hand.")
+    let from = before.from ?? v1
+    if before.promoted is .None && !is_ancestor(from, p.commit) { fail stop("v1 is at $from, which is not an ancestor of ${p.commit}. A newer release owns v1.") }
 
     tell("waiting for main's check and self-test")
     loop {
@@ -223,8 +228,8 @@ fn Publication.publish(p: Publication) -> str needs { Forge, std.sys.Fs, std.sys
         if ready { break }
         p.pause("main's check and self-test", trouble)?
     }
-    if tagged is .None {
-        let _ = git(["push", "origin", "${p.commit}:refs/tags/${p.tag}"])?
+    if before.tag is .None {
+        p.begin(from)?
         tell("pushed ${p.tag}")
     }
     tell("waiting for the published ${p.tag}")
@@ -234,11 +239,9 @@ fn Publication.publish(p: Publication) -> str needs { Forge, std.sys.Fs, std.sys
         if ready { break }
         p.pause("the published ${p.tag}", trouble)?
     }
-    p.promote()?
-    let marks = [l.clone() for l in p.notes()? if l.starts_with("Rollback: v1 was ")]
-    let rollback = if marks.is_empty() { "the previous commit" } else { marks[marks.len() - 1][17..marks[marks.len() - 1].len()].clone() }
-    let check = p.confirm(rollback)?
-    "{\"tag\":\"${p.tag}\",\"commit\":\"${p.commit}\",\"rollback\":\"$rollback\",\"publishedCheck\":$check,\"mergedAt\":\"${p.merged}\",\"seconds\":${p.elapsed()}}"
+    p.promote(from)?
+    let check = p.confirm(from)?
+    "{\"tag\":\"${p.tag}\",\"commit\":\"${p.commit}\",\"rollback\":\"$from\",\"publishedCheck\":$check,\"mergedAt\":\"${p.merged}\",\"seconds\":${p.elapsed()}}"
 }
 
 /// The command: `SHA [--wait SECONDS]`.

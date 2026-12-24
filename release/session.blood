@@ -160,7 +160,7 @@ priv fn Session.status(mut s: Session, saved: Option<Record>, route: Option<str>
     if wait is .Some(seconds) {
         let from = std.sys.Clock.now()
         while s.latest is .Some(r) && !r.settled() {
-            // Whole seconds are compared, so that no number of them is too large.
+            // Whole seconds are compared, because the longest wait is too long in nanoseconds.
             if (std.sys.Clock.now() - from) / 1_000_000_000 >= seconds { code = 75; break }
             std.sys.Clock.sleep(std.time.millis(100))
             if s.journal.read(r.id)? is .Some(newer) { s.latest = .Some(newer) }
@@ -542,7 +542,7 @@ pub fn Session.acknowledge(s: Session, a: Answered) needs { std.sys.Fs } {
     if s.ack is .Some(path) { let _ = try note(path, std.json.encode(Ack { code: a.code, output: a.output.clone() })) }
 }
 
-priv fn Session.hand_over(mut s: Session, r: Record, p: Project) -> Answered needs { Working } fails { Unreadable, std.sys.IoError } {
+priv fn Session.hand_over(mut s: Session, r: Record, p: Project) -> Answered needs { Working } fails { std.sys.IoError } {
     let argv: Vec<str> = ["--release-worker", r.id.clone(), "${r.seq}"]
     for a in s.argv { if a != "--detach" { argv.push(a.clone()) } }
     let log = "${s.journal.dir}/${r.id}.run.log"

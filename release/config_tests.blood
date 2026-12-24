@@ -22,6 +22,19 @@ test "each number is taken at both its limits, and refused just outside them" {
     assert !taken("\"write_attempt_limit\":1", "\"write_attempt_limit\":0") && taken("\"write_attempt_limit\":1", "\"write_attempt_limit\":1000")
 }
 
+test "a whole number may be written with a point or a power, and none is too large to be refused" {
+    for key in ["verify_minutes", "rehearsal_max_age_seconds", "step_timeout_seconds", "migrate", "upload", "promoting", "rollback", "write_settle_ms", "write_attempt_limit", "retry_delay_ms"] {
+        let part = "\"$key\":${if key == "retry_delay_ms" { "10" } else if key == "rehearsal_max_age_seconds" { "0" } else { "1" }}"
+        for good in ["10", "10.0", "1e1", "1.0E+1", "100e-1"] { assert "$key $good ${taken(part, "\"$key\":$good")}" == "$key $good true" }
+        for bad in ["10.5", "-10", "-10.0", "1e-1", "1e400", "-1e400", "1e99999999999", "99999999999999999999", "18446744073709551616", "18446744073709551615", "9223372036854775808", "9007199254740992", "null", "\"10\"", "true", "[10]", "{}", "010", "+10", "10."] {
+            assert "$key $bad ${taken(part, "\"$key\":$bad")}" == "$key $bad false"
+        }
+        // What has no limit of its own.
+        assert taken(part, "\"$key\":9007199254740991") == (key == "rehearsal_max_age_seconds" || key == "write_attempt_limit")
+        assert taken(part, "\"$key\":-0") == (key == "rehearsal_max_age_seconds")
+    }
+}
+
 test "every program is inside the checkout, and only the optional ones may be missing" {
     for key in [("identify", "a"), ("plan", "b"), ("migrate", "c"), ("upload", "d"), ("read_live", "e"), ("verify", "f"), ("rollback", "g"), ("notify", "n"), ("detach", "h")] {
         let part = "\"${key.0}\":\"${key.1}\""

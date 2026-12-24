@@ -98,7 +98,7 @@ priv fn Config.is_valid(c: Config) -> bool {
     if !(may_be_command(s.migrate) && may_be_command(c.notify) && may_be_command(c.detach)) { return false }
     for name in c.pass_env { if !is_variable(name) { return false } }
     for name in c.pass_env_prefixes { if !is_variable(name) { return false } }
-    !c.machine.is_empty() && !c.route.is_empty() && within(c.verify_minutes, 1, 30) && within(c.write_settle_ms, 1, 600_000)
+    c.rehearsal_max_age_seconds <= MOST && c.write_attempt_limit <= MOST && !c.machine.is_empty() && !c.route.is_empty() && within(c.verify_minutes, 1, 30) && within(c.write_settle_ms, 1, 600_000)
         && c.write_attempt_limit >= 1 && within(c.retry_delay_ms, 10, 5000)
 }
 
@@ -107,26 +107,38 @@ priv fn Config.is_valid(c: Config) -> bool {
 pub fn read_json<T: std.Json>(text: str) -> Option<T> {
     let strict: Option<T> = try { std.json.decode<T>(text)? }
     if strict is .Some(_) { return strict }
-    try { std.json.decode<T>(last_wins(std.json.Value.parse(text)?))? }
+    try { std.json.decode<T>(last_wins(std.json.Value.parse(text)?, false))? }
 }
 
-priv fn last_wins(v: std.json.Value) -> str {
+priv fn last_wins(v: std.json.Value, plain: bool) -> str {
     if v is .Object { keys, values } {
         let kept: Map<str, str> = Map.new()
-        for i in 0..keys.len() { kept.insert(keys.get(i).clone(), last_wins(values.get(i))) }
+        for i in 0..keys.len() { kept.insert(keys.get(i).clone(), last_wins(values.get(i), plain)) }
         let fields = ["${std.json.encode(f.0)}:${f.1}" for f in kept.entries()]
         return "{${std.text.join(fields, ",")}}"
     }
     if v is .List { items } {
-        let parts = [last_wins(items.get(i)) for i in 0..items.len()]
+        let parts = [last_wins(items.get(i), plain) for i in 0..items.len()]
         return "[${std.text.join(parts, ",")}]"
     }
-    v.encode()
+    if plain && v.is_number() { plain_number(v) } else { v.encode() }
+}
+
+/// The largest whole number that every reader of JSON takes for the same one. It is the most that any
+/// number without a limit of its own may be.
+pub const MOST: u64 = 9_007_199_254_740_991
+
+/// A whole number without a point or a power, because `20`, `20.0` and `2e1` are one number and the Node
+/// version took them all. Anything else stays as it is.
+priv fn plain_number(v: std.json.Value) -> str {
+    let n = v.as_f64() ?? return v.encode()
+    if n > MOST.to_f64() || n != n.to_u64().to_f64() { v.encode() } else { "${n.to_u64()}" }
 }
 
 /// Reads `deploy.json`, or nothing if any part of it is outside the contract.
 pub fn Deploy.parse(text: str) -> Option<Deploy> {
-    let d = read_json<Deploy>(text)?
+    let again: Option<Deploy> = try { std.json.decode<Deploy>(last_wins(std.json.Value.parse(text)?, true))? }
+    let d = again?
     if d.project is .Some(p) && !is_project(p) { return .None }
     if d.environment is .Some(e) && e.is_empty() { return .None }
     if d.release is .Some(c) && !c.is_valid() { return .None }

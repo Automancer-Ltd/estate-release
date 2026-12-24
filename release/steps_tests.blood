@@ -26,6 +26,7 @@ test "a program is given its input and the end of it, and its exit code and answ
         // More than a pipe holds, to a program that reads it late.
         let long = "{\"a\":\"${std.text.repeat("x", 60_000)}\"}"
         assert ran("sleep 0.3; cat", long, 20_000, [])?.0 == answered(long)
+        assert ran("sleep 0.3; test $$(wc -c) -eq 300000", std.text.repeat("x", 300_000), 20_000, [])?.0 == answered("")
     }
 }
 
@@ -40,7 +41,7 @@ test "the time limit counts from the start, whatever the program does with its i
         }
         // One that has ended is not waited for, even if something it left writes for ever.
         let from = std.sys.Clock.now()
-        assert ran("(i=0; while [ $$i -lt 400000 ]; do echo x >&2; i=$$((i+1)); done) & echo '{}'", "", 30_000, [])?.0 == answered("{}")
+        assert ran("(yes >&2 & sleep 12; kill $$!) & echo '{}'", "", 30_000, [])?.0 == answered("{}")
         assert (std.sys.Clock.now() - from) / 1_000_000 < 6_000
     }
 }

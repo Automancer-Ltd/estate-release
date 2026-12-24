@@ -54,6 +54,41 @@ test "a pin becomes the version it stands for, and the program itself stays when
     }
 }
 
+/// What `--fetch` answers, or why it refuses.
+priv fn fetched(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    std.sys.Env.TestControl.set("HOME", "/home")
+    fetch_published(pin) catch { Refusal { reason, .. } => reason }
+}
+
+test "what was published is fetched and checked even by the very version that it is" {
+    let c = github_with([route("/releases/download/v$VERSION/release-linux-x64", "published"), route("/releases/download/v$VERSION/release-linux-arm64", "published"), route("/releases/download/v$VERSION/release-darwin-arm64", "published")])
+    let own = "/home/.cache/estate-release/v$VERSION/release"
+    provide { Machine, http.Client.Stub(c.clone()), Provenance.Ours } {
+        // As the program that the bridge or the action has chosen, too.
+        std.sys.Env.TestControl.set(CHOSEN, "1")
+        assert fetched("v$VERSION") == own && std.sys.Fs.read_text(own)? == "published"
+        std.sys.write_text(own, "changed")?
+        assert fetched("v$VERSION") == own && std.sys.Fs.read_text(own)? == "published"
+        assert fetched("v1") == "/home/.cache/estate-release/v1.9.0/release" && fetched(ONE) == fetched("v1")
+        assert fetched("v1.3.5") == "/home/.cache/estate-release/v1.3.5/release.mjs"
+        for bad in ["", "main", "v2", "--help"] { assert fetched(bad) == "invalid-machine-ref" }
+        assert fetched("v9.9.9") == "release-assets-unavailable"
+    }
+    provide { Machine, http.Client.Stub(c), Provenance.Forged } { assert fetched("v$VERSION") == "release-provenance-unverified" && !std.sys.Fs.exists(own)? }
+    // A list that cannot be had is not made up for by what is remembered.
+    provide { Machine, http.Client.Stub(http.ClientStubConfig.empty()), Provenance.Ours } {
+        std.sys.Fs.make_dir_all("/home/.cache/estate-release")?
+        std.sys.write_text("/home/.cache/estate-release/v1.tag", "v1.9.0")?
+        // Even though that version is kept here, and can be run.
+        std.sys.Fs.make_dir_all("/home/.cache/estate-release/v1.9.0")?
+        std.sys.write_text("/home/.cache/estate-release/v1.9.0/release", "program")?
+        std.sys.write_text("/home/.cache/estate-release/v1.9.0/release.sha256", std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("program"))))?
+        assert chosen("v1") == "/home/.cache/estate-release/v1.9.0/release plan"
+        std.sys.Env.TestControl.set("RELEASE_MACHINE_REF", "")
+        assert fetched("v1") == "release-assets-unavailable" && std.sys.Stdio.CaptureControl.stderr_text()?.contains("could not ask GitHub for the list of releases")
+    }
+}
+
 test "a program somebody else built is never kept, and a kept one is replaced once it changes" {
     provide { Machine, http.Client.Stub(github()), Provenance.Forged } {
         assert chosen("v1") == "release-provenance-unverified"

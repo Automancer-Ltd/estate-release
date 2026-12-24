@@ -48,8 +48,11 @@ runs:
         ACTION: ${{ github.action_path }}
         GH_TOKEN: ${{ github.token }}
       run: |
-        program="$ACTION/dist/release"
-        if [[ ! -x "$program" ]]; then
+        # Only this repository's own workflows name a program, to try one that is not published.
+        program="${ESTATE_RELEASE_PROGRAM:-}"
+        if [[ -n "$program" ]]; then
+          echo "Using $program, because ESTATE_RELEASE_PROGRAM names it"
+        else
           case "$(uname -s)-$(uname -m)" in
             Linux-x86_64) platform=linux-x64 ;;
             Linux-aarch64) platform=linux-arm64 ;;

@@ -128,7 +128,9 @@ jobs:
           name: programs-for-self-test
           path: dist
       - if: needs.check.outputs.tried != 'true'
-        run: chmod +x dist/release dist/trial && dist/trial project project
+        run: |
+          chmod +x dist/release dist/trial && dist/trial project project
+          echo "ESTATE_RELEASE_PROGRAM=$PWD/dist/release" >> "$GITHUB_ENV"
       - if: needs.check.outputs.tried != 'true'
         uses: ./
         id: ship
@@ -191,8 +193,10 @@ jobs:
           pattern: "{program,trial}-linux-x64"
           path: dist
           merge-multiple: true
-      # The action uses the program it finds here instead of a published one.
-      - run: mv dist/release-linux-x64 dist/release && chmod +x dist/release dist/trial
+      # The action uses the program named here instead of a published one.
+      - run: |
+          mv dist/release-linux-x64 dist/release && chmod +x dist/release dist/trial
+          echo "ESTATE_RELEASE_PROGRAM=$PWD/dist/release" >> "$GITHUB_ENV"
       - run: |
           dist/trial project live
           dist/trial project failing
@@ -245,6 +249,7 @@ jobs:
           name: made-up-projects
       - run: |
           mv dist/release-linux-x64 dist/release && chmod +x dist/release dist/trial
+          echo "ESTATE_RELEASE_PROGRAM=$PWD/dist/release" >> "$GITHUB_ENV"
           tar -xf projects.tar
           echo '{}' > failing/controls.json
           test ! -e live/.release-records && test ! -e failing/.release-records
@@ -279,8 +284,31 @@ jobs:
             [[ "$(cut -d' ' -f1 "$project/writes.log" | tr '\n' ' ')" == 'migrate upload ' ]]
           done
 
-  # Runs a published version the way a machine does: the launcher finds it, checks who built it,
-  # keeps it and becomes it. Then every scenario runs through that.
+  # What a machine does first: ask GitHub for the tags, fetch what `v1` stands for, and have it
+  # checked. A failure says why on stderr. It has a job of its own, so that it hides nothing else.
+  candidate-fetch:
+    needs: candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program-linux-x64
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x dist/release-linux-x64
+          for turn in 1 2 3; do
+            path=$(dist/release-linux-x64 --fetch v1) || { echo "::error::turn $turn: see the reason above"; exit 1; }
+            ls -l "$path"
+            rm "$path"
+          done
+
+  # Tries the published file itself: fetched and checked the way a machine does it, never a local
+  # build in its place. Then every scenario runs with it.
   published:
     if: github.event_name == 'workflow_dispatch' && inputs.published != ''
     runs-on: ubuntu-latest
@@ -290,17 +318,17 @@ jobs:
       attestations: read
     env:
       GH_TOKEN: ${{ github.token }}
-      PIN: ${{ inputs.published }}
+      REF: ${{ inputs.published }}
       BLOOD_CPU: generic
     steps:
-      - run: '[[ "$PIN" =~ ^(v1|v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]]'
+      - run: '[[ "$REF" =~ ^(v1|v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check that the published ref stands for the expected commit
         if: inputs.expected != ''
         env:
           EXPECTED: ${{ inputs.expected }}
         run: |
-          git fetch -q --depth 1 origin "$PIN"
+          git fetch -q --depth 1 origin "$REF"
           [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$EXPECTED" ]]
       - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends lld musl-dev
       - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
@@ -308,23 +336,21 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
+      # This build only fetches. What is tried is the published file.
       - run: |
           blood pkg fetch
           mkdir -p dist
-          blood build release.main --release --target x86_64-unknown-linux-musl -o dist/release
+          blood build release.main --release --target x86_64-unknown-linux-musl -o dist/fetcher
           blood build trial.main --dev -o dist/trial
-          dist/trial project "$RUNNER_TEMP/project"
-      - name: Fetch it once, and see that a changed copy is replaced
-        working-directory: ${{ runner.temp }}/project
+      - name: Fetch it, and see that a changed copy is replaced
         run: |
-          plan() { RELEASE_MACHINE_REF="$PIN" ESTATE_RELEASE_GH_TOKEN="$GH_TOKEN" "$GITHUB_WORKSPACE/dist/release" plan; }
-          GITHUB_ACTIONS=true plan | jq -e '.state == "planned"'
-          kept=$(find "$HOME/.cache/estate-release" -path '*/v*' \( -name release -o -name release.mjs \) | head -1)
-          genuine=$(sha256sum < "$kept")
-          printf 'echo CHANGED; exit 42\n' > "$kept"
-          GITHUB_ACTIONS=true plan | jq -e '.state == "planned"'
-          [[ "$(sha256sum < "$kept")" == "$genuine" ]]
-      - run: dist/trial check "$PWD/dist/release"
+          file=$(dist/fetcher --fetch "$REF")
+          genuine=$(sha256sum < "$file")
+          printf 'echo CHANGED; exit 42\n' > "$file"
+          [[ "$(dist/fetcher --fetch "$REF")" == "$file" && "$(sha256sum < "$file")" == "$genuine" ]]
+          echo "FILE=$file" >> "$GITHUB_ENV"
+      - run: |
+          if [[ "$FILE" == *.mjs ]]; then dist/trial check node "$FILE"; else dist/trial check "$FILE" && dist/trial front "$FILE"; fi
 
   dispatch-input:
     if: github.event_name == 'workflow_dispatch' && inputs.candidate == '' && inputs.published == ''

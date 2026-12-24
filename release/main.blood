@@ -12,6 +12,7 @@ pub fn main() -> u8 {
         provide { Steps.Live(folder.clone()), Keeper.Live, Checkout.Live(folder.clone()), Provenance.Live("gh", "node"), Api.Curl("curl"), http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
             if argv.len() == 1 && argv[0] == KEEP { return keep_as_told() }
             keep.Keep.keep_files_back()
+            if argv.len() == 2 && argv[0] == FETCH { return show_published(argv[1]) }
             if argv.len() == 1 && argv[0] == ACTION { act(folder) } else { obey(argv, folder) }
         }
     }
@@ -19,6 +20,14 @@ pub fn main() -> u8 {
 
 /// The hidden command that `action.yml` uses.
 priv const ACTION: str = "--action"
+
+/// The hidden command that tries what was published: `--fetch v1` prints the path of the checked file.
+priv const FETCH: str = "--fetch"
+
+priv fn show_published(pin: str) -> u8 needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let path = fetch_published(pin) catch { Refusal { reason, next } => { complain("release: $reason. $next\n"); return 10 } }
+    say("$path\n", 0)
+}
 
 /// Writes the result to stdout and answers the exit code to end with. If nobody reads it any more, the
 /// code still says how it went. If it could not be written, a caller must not take the code alone for a

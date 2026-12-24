@@ -4,9 +4,16 @@ namespace trial
 const OLD: str = "0000000000000000000000000000000000000001"
 const NEW: str = "0000000000000000000000000000000000000002"
 const LATER: str = "0000000000000000000000000000000000000003"
+/// On `main` as well, before NEW.
+const OTHER: str = "0000000000000000000000000000000000000004"
+const TAG: str = "refs/tags/v1.4.0"
+const FROM: str = "refs/release/from/v1.4.0"
+const PROMOTED: str = "refs/release/promoted/0000000000000000000000000000000000000002"
+const ALL: [str; 4] = [TAG, FROM, V1, PROMOTED]
 
 struct Github.State {
-    tags: Map<str, str> = Map.new()
+    /// Every reference by its full name.
+    refs: Map<str, str> = Map.new()
     /// How each required job of `main` stands: `success`, `failure`, `skipped`, `running` or `missing`.
     check: str = "success"
     self_test: str = "success"
@@ -21,8 +28,15 @@ struct Github.State {
     checks: Vec<(str, str)> = []
     verdict: str = "success"
     on_main: bool = true
-    /// Every tag that a push changed, in order.
+    /// Every reference that a push changed, in order.
     pushes: Vec<str> = []
+    /// What becomes of a push that changes this reference: `refused`, `first only`, `second only`, or
+    /// `mute`, when nothing can be read any more after it.
+    trouble: str = ""
+    troubled: str = ""
+    mute: bool = false
+    /// How many more readings fail.
+    deaf: u64 = 0
     calls: Vec<str> = []
     /// From this call on nothing answers. `heard`: the first of them still takes effect.
     dies_at: u64 = 0
@@ -41,11 +55,12 @@ layer Github.Memory: Github {
         std.sync.Shared.with_mutex(state) { mut s =>
             match how {
                 "check" => s.check = to.clone(), "self-test" => s.self_test = to.clone(), "built" => s.built = to.clone(), "missing" => s.missing = to.clone()
-                "bundle" => s.bundle = to.clone(), "verdict" => s.verdict = to.clone(), "forged" => s.genuine = false, "draft" => s.draft = true, "not on main" => s.on_main = false
+                "bundle" => s.bundle = to.clone(), "verdict" => s.verdict = to.clone(), "forged" => s.genuine = false, "draft" => s.draft = true, "published" => s.draft = false, "body" => s.body = to.clone(), "not on main" => s.on_main = false
                 "dies" => { s.dies_at = std.num.parse_u64(to) ?? 0; s.heard = false }, "dies after" => { s.dies_at = std.num.parse_u64(to) ?? 0; s.heard = true }
-                "lives" => { s.dies_at = 0; s.calls = [] }
-                "start" => { s = Github.State {}; s.tags.insert("v1", OLD.clone()); s.tags.insert("v1.3.8", OLD.clone()) }
-                tag => { s.tags.insert(tag.clone(), to.clone()) }
+                "lives" => { s.dies_at = 0; s.calls = []; s.mute = false; s.trouble = "" }
+                "refused" | "first only" | "second only" | "mute" | "mute for a moment" => { s.trouble = how.clone(); s.troubled = to.clone() }, "gone" => { let _ = s.refs.remove(to) }
+                "start" => { s = Github.State {}; s.refs.insert(V1.clone(), OLD.clone()); s.refs.insert("refs/tags/v1.3.8", OLD.clone()) }
+                name => { s.refs.insert(name.clone(), to.clone()) }
             }
         }
     }
@@ -67,19 +82,37 @@ fn Github.State.git(mut s: Github.State, args: Vec<str>) -> Option<str> {
         "remote" => .Some("https://github.com/acme/tool.git"),
         "fetch" => .Some(""),
         "show" => .Some(if args[1] == "-s" { "1970-01-01T00:00:00Z" } else { "Package {\n    name: \"release\"\n    version: \"1.4.0\"\n}" }),
-        "merge-base" => if (last == "refs/remotes/origin/main" && s.on_main) || last == args[2] || (last == NEW && args[2] == OLD) { .Some("") } else { .None },
-        "ls-remote" => if s.tags.lookup(last[10..last.len()].clone()) is .Some(c) { .Some("$c\t$last") } else { .Some("") },
-        "push" => {
-            let parts = last.split(":refs/tags/")
-            let now = s.tags.lookup(parts[1]) ?? ""
-            // A tag that is there moves only for somebody who knows where it was.
-            if !now.is_empty() && args[1] != "--force-with-lease=refs/tags/${parts[1]}:$now" { return .None }
-            s.tags.insert(parts[1].clone(), parts[0].clone())
-            s.pushes.push(parts[1].clone())
-            .Some("")
+        "merge-base" => if (last == "refs/remotes/origin/main" && s.on_main) || last == args[2] || (last == NEW && (args[2] == OLD || args[2] == OTHER)) { .Some("") } else { .None },
+        "ls-remote" => {
+            if s.mute { return .None }
+            if s.deaf > 0 { s.deaf -= 1; return .None }
+            let lines = ["$c\t$n" for (n, c) in s.refs.entries() if args.slice(2, args.len()).contains(n)]
+            .Some(std.text.join(lines, "\n"))
         },
+        "push" => s.push_refs(args),
         _ => .None,
     }
+}
+
+/// A push of several references. With `--atomic` either all of them change or none does.
+fn Github.State.push_refs(mut s: Github.State, args: Vec<str>) -> Option<str> {
+    let at = args.find_index({ a => a == "origin" }) ?? return .None
+    let all = [(a.split(":")[1].clone(), a.split(":")[0].clone()) for a in args.slice(at + 1, args.len())]
+    let hit = all.any({ r => r.0 == s.troubled })
+    if hit && s.trouble == "refused" { return .None }
+    for r in all {
+        // Only for somebody who knows where it was.
+        if !args.contains("--force-with-lease=${r.0}:${s.refs.lookup(r.0) ?? ""}") { return .None }
+    }
+    if all.len() > 1 && !args.contains("--atomic") { return .None }
+    for i in 0..all.len() {
+        if hit && (s.trouble == "first only" && i == 1 || s.trouble == "second only" && i == 0) { continue }
+        s.refs.insert(all[i].0.clone(), all[i].1.clone())
+        s.pushes.push(all[i].0.clone())
+    }
+    if hit && s.trouble == "mute" { s.mute = true }
+    if hit && s.trouble == "mute for a moment" { s.deaf = 2 }
+    .Some("")
 }
 
 fn after(args: Vec<str>, name: str) -> str { if args.find_index({ a => a == name }) is .Some(i) { args[i + 1].clone() } else { "" } }
@@ -88,7 +121,7 @@ fn job(name: str, how: str) -> str { if how == "running" { "{\"name\":\"$name\",
 
 fn Github.State.gh(mut s: Github.State, args: Vec<str>) -> Option<str> {
     if after(args, "--repo") != "acme/tool" { return .None }
-    let tagged = s.tags.contains("v1.4.0")
+    let tagged = s.refs.contains(TAG)
     match "${args[0]} ${args[1]}" {
         "run list" => if after(args, "--workflow") == "release.yml" {
             .Some(if tagged { "[{\"databaseId\":2,\"status\":\"${if s.built == "running" { "in_progress" } else { "completed" }}\",\"conclusion\":\"${s.built}\"}]" } else { "[]" })
@@ -141,12 +174,14 @@ test "a commit is tagged, checked, noted and served, each once, and doing it aga
         started()
         assert published("60")? == 0
         let s = Github.look()
-        assert s.pushes == ["v1.4.0", "v1"] && s.tags.lookup("v1") == .Some(NEW) && s.checks.len() == 1
+        assert s.pushes == ALL.to_vec() && s.refs.lookup(V1) == .Some(NEW) && s.checks.len() == 1
         assert s.body.lines() == ["Notes", "Rollback: v1 was $OLD", "Promoted to v1: $NEW"]
         let told = std.sys.Stdio.CaptureControl.stdout_text()?
         assert told == "{\"tag\":\"v1.4.0\",\"commit\":\"$NEW\",\"rollback\":\"$OLD\",\"publishedCheck\":101,\"mergedAt\":\"1970-01-01T00:00:00Z\",\"seconds\":0}\n"
         assert published("60")? == 0
-        assert Github.look().pushes.len() == 2 && Github.look().checks.len() == 1 && Github.look().body == s.body
+        // The rollback commit is still the one from before, and not what `v1` is now.
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "$told$told"
+        assert Github.look().pushes.len() == 4 && Github.look().checks.len() == 1 && Github.look().body == s.body
     }
 }
 
@@ -169,13 +204,13 @@ test "v1 moves only to a release that is out, whole and built here from this com
             if c.0 == "built" && c.1 == "running" { Github.change("missing", "release.mjs") }
             Github.change(c.0, c.1)
             assert published("30")? == c.2
-            assert Github.look().pushes == ["v1.4.0"] && Github.look().tags.lookup("v1") == .Some(OLD)
+            assert Github.look().pushes == [TAG, FROM] && Github.look().refs.lookup(V1) == .Some(OLD)
         }
     }
 }
 
 test "a commit off main, a taken tag and a newer v1 are refused before anything is pushed" {
-    for c in [("not on main", ""), ("v1.4.0", LATER), ("v1", LATER)] {
+    for c in [("not on main", ""), (TAG, LATER), (V1, LATER), (TAG, NEW), (FROM, OLD), ("gone", V1)] {
         provide { Rehearsal } {
             started()
             Github.change(c.0, c.1)
@@ -194,17 +229,18 @@ test "a rollback is not undone by publishing again, and a failed published check
     provide { Rehearsal } {
         started()
         assert published("60")? == 0
-        Github.change("v1", OLD)
-        assert published("60")? == 1 && Github.look().tags.lookup("v1") == .Some(OLD)
+        Github.change(V1, OLD)
+        assert published("60")? == 1 && Github.look().refs.lookup(V1) == .Some(OLD)
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("v1 was moved to v1.4.0 earlier and is $OLD now, so somebody moved it since, probably to roll back. It stays where it is.")
     }
     provide { Rehearsal } {
         started()
         Github.change("verdict", "failure")
         assert published("60")? == 1
-        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("to roll back, push $OLD to refs/tags/v1")
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("to roll back: git push --force-with-lease=refs/tags/v1:$NEW origin $OLD:refs/tags/v1")
         // Once it is mended, a new check is started and believed.
         Github.change("verdict", "success")
-        assert published("60")? == 0 && Github.look().checks.len() == 2 && Github.look().pushes.len() == 2
+        assert published("60")? == 0 && Github.look().checks.len() == 2 && Github.look().pushes.len() == 4
     }
 }
 
@@ -222,9 +258,129 @@ test "publishing that is cut off at any call is finished by the same command, an
                 Github.change("lives", "")
                 assert published("30")? == 0
                 let s = Github.look()
-                assert s.pushes == ["v1.4.0", "v1"] && s.checks.len() == 1
+                assert s.pushes == ALL.to_vec() && s.checks.len() == 1
                 assert s.body.lines() == ["Notes", "Rollback: v1 was $OLD", "Promoted to v1: $NEW"]
             }
         }
+    }
+}
+
+/// How far a publication is: nothing, the numbered tag, or all of it.
+fn refs_now() -> Vec<str> needs { Github } { [n.clone() for n in ALL if Github.look().refs.lookup(n) is .Some(_) && !(n == V1 && Github.look().refs.lookup(n) != .Some(NEW))] }
+
+test "a retry after a lost answer never undoes a rollback, wherever it was cut off" {
+    provide { Rehearsal } {
+        started()
+        let _ = published("30")?
+        let calls = Github.look().calls.len()
+        for how in ["dies", "dies after"] {
+            for at in 1..=calls {
+                started()
+                Github.change(how, "$at")
+                let _ = published("30")?
+                let moved = Github.look().refs.lookup(V1) == .Some(NEW)
+                let tagged = Github.look().refs.contains(TAG)
+                Github.change("lives", "")
+                if moved {
+                    // Somebody goes back.
+                    Github.change(V1, OLD)
+                    assert published("30")? == 1 && Github.look().refs.lookup(V1) == .Some(OLD)
+                    // The notes decide nothing.
+                    Github.change("body", "")
+                    assert published("30")? == 1 && Github.look().refs.lookup(V1) == .Some(OLD)
+                } else if tagged {
+                    // Somebody moves it on while this has not. That is a decision too.
+                    Github.change(V1, LATER)
+                    assert published("30")? == 1 && Github.look().refs.lookup(V1) == .Some(LATER)
+                }
+            }
+        }
+    }
+}
+
+test "a push that GitHub refuses changes nothing, and says how to go on by hand" {
+    provide { Rehearsal } {
+        started()
+        Github.change("refused", TAG)
+        assert published("30")? == 1 && refs_now().is_empty()
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("GitHub did not take the push, and changed nothing. GitHub said: no answer\nNothing was published. The same command tries again.")
+    }
+    for name in [V1, PROMOTED] {
+        provide { Rehearsal } {
+            started()
+            Github.change("refused", name)
+            assert published("30")? == 1 && refs_now() == [TAG, FROM] && Github.look().refs.lookup(V1) == .Some(OLD) && Github.look().refs.lookup(FROM) == .Some(OLD)
+            let told = std.sys.Stdio.CaptureControl.stderr_text()?
+            assert told.contains("v1 is still $OLD, and v1.4.0 is published and can be used by its number.")
+            assert told.contains("To move v1 by hand: git push --force-with-lease=refs/tags/v1:$OLD origin $NEW:refs/tags/v1, then gh workflow run ci.yml --repo acme/tool --ref main -f published=v1 -f expected=$NEW.")
+            assert told.contains("To go back after that: git push --force-with-lease=refs/tags/v1:$NEW origin $OLD:refs/tags/v1")
+            assert Github.look().body.contains("Rollback: v1 was $OLD") && Github.look().checks.is_empty()
+            // Done by hand, as it says. The command does not touch it afterwards.
+            Github.change(V1, NEW)
+            assert published("30")? == 1 && Github.look().refs.lookup(V1) == .Some(NEW) && !Github.look().refs.contains(PROMOTED)
+            assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("If a person did, all that is left is the published check: gh workflow run ci.yml --repo acme/tool --ref main -f published=v1 -f expected=$NEW")
+            // Or, once GitHub takes it, by the same command.
+            Github.change(V1, OLD)
+            Github.change("lives", "")
+            assert published("30")? == 0 && refs_now() == ALL.to_vec()
+        }
+    }
+}
+
+test "when only a part of a push is there, both references are named and nothing more is done" {
+    for c in [(TAG, "first only", TAG, FROM), (TAG, "second only", FROM, TAG), (V1, "first only", V1, PROMOTED), (V1, "second only", PROMOTED, V1)] {
+        provide { Rehearsal } {
+            started()
+            Github.change(c.1, c.0)
+            assert published("30")? == 1
+            let told = std.sys.Stdio.CaptureControl.stderr_text()?
+            assert told.contains("Only a part of a push is there")
+            let there = c.2.clone()
+            let missing = c.3.clone()
+            assert told.contains("\n$there is ${if there == FROM { OLD } else { NEW }}, was ") && told.contains("\n$missing is ${if missing == V1 { OLD } else { "not there" }}, was ${if missing == V1 { OLD } else { "not there" }}, and should be ${if missing == FROM { OLD } else { NEW }}.")
+            // Nothing after it, and nothing by asking again.
+            let calls = Github.look().calls
+            assert calls[calls.len() - 1].starts_with("git ls-remote origin")
+            let before = Github.look().refs
+            Github.change("lives", "")
+            assert published("30")? == 1 && Github.look().refs == before && Github.look().checks.is_empty()
+        }
+    }
+}
+
+test "when neither reference can be read after a push, that is said, and the next run finds out" {
+    for name in [TAG, V1] {
+        provide { Rehearsal } {
+            started()
+            Github.change("mute", name)
+            assert published("30")? == 1
+            let told = std.sys.Stdio.CaptureControl.stderr_text()?
+            assert told.contains("Cannot read back what a push did.") && told.contains("$name is unknown, was ${if name == V1 { OLD } else { "not there" }}, and should be $NEW.")
+            Github.change("lives", "")
+            assert published("30")? == 0 && refs_now() == ALL.to_vec() && Github.look().pushes == ALL.to_vec()
+        }
+    }
+}
+
+test "a reading that fails twice after a push is tried again" {
+    for name in [TAG, V1] {
+        provide { Rehearsal } {
+            started()
+            Github.change("mute for a moment", name)
+            assert published("30")? == 0 && refs_now() == ALL.to_vec()
+        }
+    }
+}
+
+test "v1 is moved only from where it was when the publication was checked" {
+    provide { Rehearsal } {
+        started()
+        Github.change("draft", "")
+        assert published("30")? == 75 && Github.look().refs.lookup(FROM) == .Some(OLD)
+        // Even to another commit that is an ancestor as well.
+        Github.change("published", "")
+        Github.change(V1, OTHER)
+        assert published("30")? == 1 && Github.look().refs.lookup(V1) == .Some(OTHER) && Github.look().refs.lookup(FROM) == .Some(OLD)
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("v1 was $OLD when v1.4.0 was checked and is $OTHER now, so somebody moved it since. It stays where it is.")
     }
 }
