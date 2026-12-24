@@ -378,13 +378,15 @@ P5 has been taken out, one at a time, to see something fail. The same was done w
 in `redact`, `protocol`, `config`, `pin`, `github`, `checkout` and `steps`, and with every rule of `trial publish`. A new
 guard needs the same, and a warning from the linter does not count as noticing.
 
-On 24 December 2026 that was 597 mistakes, each planted alone. A test or trial noticed 593, and one of these, git's part in
-a reftable repository, only where git is 2.45 or later. The other four change nothing that can be seen:
+On 24 December 2026 that was 598 mistakes, each planted alone. A test or trial noticed 593, and one of these, git's part in
+a reftable repository, only where git is 2.45 or later. The other five change nothing that can be seen:
 
 - The age of a rehearsal compared in milliseconds and not in seconds: the largest age that `deploy.json` takes still fits.
 - `v1` leased from the reading just made and not from the receipt: the line before has found them equal.
 - Two answers for a phase that has not read the plan or the live version. No command can enter such a phase that way, and
   the types would stop the write after it.
+- The stop of a command that would rehearse a third time. Nothing can lead there. It is kept because another mistake then
+  ends the command, and does not keep it busy for ever.
 
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
 within the settle time, and an orphan that nobody can find ends by its time limit.

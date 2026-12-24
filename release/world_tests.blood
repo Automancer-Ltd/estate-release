@@ -1294,6 +1294,16 @@ test "an approval that is withdrawn while the live version is read slowly stops 
         let a = command(["ship"])
         assert a.code == 10 && a.output.reason == .Some("plan-changed") && Acme.look().writes.is_empty()
     }
+    // The record says what was live then, and not at the rehearsal, though nothing was written.
+    provide { World } {
+        set_up()?
+        assert command(["rehearse"]).code == 0
+        Acme.set("somebody else deploys")
+        Acme.set("slow to see what is live")
+        Acme.set("approval goes while that is read")
+        assert command(["ship"]).code == 10 && Acme.look().writes.is_empty()
+        assert saved(saved_id() ?? "")?.context.rollback_point is .Some(p) && p.services.lookup("web") is .Some(w) && w.deployment == "elsewhere"
+    }
 }
 
 test "a project whose readings take longer than they last can still release, and the plan is read last" {
