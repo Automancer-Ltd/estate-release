@@ -117,6 +117,8 @@ test "a key file on several lines is hidden however it is laid out, and nothing 
         assert r.clean("x ${std.enc.base64_str(std.bytes.of_str(text), .Url)}.").text == "x [redacted]."
         assert !r.clean(std.json.encode(std.json.encode(text))).found.is_empty()
     }
+    // As a form sends it, where a plus stands for a space.
+    assert r.clean("file=%7B%22key%22:+%22fixture-only-inner-value%22,+%22type%22:+%22dummy%22%7D&x=1+2").text == "file=[redacted]&x=1+2"
 }
 
 test "a key file is hidden wherever its output was cut in two" {
@@ -126,7 +128,7 @@ test "a key file is hidden wherever its output was cut in two" {
             assert "$cut ${std.text.join(passed_on(r, ["a\n${laid_out[0..cut].clone()}", "${laid_out[cut..laid_out.len()].clone()}\nb\n"]), "")}" == "$cut a\n[redacted]\nb\n"
         }
         // What only looks like it is somebody else's.
-        for other in [laid_out.replace(",", ";"), laid_out.replace("fixture", "another")] { assert r.clean(other).text == other }
+        for other in [laid_out.replace(",", ";"), laid_out.replace(",\n  \"", ";\n  \""), laid_out.replace("fixture", "another")] { assert r.clean(other).text == other }
     }
 }
 

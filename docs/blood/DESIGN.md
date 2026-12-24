@@ -328,7 +328,9 @@ These behave differently on purpose:
 - **Everybody:** the owner moves `v1` back to its recorded commit.
 - **Part-way through a release:** stop the command, then `RELEASE_MACHINE_REF=v1.3.8 release resume ID`. If a `do` is
   still running, the Node version answers `release-journal-busy` until it ends, because the keeper holds its lock too.
-- **The exception:** if the keeper was killed as well, Node cannot see the orphan. Wait out the step's time limit first.
+- **Two exceptions.** If the keeper was killed as well, Node cannot see the orphan. Wait out the step's time limit first.
+  And v1.3.11 and v1.3.12 do not roll back a release that was killed during an upload which landed all the same: they take
+  it for somebody else's, and stop with `rollbackFailed`. Nothing is lost: run `resume` with them, or `rollback` with 1.4.0.
 
 The same moves work forwards. `trial kill` stops a release at every stage with one version and finishes it with the other,
 in both directions.
@@ -348,7 +350,7 @@ in both directions.
 | W3: restoring | Every way that GitHub can fail to answer; journals that lag, contradict or hold another release; a cut at every disk operation | Nothing here is lost, and each failure is told apart |
 | P2, P3, P4: what changes while a release is stopped | A simulated ship, killed after each of its 22 saves. Then the hash, the approval, the schema, the live version, the system, a step's file or the hour changes, and it is resumed | 176 cases: before the first write it reads again, after it keeps its way back |
 | P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back, or not told the truth; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 65 of 65 |
-| Going back and forth | `trial kill` with v1.3.8 finishing what this began, and the other way round | 40 of 40, 36 of 36 |
+| Going back and forth | `trial kill` with v1.3.12, and before it v1.3.10 and v1.3.8, finishing what this began, and the other way round | 40 of 40, 36 of 36 |
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115, two of them on purpose different |
 | P6 | Properties: no listed value survives in any form, split at any byte. 288 spellings of 8 values, written by Python, Node, jq, Perl and OpenSSL. Numbers that were rounded or have an exponent. Key files in other layouts, cut at every byte. Values of several lines, longer than what is held back, and across the cut in a very long line | None shown |

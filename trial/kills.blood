@@ -36,11 +36,14 @@ priv fn every_kill(first: Version, second: Version) -> Vec<Kill> {
             kills.push(Kill.new(at, .All))
         }
     }
-    let back = Kill { then: "rollback", ends: "rolledBack", ..Kill.new("uploading do", .Release) }
+    // Its upload lands after all, but the record does not say what it deployed. v1.3.11 and later take
+    // that for somebody else's and leave it alone.
+    let ends = if first is .Blood && second is .Guarded { looks: true } { "rollbackFailed" } else { "rolledBack" }
+    let back = Kill { then: "rollback", ends, ..Kill.new("uploading do", .Release) }
     kills.push(back)
     if first is .Old { return kills }
     kills.push(Kill.new("uploading do", .ReleaseWhileHung))
-    if first is .Guarded {
+    if first is .Guarded { .. } {
         // Its supervisor waits for a worker of the killed step, and so does whoever carries on.
         kills.push(Kill { worker_seconds: 5, ..Kill.new("uploading do", .ReleaseAndStep) })
         // Without its supervisor nobody can tell, so nothing may be written or taken up.
@@ -294,14 +297,16 @@ priv fn is_node(program: Vec<str>) -> bool { program[0].ends_with("node") }
 priv enum Version {
     /// v1.3.7 and before.
     Old
-    /// v1.3.8: a supervisor, and a file that says when nothing of a `do` is left.
-    Guarded
+    /// v1.3.8 and later: a supervisor, and a file that says when nothing of a `do` is left. `looks` from
+    /// v1.3.11 on: a rollback first looks at what is live.
+    Guarded { looks: bool }
     Blood
 }
 
 priv fn version_of(program: Vec<str>) -> Version needs { std.sys.Fs } {
     if !is_node(program) { return .Blood }
-    if (std.sys.Fs.read_text(program[program.len() - 1]) ?? "").contains("previous-write-not-cleared") { .Guarded } else { .Old }
+    let text = std.sys.Fs.read_text(program[program.len() - 1]) ?? ""
+    if text.contains("previous-write-not-cleared") { .Guarded { looks: text.contains("live-version-changed-elsewhere") } } else { .Old }
 }
 
 pub fn kill_all(programs: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
