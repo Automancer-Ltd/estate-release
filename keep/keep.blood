@@ -11,6 +11,9 @@ pub service Keep default keep.Live {
     fn here() -> str;
     /// From now on, orphans of this process's children become its own children (Linux).
     fn adopt_orphans();
+    /// Keeps every file that this program was started with from its own children. The caller may
+    /// have left anything open, and a step has no business with it.
+    fn keep_files_back() {}
     /// Whether the children started next inherit `fd`.
     fn share(fd: i32, with_children: bool);
     /// Every other process that carries the call's mark or has its lock file open.
@@ -51,6 +54,12 @@ pub layer Live: Keep needs { std.sys.Fs, std.sys.Process, std.sys.Clock, C, std.
     }
     fn adopt_orphans() {
         if std.os.target() is .Linux { let _ = C.prctl(PR_SET_CHILD_SUBREAPER, 1u64) ?? 0 }
+    }
+    fn keep_files_back() {
+        for entry in std.sys.Fs.list("/dev/fd") ?? [] {
+            let fd = std.num.parse_u64(entry.name) ?? 0
+            if fd > 2 { let _ = std.os.Libc.fcntl(fd.to_i32(), std.os.F_SETFD, std.os.FD_CLOEXEC) ?? 0 }
+        }
     }
     fn share(fd: i32, with_children: bool) {
         let flags = if with_children { 0 } else { std.os.FD_CLOEXEC }

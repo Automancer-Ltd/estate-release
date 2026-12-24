@@ -31,6 +31,7 @@ pub fn main() -> u8 {
         let rest = args.slice(1, args.len())
         let code: Option<u8> = try {
             std.sys.Fs.make_dir_all(base)?
+            provide { std.os.Libc } { leave_files_open(m)? }
             match args[0] {
                 "check" => check(rest, m, only)?,
                 "record" => {

@@ -178,15 +178,26 @@ fn Kill.is_done(k: Kill, p: Project, id: str) -> bool needs { std.sys.Fs } {
     text_of(std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "", "state") == k.ends
 }
 
-/// Calls that were not given the files they should have. A `do` gets its call's lock and nothing more.
+/// Calls that were not given the files they should have. A `do` gets its call's lock and nothing
+/// more, whatever the release itself was started with: see [[leave_files_open]].
 fn Project.stray_files(p: Project) -> Vec<str> needs { std.sys.Fs } {
     let stray: Vec<str> = []
     for l in p.lines("calls.jsonl") {
-        let files: Option<u64> = try { std.json.Cursor.new(l).field("files")?.as_u64()? }
-        let allowed: u64 = if text_of(l, "mode") == "do" { 1 } else { 0 }
-        if (files ?? 0) != allowed { stray.push("${text_of(l, "step")} ${text_of(l, "mode")} was given ${files ?? 0} open files") }
+        let given = (try std.json.decode<Given>(l)).ok()
+        let allowed: Vec<str> = if text_of(l, "mode") == "do" { ["lock"] } else { [] }
+        if !(given is .Some(g) && g.files == allowed) { stray.push("${text_of(l, "step")} ${text_of(l, "mode")} was given ${if given is .Some(g) { std.text.join(g.files, ", ") } else { "what nobody can read" }}") }
     }
     stray
+}
+
+@derive(std.Json) struct Given { files: Vec<str> }
+
+/// Leaves two files open for every program started from now on, as a workflow runner does.
+fn leave_files_open(m: Machine) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    for name in ["of-the-caller", "of-the-caller-too"] {
+        let fd = std.os.into_raw(std.sys.Fs.open("${m.base}/$name", .ReadWriteCreate)?)
+        let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, 0) ?? 0
+    }
 }
 
 /// An old release has gone live, but its killed upload hangs and will write once more. The next

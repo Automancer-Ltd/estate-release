@@ -43,7 +43,7 @@ struct Controls {
 struct Provider { written: Map<str, u64> = Map.new(), polls: Map<str, u64> = Map.new(), live: Option<Service> }
 
 @derive(std.Json)
-struct Line { step: str, mode: str, state: str, env: str, attempt: u64, issued: u64, rehearsal: bool, @std.Json(omit_empty: true) saw: Vec<str>, files: u64 }
+struct Line { step: str, mode: str, state: str, env: str, attempt: u64, issued: u64, rehearsal: bool, @std.Json(omit_empty: true) saw: Vec<str>, files: Vec<str> }
 
 const OLD_COMMIT: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
@@ -57,12 +57,20 @@ fn add_line(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError }
     std.sys.Fs.write_all(fd, std.bytes.of_str("$text\n"))?
 }
 
-/// Files this process was given beside its three standard ones.
-fn given_files() -> u64 needs { std.sys.Fs } {
-    let open: u64 = 0
+/// The files this process was given beside its three standard ones: `lock` for the lock of this
+/// very call, and what it is for any other.
+fn given_files(lock: str) -> Vec<str> needs { std.sys.Fs } {
+    let open: Vec<str> = []
+    let own: Option<(u64, u64)> = if (try std.sys.Fs.stat(lock)) is .Ok(s) { .Some((s.dev, s.inode)) } else { .None }
     for fd in std.sys.Fs.list("/dev/fd") ?? [] {
         let n = std.num.parse_u64(fd.name) ?? 0
-        if n > 2 && (std.sys.Fs.exists("/dev/fd/$n") ?? false) { open += 1 }
+        if n < 3 { continue }
+        let file = std.os.from_raw(n.to_i32())
+        let seen: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat_fd(file)
+        let _ = std.os.into_raw(move file)
+        // The list itself was open while it was read.
+        let .Ok(s) = seen else { continue }
+        open.push(if own == .Some((s.dev, s.inode)) { "lock" } else { std.sys.Fs.read_link("/dev/fd/$n") ?? "file $n" })
     }
     open
 }
@@ -91,7 +99,7 @@ fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails {
     let saw = [v.0.clone() for v in std.sys.Env.vars() if controls.show_env && !(v.0 == "PWD" || v.0 == "SHLVL" || v.0 == "_" || v.0 == "OLDPWD")]
     saw.sort()
     let issued = if input.issued is .Some(i) { i.count } else { 0 }
-    add_line("calls.jsonl", std.json.encode(Line { step: name.clone(), mode: mode.clone(), state: saved.state.clone(), env: input.env.clone(), attempt: input.attempt, issued, rehearsal, saw, files: given_files() }))?
+    add_line("calls.jsonl", std.json.encode(Line { step: name.clone(), mode: mode.clone(), state: saved.state.clone(), env: input.env.clone(), attempt: input.attempt, issued, rehearsal, saw, files: given_files(".release-records/.${std.sys.Env.var("ESTATE_RELEASE_CALL") ?? ""}.lock") }))?
 
     let secret = std.sys.Env.var("ACME_TOKEN") ?? ""
     if controls.leak { std.sys.Stdio.eprintln("provider accepted token=$secret and Basic ${std.enc.base64_str(std.bytes.of_str("someone:$secret"), .Standard)}") }

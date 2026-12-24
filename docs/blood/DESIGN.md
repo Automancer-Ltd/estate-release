@@ -125,8 +125,9 @@ A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, whi
 | Call, a file for each `do` | The keeper, and the step in case the keeper is killed | Everything else: the release never holds it while starting a child |
 
 The keeper opens the call lock itself and starts one child, the step. The release hands it over by name, not as an open
-file, so a notify hook, `git`, a `check` or a detached verifier has nothing to inherit. A test lists the open files of
-every kind of child.
+file, so a notify hook, `git`, a `check` or a detached verifier has nothing to inherit. Nor do they get files that the
+caller of `release` had open, as a workflow runner does: the program keeps those back when it starts, as Node did. The
+trials always leave two such files open, and every step says which files it was given.
 
 ## Parts
 
