@@ -160,6 +160,8 @@ test "an address under a harmless name is hidden if it leads somewhere private" 
         let clean = Redactor.new([("DOC", "{\"token_uri\":${std.json.encode(c.0)}}")]).clean("to ${c.0}.").text
         assert "${c.0} ${clean == "to ${c.0}."}" == "${c.0} ${c.1}" && (c.1 || clean == "to [redacted].")
     }
+    // The password in one is hidden alone as well, whatever comes after the host.
+    assert Redactor.new([("DOC", "{\"hook\":\"https://app:made-up-pass@hook.example/to@somebody\"}")]).clean("app, made-up-pass, somebody").text == "app, [redacted], somebody"
     // A key is one under any name, and a text that also stands under another name is not harmless.
     let (body, key) = made_key("eight", 102)
     assert Redactor.new([("DOC", "{\"type\":${std.json.encode(key)}}")]).clean("see ${body[128..136].clone()}.").text == "see [redacted]."
