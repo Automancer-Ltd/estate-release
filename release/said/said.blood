@@ -3,14 +3,14 @@
 ///
 /// The answer is read before it is cleaned, so it does not matter how a credential was spelled. Where
 /// nothing is hidden, not a byte changes: numbers, order, spaces and strings that hold JSON stay as
-/// they were written.
+/// they were written. Only line breaks between the parts go, because a record is one line.
 namespace release.said
 
-/// One line that is a JSON object, or what kind of nothing it was instead.
+/// A JSON object on one line, or what kind of nothing it was instead.
 @derive(std.Json, Eq, Show)
 pub enum Said {
     Nothing
-    /// Not one line, or no JSON object. What it was is not kept.
+    /// No JSON object, or more than one. What it was is not kept.
     Rubbish
     Object { priv text: str }
 }
@@ -27,7 +27,7 @@ pub fn hear(raw: str, hide: release.Redactor) -> Heard {
     if line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
     if line.is_empty() { return Heard { said: .Nothing, found: [], spoiled: false } }
     let rubbish = Heard { said: .Rubbish, found: hide.clean(line).found, spoiled: false }
-    if line.contains("\n") || line.contains("\r") || !line.trim().starts_with("{") { return rubbish }
+    if !line.trim().starts_with("{") { return rubbish }
     let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(line)
     if parsed is .Err(_) { return rubbish }
     let c = Cleaning { out: "", found: [], open: [], clash: false }
@@ -75,7 +75,7 @@ priv fn Cleaning.go_over(mut c: Cleaning, line: str, hide: release.Redactor) {
         } else {
             if b == '{' { c.open.push(Keys { names: [], changed: [] }) }
             if b == '}' { let _ = c.open.pop() ?? Keys { names: [], changed: [] } }
-            c.out.push(line[i..i + 1].clone())
+            if b != '\n' && b != '\r' { c.out.push(line[i..i + 1].clone()) }
             i += 1
         }
     }
@@ -84,7 +84,7 @@ priv fn Cleaning.go_over(mut c: Cleaning, line: str, hide: release.Redactor) {
 /// Whether a colon follows.
 priv fn is_key(line: str, after: u64) -> bool {
     let i = after
-    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t' || line.byte(i) == '\n' || line.byte(i) == '\r') { i += 1 }
     i < line.len() && line.byte(i) == ':'
 }
 

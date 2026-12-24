@@ -1,4 +1,4 @@
-# What a saved record can hold, for every version from v0.1.0 to v1.3.12: found by walking the state
+# What a saved record can hold, for every version from v0.1.0 to v1.3.13: found by walking the state
 # machine of each. State | stopped at | evidence | writes saved | how | on the way to a rollback | rehearsed
 admitted|-|artifact migrate plan rehearsalLive rollbackPoint|-|full|-|probed
 admitted|-|artifact plan rehearsalLive|-|full|-|-

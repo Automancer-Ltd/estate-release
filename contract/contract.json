@@ -81,7 +81,7 @@
       {"reason": "STEP-readback-pending", "exit": 75, "next": "release resume ID", "when": "check still answers pending at the deadline"},
       {"reason": "STEP-deadline-expired", "exit": 75, "next": "release resume ID", "when": "no time left for another call"},
       {"reason": "STEP-still-running", "exit": 75, "next": "release resume ID", "when": "a do from this route may still be writing", "since": "1.4.0"},
-      {"reason": "live-version-changed-elsewhere: SERVICE=COMMIT (DEPLOYMENT), ...", "exit": 3, "next": "what is live, and the rollback that would take it away", "when": "a rollback found a version that this release did not deploy; exit 4 if the release never went live. v1.3.12 always exits 4, with release status ID"},
+      {"reason": "live-version-changed-elsewhere: SERVICE=COMMIT (DEPLOYMENT), ...", "exit": 3, "next": "what is live, and the rollback that would take it away", "when": "a rollback found a version that this release did not deploy; exit 4 if the release never went live. v1.3.13 always exits 4, with release status ID"},
       {"reason": "live-state-unreadable", "exit": 3, "next": "release rollback ID", "when": "a rollback could not read what is live; exit 4 if the release never went live", "since": "1.4.0"},
       {"reason": "release-order-unknown", "exit": 10, "next": "release ship", "when": "two releases of the route may each be the last that wrote; exit 3 and release rollback ID for a failed verify"},
       {"reason": "release-record-inconsistent", "exit": 10, "next": "what was not run, the file, and what to do with it", "when": "a saved state without what every version saves on the way there", "since": "1.4.0"},

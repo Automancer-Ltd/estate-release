@@ -1,6 +1,6 @@
 # Beside today's version
 
-Everything that a person, a project or a workflow can use or see in v1.3.12, taken from its source: `src/cli.ts`,
+Everything that a person, a project or a workflow can use or see in v1.3.13, taken from its source: `src/cli.ts`,
 `contract.ts`, `steps.ts`, `store.ts`, `launcher/release`, `action.yml`, `scripts/` and the workflows. A line counts only if
 something reaches it in the built program. The last column says what: `check`, `front` and `kill` are the three trials of
 `trial prove`, with the names of their cases; a test is one that `blood test -k` finds; a job is one of `ci.yml`.
@@ -9,7 +9,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## Commands and options
 
-| v1.3.12 | 1.4.0 | | Reached by |
+| v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `plan`, `rehearse`, `status`, `supersede ID` | Same | Same | `check`: "plan prints the plan", "rehearse, and resume it", "ship, status and verify", "supersede" |
 | `ship` | Same. The approval is read once more right before the first write | Better | `front`: "an approval is withdrawn" |
@@ -24,14 +24,14 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## Results
 
-| v1.3.12 | 1.4.0 | | Reached by |
+| v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | One line of JSON with its 19 fields, in their order | Same | Same | every one of the 115 in `check` |
 | Exit codes 0, 1, 2, 3, 4, 5, 10, 75 | Same | Same | `check`: 0, 1, 2, 3, 5, 10 and 75; 4 in "rollback that restores something else" |
 | 38 state names | Same | Same | `check` compares each logged state |
 | Reasons of a refusal, a stop or a crash | Same, but for the lines below | Same | `check`: by name of the reason |
 | `release-order-unknown` when two releases cannot be ordered: a failed `verify` holds | Same, and it is far rarer, because this version keeps the order in a file. A `rollback` of the release that is live still works | Better | `front`: "the clock went back between two releases" |
-| `previous-write-not-cleared`: a person has to remove a file | Only for a release that v1.3.8 to v1.3.12 began. Otherwise `STEP-still-running`, and the wait ends by itself | Better | `kill`: with v1.3.12 first |
+| `previous-write-not-cleared`: a person has to remove a file | Only for a release that v1.3.8 to v1.3.13 began. Otherwise `STEP-still-running`, and the wait ends by itself | Better | `kill`: with v1.3.13 first |
 | `required-tools-missing`: `timeout` or `sha256sum` is not there | Never: neither is needed | Better | `front`: "what only this version has", with an empty path |
 | `node-24-required` | Only for a pin before 1.4.0 | Better | tests "without Node 24 or a writable cache", "Node is new enough" |
 | None | `release-record-inconsistent`, `unsupported-platform` | Better | `front`: "what only this version has"; `unsupported-platform` by hand on such a machine |
@@ -42,14 +42,14 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## What goes to stderr
 
-| v1.3.12 | 1.4.0 | | Reached by |
+| v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `RELEASE_RECORD_JSON=` for each save on GitHub | Same | Same | `check`: compares each logged record |
 | What a step writes, without listed values | Same | Same | `check`: "a credential in every output" |
 | A listed value in any JSON spelling is hidden, in a step's answer and on stderr | Any JSON, address, form or Base64 spelling, up to three of them one inside another (`trial front`) | Better | `front`: "a credential in every spelling", eight times |
-| A credential that a step gives back as a JSON number, rounded or not, or as a JSON document in another layout is hidden in the answer. On stderr, and in a string that holds JSON, it stays | Hidden in all three, and in Base64 (`trial front`, "a credential comes back as a number"). v1.3.12 fails that trial on stderr | Better | `front`: "a credential comes back as a number" |
-| A listed private key, or one in a listed key file: hidden only as it was listed. Printed with other line breaks, indented, without its last break, or one line of it, it stays readable | Any 16 letters in a row of it are hidden | Better | `front`: "a private key in every layout", with the key listed and with its file listed |
-| Another secret in a listed JSON document, such as `client_secret`, stays readable when it is printed alone | Hidden, if its name says that it is a secret. A project's name or an address stays. The README says what is not found | Better | `front`: "a private key in every layout, and its key file is listed" |
+| A credential that a step gives back as a JSON number, rounded or not, or as a JSON document in another layout is hidden, in the answer and on stderr | Same, and in Base64 as well | Better | `front`: "a credential comes back as a number" |
+| A listed private key, or one in a listed key file: each whole line of it is hidden. Broken into other lines, in part, or in Base64, it stays readable | Any 16 letters in a row of it are hidden, also in Base64, and each whole line | Better | `front`: "a private key in every layout", with the key listed and with its file listed |
+| Every text in a listed JSON document is hidden wherever it stands alone, so a project's name or an account's e-mail is lost from the evidence | Only those whose names say that they are secret, and a password in an address. The rest arrives. The README says what is not found: such a text under another name | Better, but for that last case | `front`: "a private key in every layout, and its key file is listed" |
 | Which variable was removed from a step's answer | Same | Same | `check`: "a credential in a refusal" |
 | That a `detach` hook did not start the child | Same | Same | `check`: "fleet: a detach hook that starts nothing" |
 | That the machine's launcher is outdated | Same | Same | `front`: "what only this version has" |
@@ -57,16 +57,16 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## `deploy.json`
 
-| v1.3.12 | 1.4.0 | | Reached by |
+| v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `project`, `environment`, `release`, `environments` | Same | Same | `check`: "named environments", "deploy.json: ..." |
 | `machine`, `route`, `runs_in`, `verify_minutes`, `rehearsal_max_age_seconds`, `notify`, `detach`, `step_timeout_seconds`, `step_wait_seconds`, `write_settle_ms`, `write_attempt_limit`, `retry_delay_ms`, `pass_env`, `pass_env_prefixes`, `steps` | Same names, limits and defaults. A number may be written `20`, `20.0` or `2e1`, and up to 9007199254740991 where it has no limit of its own | Same | `check`: "deploy.json: ..."; tests "each number is taken", "a whole number may be written" |
 
 ## Steps and hooks
 
-| v1.3.12 | 1.4.0 | | Reached by |
+| v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
-| `read`, `check`, `do`; one JSON object in, one line out; 64 KiB; exits 0, 10, 75 and others | Same | Same | `check`: "two lines", "too much output", and four endings of every step |
+| `read`, `check`, `do`; one JSON object in, one out, also over several lines if a credential is listed; 64 KiB; exits 0, 10, 75 and others | Same, and over several lines in any case | Same | `check`: "two lines", "too much output", and four endings of every step; `front`: "what only this version has" |
 | JSON nested as deep as fits in 64 KiB | At most 128 levels; a deeper answer counts as malformed, and stderr says so | Poorer, on purpose: every level is a call on the stack, and a limit that is known is safer than one that depends on the machine. Nothing that a provider answers comes near it | Test "what is no line with an object" |
 | A step that does not read its input can hold the command past its time limit | It is inside the time limit like everything else (test "the time limit counts from the start") | Better | `front`: "what only this version has" |
 | The variables a step sees | Same, and `do` sees `ESTATE_RELEASE_CALL` instead of `ESTATE_RELEASE_OWNER` and `LC_CTYPE` | Same | `check`: "ship, status and verify", "fleet: ship, then checks after live" |
@@ -76,7 +76,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## Environment
 
-| v1.3.12 | 1.4.0 | | Reached by |
+| v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `RELEASE_JOURNAL_DIR`, `RELEASE_MACHINE_REF`, `GITHUB_ACTIONS` | Same | Same | `check`: all; "a bad environment is refused"; `PIN=v1 trial check` |
 | `ESTATE_RELEASE_GH_TOKEN`, `GH_TOKEN` for `gh` | Same | Same | `front`: "the action goes on"; the job `candidate-fetch` |
@@ -85,17 +85,17 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## Files
 
-| v1.3.12 | 1.4.0 | | Reached by |
+| v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `ID.json`, private, replaced whole, numbered | Same, with a few more optional fields | Same | `check`: compares every final record and its rights |
 | `ID.run.log`, `ID.verify.log` | Same | Same | `check`: "fleet: detached ship" |
 | `.ID.writing` while a write may run | Hidden files for each call, which nobody has to remove | Better | `kill`: all 65, which leave no hidden file behind |
-| `writeSeq` in the record | Same, and `writers-….json` with the order of a route | Better | `front`: "the clock went back"; `kill`: with v1.3.12 second |
+| `writeSeq` in the record | Same, and `writers-….json` with the order of a route | Better | `front`: "the clock went back"; `kill`: with v1.3.13 second |
 | `~/.cache/estate-release/TAG/` with a checked copy | Same place, and it is checked against its hash each time | Same | the job `candidate-fetch`, with a changed copy |
 
 ## On a machine
 
-| v1.3.12 | 1.4.0 | | Reached by |
+| v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | Needs Node 24, Bash, `timeout`, `sha256sum`, `git`, `gh` | `gh` for the first run of a version. `git` only for repositories that `pkg/git` cannot read | Better | `front`: "what only this version has", with an empty path; test "what is checked out" |
 | Linux | Linux on x86-64 and arm64, macOS on Apple silicon | Better | `trial prove` on each. Linux arm64 and macOS: see [Not shown](DESIGN.md#not-shown) |
@@ -104,7 +104,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## The GitHub action
 
-| v1.3.12 | 1.4.0 | | Reached by |
+| v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | Its nine inputs | Same | Same | the jobs `self-test`, `candidate-ship`, `candidate-continue` |
 | Outputs `json`, `exit-code` | Same | Same | `front`: "the action goes on" |
@@ -115,7 +115,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## For maintainers
 
-| v1.3.12 | 1.4.0 | | Reached by |
+| v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `node scripts/publish.ts SHA [--wait SECONDS]`, exits 0, 1, 75 | `trial publish SHA [--wait SECONDS]`, the same exits | Same | `front`: "a commit is published with real git" |
 | A retry does not move `v1` again after a rollback, but for one case: the answer to the move was lost | Not in that case either, because the move and its receipt are one push (`trial front`, with real git) | Better | `front`: "a commit is published with real git" |

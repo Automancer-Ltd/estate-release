@@ -40,8 +40,8 @@ priv fn in_two(r: Redactor, text: str, cut: u64) -> str {
 }
 
 test "a private key is hidden however its lines are broken, joined, indented or cut" {
-    let (body, key) = made_key("one", 102)
-    assert body.len() % 64 == 8
+    let (body, key) = made_key("one", 99)
+    assert body.len() % 64 == 4
     let label = "${"PRIVATE"} KEY-----"
     for listed in [key.clone(), key.trim(), key.replace("\n", "\r\n"), key.replace("\n", "\\n"), key.replace("\n", " "), std.enc.base64_str(std.bytes.of_str(key), .Standard)] {
         let r = Redactor.new([("KEY", listed.clone())])
@@ -62,6 +62,17 @@ test "a private key is hidden however its lines are broken, joined, indented or 
     for part in [body[30..45].clone(), body[128..body.len()].clone()] { assert r.clean("see $part.").text == "see $part." }
 }
 
+test "each line of a listed value with several counts for itself, and what frames a key does not" {
+    let (body, key) = made_key("seven", 102)
+    let label = "${"PRIVATE"} KEY-----"
+    for listed in [key.clone(), "{\"private_key\":${std.json.encode(key)}}"] {
+        let r = Redactor.new([("KEY", listed.clone())])
+        assert r.clean("see ${body[128..136].clone()}.").text == "see [redacted]." && r.clean("-----BEGIN $label").text == "-----BEGIN $label"
+    }
+    let r = Redactor.new([("RC", "[made-up]\n  user = somebody\r\npassword = first-hidden\nx = 1\n"), ("ONE", "just one line\n")])
+    assert r.clean("a: password = first-hidden, user = somebody, x = 1, just one line").text == "a: [redacted], [redacted], x = 1, just one line"
+}
+
 test "every block of a list of keys counts, in either alphabet, and nothing beside a body does" {
     let (first, one) = made_key("four", 102)
     let (second, two) = made_key("five", 102)
@@ -70,7 +81,7 @@ test "every block of a list of keys counts, in either alphabet, and nothing besi
     let r = Redactor.new([("KEYS", "$one${two.replace("BEGIN $label\n", "BEGIN $label\n$head\n")}")])
     assert first.contains("+") && first.contains("/")
     for body in [first.clone(), second.clone(), first.replace("+", "-").replace("/", "_")] { assert r.clean("see ${broken(body, 64, "")}.").text == "see [redacted]." }
-    assert r.clean(head).text == head
+    assert r.clean("iv 0123456789ABCDEF0123456789 of 4,ENCRYPTED").text == "iv 0123456789ABCDEF0123456789 of 4,ENCRYPTED"
     // The same four letters twice in one key, and each time it goes on in another way.
     let twice = Redactor.new([("KEY", "-----BEGIN $label\n${first[0..60].clone()}${first[0..4].clone()}${second[0..60].clone()}\n-----END $label")])
     for part in [first[0..30].clone(), "${first[0..4].clone()}${second[0..30].clone()}"] { assert twice.clean("see $part.").text == "see [redacted]." }

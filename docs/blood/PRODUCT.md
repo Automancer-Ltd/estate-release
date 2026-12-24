@@ -50,7 +50,7 @@ Exit codes: 0 done, 1 step failed, 2 verified bad and rolled back, 3 held, 4 rol
 |---|---|
 | B1 | `deploy.json`: one `release` block, or several under `environments`, with every key in the README and its limits and defaults |
 | B2 | Project and commit come from `deploy.json` and Git; `environment` defaults to `production` |
-| B3 | Step protocol: argument `read`, `check` or `do`; one JSON object in; one line out; exits 0, 10, 75 or other |
+| B3 | Step protocol: argument `read`, `check` or `do`; one JSON object in; one out; exits 0, 10, 75 or other |
 | B4 | Seven steps: `identify`, `plan`, `migrate` (optional), `upload`, `read_live`, `verify`, `rollback`, each with checked evidence |
 | B5 | Step limits: 64 KiB of output, a time limit per call, the whole process group killed when it passes |
 | B6 | Waiting: three tries for a temporary error, doubling waits up to 15 s, a total per phase, pending polls that do not spend a try |

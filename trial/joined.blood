@@ -133,7 +133,7 @@ priv fn only_here(p: Project) -> Option<str> needs { Outside } fails { std.sys.I
     let long = std.text.repeat("x", 60_000)
     let commit = p.commit()
     for step in [("identify", "{\"commit\":\"$commit\",\"digest\":\"d\",\"location\":\"$long\"}"), ("plan", "{\"hash\":\"$long\",\"change\":\"update\",\"schema\":\"additive\"}")] {
-        std.sys.write_text("${p.dir}/${step.0}", "#!/bin/sh\ncat > given\necho '{\"done\":true,\"evidence\":${step.1}}'\n")?
+        std.sys.write_text("${p.dir}/${step.0}", "#!/bin/sh\ncat > given\n# As jq prints it.\necho '{\n  \"done\": true,\n  \"evidence\": ${step.1}\n}'\n")?
     }
     std.sys.write_text("${p.dir}/upload", "#!/bin/sh\nexec sleep 50\n")?
     let from = std.sys.Clock.now()

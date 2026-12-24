@@ -31,7 +31,7 @@ const WHY: str = "{\"reason\":\"no-quota\",\"fix\":\"buy more\"}"
 test "each exit code means one thing, and a step that does not speak the protocol has crashed" {
     for c in [
         (0u8, OK, "done"), (0, "$OK\n", "done"), (0, "$OK\r\n", "done"), (0, "$OK\r", "done"), (0, "", "crashed -"), (0, "x", "crashed -"), (0, WHY, "crashed -")
-        (0, "$OK\n$OK", "crashed -"), (0, "$OK\r$OK", "crashed -"), (0, "$OK\n\n", "crashed -"), (0, "{\"done\":true,\n\"evidence\":{}}", "crashed -"), (0, "{\"done\":true,\r\"evidence\":{}}", "crashed -")
+        (0, "$OK\n$OK", "crashed -"), (0, "$OK\r$OK", "crashed -"), (0, "$OK\n\n", "done"), (0, "{\"done\":true,\n\"evidence\":{}}", "done"), (0, "{\"done\":true,\r\"evidence\":{}}", "done")
         (10, WHY, "refused no-quota, buy more"), (10, OK, "crashed -"), (10, "", "crashed -"), (10, "x", "crashed -")
         (75, WHY, "temporary no-quota, buy more, false"), (75, "", "temporary upload-temporary, -, false"), (75, "x\ny", "temporary upload-temporary, -, false")
         (1, WHY, "failed no-quota, buy more"), (1, OK, "failed upload-exit-1, -"), (7, OK, "failed upload-exit-7, -"), (1, "x", "crashed -"), (1, "", "crashed -")

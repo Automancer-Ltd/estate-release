@@ -386,7 +386,8 @@ with a valid response is a named failure. A diagnostic object on stdout supplies
 usable diagnostic is supplied. A rehearsal probe exiting 75 must still return
 an empty or valid response. Other missing or malformed responses, signals, and
 per-command timeouts are crashes. The subprocess stdout limit is 64 KiB.
-JSON nested deeper than 128 levels counts as malformed.
+JSON nested deeper than 128 levels counts as malformed. The response may be laid
+out over several lines, as `jq .` does it; the journal keeps it on one.
 Text a step writes to stderr goes to the command's stderr, with listed
 credentials redacted, and stays out of the journal and JSON result.
 
@@ -408,6 +409,8 @@ journal, the result and the notification.
 - **Any 16 letters in a row of a private key,** or of another PEM block, wherever its lines are broken, joined or
   indented, and wherever stderr is cut. The key may be listed itself, inside a JSON document, or either of them in Base64.
   Sixteen letters are 96 bits, so no ordinary word is ever taken for a part of a key.
+- **A listed value of several lines** is hidden whole, and so is each of its lines with at least 8 characters, wherever it
+  stands. The `-----BEGIN` and `-----END` lines of a key stay.
 - **In a listed JSON document, each text whose name ends in** `password`, `passwd`, `passphrase`, `pwd`, `secret`, `token`,
   `key`, `auth` or `credential`, also in the plural, unless the name has `public` in it or the text is an address. In an
   address such as `postgres://user:password@host`, the password is hidden and the rest stays.
@@ -415,7 +418,8 @@ journal, the result and the notification.
 
 **Do not rely on it for these. They stay readable:**
 
-- Fifteen letters of a key or fewer. So the short last line stays if it is printed alone. After the line before it, it goes.
+- A part of a key with fifteen letters or fewer, unless it is a whole line with at least 8. So a last line of `Qw==` stays if
+  it is printed alone. After the line before it, it goes.
 - A key in another form: its numbers as `openssl rsa -text` prints them, hexadecimal, or its raw bytes.
 - A key or a credential that is encrypted, compressed, reversed, or in Base64 twice.
 - Base64 of a credential that is broken into lines of fewer than 20 letters.

@@ -12,10 +12,16 @@ test "an answer with nothing to hide is kept to the byte" {
     }
 }
 
+test "an answer that is laid out over several lines is kept on one, and nothing else of it changes" {
+    let r = Redactor.new([("TOKEN", "plainSecretValue99")])
+    assert said.hear("{\n  \"a\"\n  : [\r\n    1.0,\n    \"x \\n y\"\n  ]\n}\n\n", r).said.object() == .Some("{  \"a\"  : [    1.0,    \"x \\n y\"  ]}")
+    assert said.hear("{\n\"plainSecretValue99\"\n:1,\n\"b\":\"plainSecretValue99\"}", r).said.object() == .Some("{\"[redacted]\":1,\"b\":\"[redacted]\"}")
+}
+
 test "what is no line with an object is not kept, and nothing at all is told apart from that" {
     let r = Redactor.new([])
     for nothing in ["", "\n", "\r\n"] { assert said.hear(nothing, r).said == .Nothing }
-    for bad in ["x", " ", "[]", "\"{}\"", "1", "{", "{}{}", "{}\n{}", "{}\r{}", "{}\n\n", "{\"a\":}", "{'a':1}", "null", "{\"a\":${std.text.repeat("[", 128)}${std.text.repeat("]", 128)}}"] { assert said.hear(bad, r).said == .Rubbish }
+    for bad in ["x", " ", "[]", "\"{}\"", "1", "{", "{}{}", "{}\n{}", "{}\r{}", "{\"a\":\"b\nc\"}", "{\"a\":}", "{'a':1}", "null", "{\"a\":${std.text.repeat("[", 128)}${std.text.repeat("]", 128)}}"] { assert said.hear(bad, r).said == .Rubbish }
 }
 
 /// Whether anything of the answer spells `value`, for a reader that decodes it once more.

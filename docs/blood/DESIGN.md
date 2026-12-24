@@ -132,7 +132,7 @@ A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, whi
 - **The keeper takes nobody's word.** It is another process, so it reads the record itself, and runs the step only if this
   very intent is there, with the same number and time limit.
 - **A record that cannot be true** is refused before any step runs, with what is missing and what to do. No version can save
-  such a record: the state machines of v0.1.0 to v1.3.12 were walked through every event, and all 946 kinds of record that
+  such a record: the state machines of v0.1.0 to v1.3.13 were walked through every event, and all 946 kinds of record that
   they can leave are taken up.
 
 ### Who wrote last
@@ -334,7 +334,7 @@ These behave differently on purpose:
 - **Part-way through a release:** stop the command, then `RELEASE_MACHINE_REF=v1.3.8 release resume ID`. If a `do` is
   still running, the Node version answers `release-journal-busy` until it ends, because the keeper holds its lock too.
 - **Two exceptions.** If the keeper was killed as well, Node cannot see the orphan. Wait out the step's time limit first.
-  And v1.3.11 and v1.3.12 do not roll back a release that was killed during an upload which landed all the same: they take
+  And v1.3.11 to v1.3.13 do not roll back a release that was killed during an upload which landed all the same: they take
   it for somebody else's, and stop with `rollbackFailed`. Nothing is lost: run `resume` with them, or `rollback` with 1.4.0.
 
 The same moves work forwards. `trial kill` stops a release at every stage with one version and finishes it with the other,
@@ -355,13 +355,13 @@ in both directions.
 | W3: restoring | Every way that GitHub can fail to answer; journals that lag, contradict or hold another release; a cut at every disk operation | Nothing here is lost, and each failure is told apart |
 | P2, P3, P4: what changes while a release is stopped | A simulated ship, killed after each of its 22 saves. Then the hash, the approval, the schema, the live version, the system, a step's file or the hour changes, and it is resumed | 176 cases: before the first write it reads again, after it keeps its way back |
 | P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back, or not told the truth; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 65 of 65 |
-| Going back and forth | `trial kill` with v1.3.12, and before it v1.3.10 and v1.3.8, finishing what this began, and the other way round | 40 of 40, 36 of 36 |
+| Going back and forth | `trial kill` with v1.3.13, and before it v1.3.12, v1.3.10 and v1.3.8, finishing what this began, and the other way round | 40 of 40, 36 of 36 |
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115, two of them on purpose different |
 | P6 | Properties: no listed value survives in any form, split at any byte. 288 spellings of 8 values, written by Python, Node, jq, Perl and OpenSSL. Numbers that were rounded or have an exponent. Key files in other layouts, cut at every byte. Values of several lines, longer than what is held back, and across the cut in a very long line | None shown |
 | Each part is used | `trial front`: 23 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 23 of 23 |
 | P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 115 of 115 |
-| D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.12 can leave, each resumed | Same bytes; each taken up, none writes on what it has not read |
+| D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.13 can leave, each resumed | Same bytes; each taken up, none writes on what it has not read |
 
 v1.3.5 fails five of the 33 kills it can be put through, all of them orphans that write twice or after a rollback.
 
@@ -491,7 +491,7 @@ proof is skipped if it has already passed for exactly the code it protects.
 | The action, in the job `self-test` | W2, W3 | When its code changed | No, only GitHub can | |
 | Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Always | Yes | Yes |
 | The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Linux x86-64 |
-| Mixed with v1.3.12, 40 and 36 kills | Going back and forth | | By hand: `trial kill A -- B` | |
+| Mixed with v1.3.13, 40 and 36 kills | Going back and forth | | By hand: `trial kill A -- B` | |
 | `published=REF` | The published file, how it is fetched and checked, and `v1` | | `release --fetch v1`, then `trial check` with that file | After publishing |
 | Secret scan | Nothing private in a public repository | Always | No | |
 
