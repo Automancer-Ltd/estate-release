@@ -69,7 +69,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 | v1.3.13 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `read`, `check`, `do`; one JSON object in, one out, also over several lines if a credential is listed; 64 KiB; exits 0, 10, 75 and others | Same, and over several lines in any case | Same | `check`: "two lines", "too much output", and four endings of every step; `front`: "what only this version has" |
-| JSON nested as deep as fits in 64 KiB | At most 128 levels; a deeper answer counts as malformed, and stderr says so | Poorer, on purpose: every level is a call on the stack, and a limit that is known is safer than one that depends on the machine. Nothing that a provider answers comes near it | Test "what is no line with an object" |
+| JSON nested as deep as fits in 64 KiB | At most 100 levels; a deeper answer counts as malformed, and stderr says so. A record holds the answer a few levels down and is read to 128 | Poorer, on purpose: every level is a call on the stack, and a limit that is known is safer than one that depends on the machine. Nothing that a provider answers comes near it | Test "what is no line with an object" |
 | A step that does not read its input can hold the command past its time limit | It is inside the time limit like everything else (test "the time limit counts from the start") | Better | `front`: "what only this version has" |
 | The variables a step sees | Same, and `do` sees `ESTATE_RELEASE_CALL` instead of `ESTATE_RELEASE_OWNER` and `LC_CTYPE` | Same | `check`: "ship, status and verify", "fleet: ship, then checks after live" |
 | Files that the caller had open do not reach a step | Same | Same | `kill`: each step says what it was given |

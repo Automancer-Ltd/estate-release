@@ -1,0 +1,66 @@
+/// What is lost only sometimes, or only right at a limit, tried through the built program.
+namespace trial
+
+pub enum Edge {
+    /// A write says something and ends in the same moment.
+    LastWords
+    /// An answer to a real write is nested as deep as it may be.
+    Deep
+    /// A listed settings file names two services of the project.
+    Services
+}
+
+pub fn Edge.reached(e: Edge, m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    match e { .LastWords => last_words(m, at, program)?, .Deep => deep(m, at, program)?, .Services => services(m, at, program)? }
+}
+
+/// A step of its own in place of the made-up one, with the standard shell. `do` and `check` tell from a
+/// file whether it wrote.
+priv fn Project.upload_says(p: Project, before: str, evidence: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("${p.dir}/upload", "#!/bin/sh\ncat > given\nif [ \"$$1\" = do ]; then echo upload >> writes.log; $before fi\ndone=false; grep -q upload writes.log 2> /dev/null && done=true\nprintf '%s\\n' \"{\\\"done\\\":$$done,\\\"evidence\\\":$evidence}\"\n")?
+}
+
+priv fn last_words(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let lost: u64 = 0
+    for i in 0u64..24 {
+        let p = Project.make(m, "$at-$i", program, true, "", "")?
+        // It is quiet for a while first. How long decides at which moment the release looks again.
+        p.upload_says("sleep 0.0${10 + i * 3}; echo the very last words >&2; exit 1;", "{}")?
+        let ended = p.run(["ship"], Map.new())
+        if ended.code != 5 { return .Some("exit ${ended.code}: ${ended.line}") }
+        if !p.lines("stderr.log").contains("the very last words") { lost += 1 }
+    }
+    if lost == 0 { .None } else { .Some("the last words of $lost writes of 24 are gone") }
+}
+
+priv fn deep(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    // The answer, its evidence and the list in it: 100 levels, and one more.
+    for c in [(98u64, "failed upload-exit-1"), (99, "uploadCrashed uploading-crashed")] {
+        let p = Project.make(m, "$at-${c.0}", program, true, "", "")?
+        let list = "{\\\"x\\\":${std.text.repeat("[", c.0)}${std.text.repeat("]", c.0)}}"
+        p.upload_says("printf '%s\\n' \"{\\\"done\\\":true,\\\"evidence\\\":$list}\"; exit 1;", "{}")?
+        let ended = p.run(["ship"], Map.new())
+        let after = p.run(["status"], Map.new())
+        for line in [ended.line, after.line] {
+            let told = "${text_of(line, "state")} ${text_of(line, "reason")}"
+            if told != c.1 { return .Some("${c.0} lists in one another: $line") }
+        }
+    }
+    .None
+}
+
+priv fn services(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let listings: Vec<str> = ["SERVICE=web-frontend\nOTHER=another-app\n", "{\"service\":\"web-frontend\",\"other\":\"another-app\"}", "web-frontend"]
+    for i in 0..listings.len() {
+        let p = Project.make(m, "$at-$i", program, true, "\"pass_env\":[\"ACME_KEY\"]", "")?
+        let commit = p.git(["rev-parse", "HEAD"])
+        p.upload_says("", "{\\\"deployments\\\":{\\\"web-frontend\\\":\\\"new\\\"}}")?
+        let old = "{\\\"commit\\\":\\\"${std.text.repeat("a", 40)}\\\",\\\"deployment\\\":\\\"old\\\",\\\"activatedAt\\\":\\\"2026-01-01T00:00:00Z\\\"}"
+        std.sys.write_text("${p.dir}/read_live", "#!/bin/sh\ncat > given\nweb=\"$old\"\ngrep -q upload writes.log 2> /dev/null && web=\"${old.replace(std.text.repeat("a", 40), commit).replace("old", "new")}\"\nprintf '%s\\n' \"{\\\"done\\\":true,\\\"evidence\\\":{\\\"services\\\":{\\\"another-app\\\":$old,\\\"web-frontend\\\":$$web}}}\"\n")?
+        let env: Map<str, str> = Map.new()
+        env.insert("ACME_KEY", listings[i].clone())
+        let live = p.run(["ship"], env)
+        if live.code != 0 || text_of(live.line, "state") != "live" { return .Some("with ${std.json.encode(listings[i])}: exit ${live.code}: ${live.line}") }
+    }
+    .None
+}

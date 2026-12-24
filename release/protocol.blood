@@ -93,12 +93,27 @@ pub fn interpret(step: Step, ending: Ending, cut_short: bool) -> Result<Reply, S
     let line = said.object() ?? ""
     let diagnostic = Diagnostic.parse(line)
     if code == 75 { return .Err(temporary(name, diagnostic)) }
+    // A check that is there twice, once failed and once not, says neither.
+    if step is .Verify && has_twice(std.json.Value.parse(line) ?? .Null) { return .Err(.Crashed { reason: .None }) }
     let reply = Reply.parse(line)
     match code {
         0 => if reply is .Some(r) { .Ok(r.clone()) } else { .Err(.Crashed { reason: .None }) },
         10 => if diagnostic is .Some(d) { .Err(.Refused { reason: d.reason.clone(), next: d.fix.clone() }) } else { .Err(.Crashed { reason: .None }) },
         // A failing step must still speak the protocol.
         _ => if diagnostic is .None && reply is .None { .Err(.Crashed { reason: .None }) } else { .Err(failed(name, code, diagnostic)) },
+    }
+}
+
+/// Whether any object has a name twice.
+priv fn has_twice(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, values } => {
+            let seen: Set<str> = Set.new()
+            for i in 0..keys.len() { if !seen.insert(keys.get(i).clone()) || has_twice(values.get(i)) { return true } }
+            false
+        },
+        .List { items } => { for i in 0..items.len() { if has_twice(items.get(i)) { return true } }; false },
+        _ => false,
     }
 }
 

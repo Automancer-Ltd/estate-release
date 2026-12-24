@@ -1510,6 +1510,30 @@ test "every mixture of old, new and somebody else's services is told apart" {
 
 // Files and outputs that fail
 
+test "a record with a number that nobody can count on from, or that is a folder, is named and never passed over" {
+    for damage in ["seq", "writeSeq", "timings", "a folder"] { for at in [MOST - 1, MOST, 18_446_744_073_709_551_615u64] {
+        provide { World } {
+            set_up()?
+            let id = command(["ship"]).output.release ?? ""
+            let path = "$JOURNAL/$id.json"
+            match damage {
+                "seq" => { let _ = rewrite({ mut r => r.seq = at })? },
+                "writeSeq" => { let _ = rewrite({ mut r => r.context.write_seq = .Some(at) })? },
+                "timings" => { let _ = rewrite({ mut r => { let _ = r.timings_ms.insert("live", at) } })? },
+                _ => { std.sys.Fs.remove(path)?; std.sys.Fs.make_dir_all(path)? },
+            }
+            let a = command(["verify", id.clone()])
+            let b = command(["status"])
+            Acme.set("new commit")
+            let c = command(["ship"])
+            let told = "${a.output.reason ?? "-"} ${b.output.reason ?? "-"} ${c.output.reason ?? "-"}"
+            let unreadable = "journal-file-unreadable journal-file-unreadable journal-file-unreadable"
+            if damage == "a folder" || (damage != "timings" && at >= MOST) { assert "$damage $at: $told" == "$damage $at: $unreadable" }
+            else if damage == "timings" { assert "$damage $at: $told" == "$damage $at: - - -" }
+        }
+    } }
+}
+
 test "a damaged file of the journal is named, nothing is run, and the advice for it works" {
     for c in [
         ("writers", "It only says in which order releases wrote. Move it out of the journal, then run release ship.")

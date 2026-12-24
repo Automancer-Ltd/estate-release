@@ -36,7 +36,8 @@ pub fn Journal.route(j: Journal, route: str) -> Vec<Past> needs { std.sys.Fs } f
     let found: Vec<Past> = []
     let entries = std.sys.Fs.list(j.dir) catch { std.sys.IoError { kind: .NotFound, .. } => return found, e => fail e }
     for entry in entries {
-        if !(entry.kind is .File) || !entry.name.ends_with(".json") { continue }
+        // Whatever has the name of a record counts as one, also a link or what cannot be read.
+        if !entry.name.ends_with(".json") { continue }
         let id = entry.name[0..entry.name.len() - 5].clone()
         if !is_release_id(id) { continue }
         if j.read(id)? is .Some(r) && r.route == route { found.push(Past.of(r)) }

@@ -19,8 +19,9 @@ priv const DEEPEST: u64 = 3
 /// The most characters that one byte of a value takes when `\u0041` is itself escaped like that.
 priv const WIDEST: u64 = 36
 
-/// `value` is empty where only a key's `body` counts.
-priv struct Secret { name: str, value: str, means: Meaning, body: Option<Body> }
+/// `value` is empty where only a key's `body` counts. `is_word` marks an ordinary word that was only found
+/// inside a listed value.
+priv struct Secret { name: str, value: str, means: Meaning, body: Option<Body>, is_word: bool = false }
 
 pub struct Redactor { priv secrets: Vec<Secret> }
 
@@ -40,7 +41,7 @@ pub fn Redactor.new(listed: Vec<(str, str)>) -> Redactor {
             let document = json_in(value)
             secrets.push(Secret { name: v.0.clone(), value: value.clone(), means: Meaning.of(value), body: .None })
             for part in secrets_of(value) {
-                if part.len() >= SHORTEST { secrets.push(Secret { name: v.0.clone(), means: Meaning.of(part), value: part.clone(), body: .None }) }
+                if part.len() >= SHORTEST { secrets.push(Secret { name: v.0.clone(), means: Meaning.of(part), value: part.clone(), body: .None, is_word: part != bare(value) && !looks_random(part) }) }
             }
             let texts: Vec<str> = if document is .Some(d) { texts_in(d) } else { [value.clone()] }
             for text in texts { for body in move bodies_in(text) { secrets.push(Secret { name: v.0.clone(), value: "", means: Meaning {}, body: .Some(body) }) } }
@@ -147,9 +148,10 @@ priv fn utf8(code: u32) -> Vec<u8> {
 
 /// The places of the original that spell a value, and whose. From `open` on, something may still become
 /// one if the text goes on.
-priv struct Spotted { places: Vec<(u64, u64)>, names: Vec<str>, open: Option<u64> }
+priv struct Spotted { places: Vec<(u64, u64)>, names: Vec<str>, open: Option<u64>, words: bool, first: u64 = 0 }
 
-priv fn Spotted.add(mut s: Spotted, r: Reading, from: u64, to: u64, name: str) {
+priv fn Spotted.add(mut s: Spotted, r: Reading, from: u64, to: u64, name: str, number: u64) {
+    if s.places.is_empty() || number < s.first { s.first = number }
     s.places.push((r.start_of(from), r.end_of(to - 1)))
     if !s.names.contains(name) { s.names.push(name.clone()) }
 }
@@ -223,9 +225,11 @@ priv fn Redactor.spot(r: Redactor, move first: Reading, mut spotted: Spotted) {
 }
 
 priv fn Redactor.look_in(r: Redactor, seen: Reading, mut spotted: Spotted) {
-    for secret in r.secrets {
+    for i in 0..r.secrets.len() {
+        let secret = r.secrets[i]
+        if secret.is_word && !spotted.words { continue }
         let traces = secret.look(seen.bytes)
-        for place in traces.places { spotted.add(seen, place.0, place.1, secret.name) }
+        for place in traces.places { spotted.add(seen, place.0, place.1, secret.name, i) }
         if traces.open is .Some(at) { spotted.opens(seen.start_of(at)) }
     }
     r.spot_base64(seen, mut spotted)
@@ -296,11 +300,13 @@ priv fn Redactor.spot_base64(r: Redactor, seen: Reading, mut spotted: Spotted) {
             let length = letters.len() - skip
             if length % 4 == 1 { length -= 1 }
             let plain = std.enc.base64_decode_vec_with(letters.view_of()[skip..skip + length], .Standard, .Lenient) ?? []
-            for secret in r.secrets {
+            for number in 0..r.secrets.len() {
+                let secret = r.secrets[number]
+                if secret.is_word && !spotted.words { continue }
                 let traces = secret.look(plain)
                 for place in traces.places {
                     let (from, to) = lines_with(tokens, skip + place.0 * 4 / 3, skip + (place.1 * 4 + 2) / 3)
-                    spotted.add(seen, from, to, secret.name)
+                    spotted.add(seen, from, to, secret.name, number)
                 }
                 if !cut { continue }
                 let open = if traces.open is .Some(_) { traces.open } else { secret.begun_at_end(plain) }
@@ -334,8 +340,8 @@ priv fn Secret.begun_at_end(s: Secret, plain: [u8]) -> Option<u64> {
     .None
 }
 
-priv fn Redactor.spotted(r: Redactor, text: str) -> Spotted {
-    let spotted = Spotted { places: [], names: [], open: .None }
+priv fn Redactor.spotted(r: Redactor, text: str, words: bool) -> Spotted {
+    let spotted = Spotted { places: [], names: [], open: .None, words }
     if !r.secrets.is_empty() { r.spot(Reading { bytes: [b for b in std.bytes.of_str(text)], from: [], to: [] }, mut spotted) }
     spotted.places.sort_by { a, b => a.0.cmp(b.0) }
     spotted
@@ -365,8 +371,17 @@ priv fn Spotted.without(s: Spotted, text: str) -> str {
 
 /// The text without any listed value, and the names of those it held.
 pub fn Redactor.clean(r: Redactor, text: str) -> Cleaned {
-    let spotted = r.spotted(text)
+    let spotted = r.spotted(text, true)
     Cleaned { text: spotted.without(text), found: spotted.names.clone() }
+}
+
+/// The same for a name or an ID that answers are compared by, such as a service's. An ordinary word in it
+/// stays unless it is listed itself, because a later step has to find the service by it. If nothing is
+/// left of it, it gets the number of the credential, so that two of them stay two in every answer.
+pub fn Redactor.clean_id(r: Redactor, text: str) -> Cleaned {
+    let spotted = r.spotted(text, false)
+    let left = spotted.without(text)
+    Cleaned { text: if left == HIDDEN { "$left ${spotted.first + 1}" } else { left }, found: spotted.names.clone() }
 }
 
 /// Cleans text that arrives in pieces. A line is held until it ends, and longer if something in it may go
@@ -412,7 +427,7 @@ priv fn Redactor.Stream.rest_of(mut s: Redactor.Stream, piece: [u8]) -> Vec<u8> 
 /// is kept as it came, because the next piece may show what it is.
 priv fn Redactor.Stream.pass(mut s: Redactor.Stream, r: Redactor, end: u64, tail: u64) -> str {
     let text = std.text.from_utf8_lossy(s.held.view_of()[0..end])
-    let spotted = r.spotted(text)
+    let spotted = r.spotted(text, true)
     let bytes = std.bytes.of_str(text)
     let cut = text.floor_char_boundary(text.len() - std.num.min(text.len(), tail))
     // Whole lines stay together, unless there is none.

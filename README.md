@@ -385,7 +385,7 @@ with a valid response is a named failure. A diagnostic object on stdout supplies
 usable diagnostic is supplied. A rehearsal probe exiting 75 must still return
 an empty or valid response. Other missing or malformed responses, signals, and
 per-command timeouts are crashes. The subprocess stdout limit is 64 KiB.
-JSON nested deeper than 128 levels counts as malformed. The response may be laid
+JSON nested deeper than 100 levels counts as malformed. The response may be laid
 out over several lines, as `jq .` does it; the journal keeps it on one.
 Text a step writes to stderr goes to the command's stderr, with listed
 credentials redacted, and stays out of the journal and JSON result.
@@ -420,6 +420,10 @@ journal, the result and the notification.
 - **Of a hidden text, each part that looks random and each password in an address,** because an error often names only that. A
   part looks random with 8 digits, with 16 letters and digits in a row that mix cases or have a digit among them, or with 24
   of any kind. A name in a document that looks random is hidden as well.
+
+**Services and deployments stay two.** In the names of services, deployments and checks, and under `deployment`, `digest`,
+`location` and `hash`, an ordinary word that was only found inside a listed value stays, because later steps look things up by
+it. What is hidden there gets a number, as in `[redacted] 3`, which is the same in every answer of a release.
 
 **An answer keeps its form.** Only its texts, names and numbers are cleaned, each for itself, so no listed value can turn an
 answer into none. That is why these stay, even if a listed value is the same: the names of the protocol, its words for
@@ -539,7 +543,7 @@ handoff between jobs in the same run. For a later run, take the ID from the
 earlier run's URL. The action saves the updated artifact to the current run.
 You can also restore a journal yourself and pass its `record-directory`.
 
-The action takes over a journal of up to 64 MB, packed, which is that of tens of thousands of releases.
+The action takes over a journal of up to 64 MB packed, 1 GB unpacked and 100,000 files.
 From a larger one it says so on stderr and runs nothing.
 A runner that dies before its artifact is uploaded takes the journal with it.
 The log keeps every saved record, but a new `ship` then has only `check` to

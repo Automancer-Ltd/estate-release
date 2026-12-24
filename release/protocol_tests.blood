@@ -127,3 +127,15 @@ test "a step reads what the steps before it found, and the live state that is it
         assert r.input(.Upload, 1, .None, true).contains("\"deployment\":\"rehearsed\"")
     }
 }
+
+priv fn said_as(line: str, step: Step) -> str { heard_as(interpret(step, .Exited { code: 0, said: heard(line) }, false)) }
+
+test "a check that is there twice, or a health that is, is no answer" {
+    let ok = "{\"done\":true,\"evidence\":{\"checks\":{\"a\":\"ok\",\"b\":\"ok\"}}}"
+    assert said_as(ok, .Verify) == "done"
+    for twice in ["{\"done\":true,\"evidence\":{\"checks\":{\"a\":\"failed\",\"a\":\"ok\"}}}", "{\"done\":true,\"evidence\":{\"checks\":{\"a\":\"failed\"},\"checks\":{\"a\":\"ok\"}}}", "{\"done\":true,\"evidence\":{\"checks\":{\"a\":\"failed\"}},\"evidence\":{\"checks\":{\"a\":\"ok\"}}}"] {
+        assert said_as(twice, .Verify) == "crashed -"
+        // The other steps are read as v1.3.5 read them: the last one counts.
+        assert said_as(twice, .Upload) == "done"
+    }
+}

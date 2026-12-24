@@ -38,7 +38,7 @@ priv fn is_open(text: str) -> bool {
 
 /// Whether a part of a text can hardly be a word: eight digits, 16 letters and digits in a row that mix
 /// cases or have a digit among them, or 24 of any kind.
-priv fn looks_random(part: str) -> bool {
+pub fn looks_random(part: str) -> bool {
     let bytes = std.bytes.of_str(part)
     let digits: u64 = 0
     // Letters and digits in a row, and which kinds are among them.
@@ -227,7 +227,7 @@ priv fn settings_in(line: str) -> Vec<str> {
 }
 
 /// A value without the blanks, the comma and the quotation marks around it.
-priv fn bare(text: str) -> str {
+pub fn bare(text: str) -> str {
     let plain = text.trim()
     if plain.ends_with(",") { plain = plain[0..plain.len() - 1].trim() }
     for mark in ["\"", "'"] { if plain.len() >= 2 && plain.starts_with(mark) && plain.ends_with(mark) { return plain[1..plain.len() - 1].clone() } }

@@ -123,6 +123,10 @@ pub fn numbered(tag: str) -> Option<semver.Version> {
 /// More than any program or journal of this kind has.
 priv const MOST_BYTES: u64 = 64_000_000
 
+/// A journal has a file for each release and each route. It is unpacked in memory.
+priv const MOST_FILES: u64 = 100_000
+priv const MOST_UNPACKED: u64 = 1_000_000_000
+
 // What is not public
 
 /// One answer, before anything is made of it. `next` is where a redirect leads.
@@ -243,7 +247,7 @@ pub struct Kept { pub records: Vec<(Record, str)>, pub writers: Vec<Writers> }
 /// all of it. Files of any other name are left alone, so nothing in it can choose where it is written.
 pub fn journal_in(repository: str, artifact: Stored, token: Option<str>) -> Kept needs { Api } fails { Unfetched } {
     let zipped = ask_api("repos/$repository/actions/artifacts/${artifact.id}/zip", token)?
-    let options = zip.Options.default()
+    let options = zip.Options { max_entries: MOST_FILES, max_inflated_bytes: MOST_UNPACKED, ..zip.Options.default() }
     let archive = zip.Archive.from_bytes_with(zipped, options) catch { e => fail Unfetched.Unreadable { why: "$e" } }
     let kept = Kept { records: [], writers: [] }
     for entry in archive.entries() {

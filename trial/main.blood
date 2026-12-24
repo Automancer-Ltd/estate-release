@@ -92,6 +92,10 @@ pub fn check(program: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, st
             std.sys.Stdio.write_out("WRONG $name${difference(got, want)}\n")?
         }
     }
-    std.sys.Stdio.write_out("${answers.len() - wrong} of ${answers.len()} scenarios answered as expected${if ours { ", ${meant()?.len()} of them on purpose not as v1.3.5 did" } else { "" }}\n")?
+    // One that nobody plays any more would not be missed otherwise.
+    if only.is_empty() {
+        for name in expected.keys_view() { if !answers.any({ a => text_of(a, "scenario") == name }) { wrong += 1; std.sys.Stdio.write_out("WRONG $name: it was not played\n")? } }
+    }
+    std.sys.Stdio.write_out("${answers.len() - std.num.min(wrong, answers.len())} of ${answers.len()} scenarios answered as expected${if ours { ", ${meant()?.len()} of them on purpose not as v1.3.5 did" } else { "" }}\n")?
     if wrong == 0 && answers.len() > 0 { 0 } else { 1 }
 }

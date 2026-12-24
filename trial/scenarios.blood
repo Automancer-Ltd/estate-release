@@ -129,9 +129,12 @@ priv fn Project.is_private(p: Project) -> bool needs { std.sys.Fs } {
 priv fn Project.leaks(p: Project) -> bool needs { std.sys.Fs } {
     let token = "synthetic-listed-value"
     let hidden = std.enc.base64_str(std.bytes.of_str("someone:$token"), .Standard)
-    let texts: Vec<str> = [std.sys.Fs.read_text("${p.dir}/stderr.log") ?? "", std.sys.Fs.read_text("${p.dir}/notices.jsonl") ?? ""]
-    for entry in std.sys.Fs.list("${p.dir}/.release-records") ?? [] { texts.push(std.sys.Fs.read_text("${p.dir}/.release-records/${entry.name}") ?? "") }
-    texts.any({ t => t.contains(token) || t.contains(hidden) })
+    let files: Vec<str> = ["${p.dir}/stderr.log"]
+    let folder = "${p.dir}/.release-records"
+    // Not every scenario leaves these. What is there and cannot be read counts as a leak.
+    for path in ["${p.dir}/notices.jsonl"] { if std.sys.Fs.exists(path) ?? true { files.push(path.clone()) } }
+    if std.sys.Fs.exists(folder) ?? true { for entry in std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return true } { files.push("$folder/${entry.name}") } }
+    files.any({ f => { let text = std.sys.Fs.read_text(f) ?? token; text.contains(token) || text.contains(hidden) } })
 }
 
 priv fn Project.wait_for_state(p: Project, state: str) needs { Outside } {

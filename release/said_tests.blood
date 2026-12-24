@@ -21,7 +21,7 @@ test "an answer that is laid out over several lines is kept on one, and nothing 
 test "what is no line with an object is not kept, and nothing at all is told apart from that" {
     let r = Redactor.new([])
     for nothing in ["", "\n", "\r\n"] { assert said.hear(nothing, r).said == .Nothing }
-    for bad in ["x", " ", "[]", "\"{}\"", "1", "{", "{}{}", "{}\n{}", "{}\r{}", "{\"a\":\"b\nc\"}", "{\"a\":}", "{'a':1}", "null", "{\"a\":${std.text.repeat("[", 128)}${std.text.repeat("]", 128)}}"] { assert said.hear(bad, r).said == .Rubbish }
+    for bad in ["x", " ", "[]", "\"{}\"", "1", "{", "{}{}", "{}\n{}", "{}\r{}", "{\"a\":\"b\nc\"}", "{\"a\":}", "{'a':1}", "null", "{\"a\":${std.text.repeat("[", 100)}${std.text.repeat("]", 100)}}"] { assert said.hear(bad, r).said == .Rubbish }
 }
 
 /// Whether anything of the answer spells `value`, for a reader that decodes it once more.
@@ -107,6 +107,45 @@ test "names that are the same once they are cleaned are numbered, and none is lo
     assert short.found == ["DOC"] && short.said.object() == .Some("{\"x\":{\"b\":\"[redacted]\",\"a\":\"[redacted]\"}}")
     let rubbish = said.hear("token otherSecretValue1", r)
     assert rubbish.said == .Rubbish && rubbish.found == ["B"]
+}
+
+test "the names of services and deployments stay apart in every answer, and ordinary ones stay" {
+    // A settings file that names them, and the same names listed alone.
+    for listed in [[("A", "SERVICE=web-frontend\nOTHER=another-app\nID=deploy-one\n")], [("A", "{\"service\":\"web-frontend\",\"other\":\"another-app\",\"id\":\"deploy-one\"}")]] {
+        let r = Redactor.new([(l.0.clone(), l.1.clone()) for l in listed])
+        let line = "{\"done\":true,\"evidence\":{\"deployments\":{\"web-frontend\":\"deploy-one\",\"another-app\":\"deploy-two\"}}}"
+        assert said.hear(line, r).said.object() == .Some(line.clone())
+        // Elsewhere they are hidden.
+        assert said.hear("{\"note\":\"web-frontend\"}", r).said.object() == .Some("{\"note\":\"[redacted]\"}")
+    }
+    let r = Redactor.new([("ONE", "web-frontend"), ("TWO", "another-app"), ("THREE", "MADEUPtok3nZq81xWv")])
+    let up = said.hear("{\"done\":true,\"evidence\":{\"deployments\":{\"web-frontend\":\"MADEUPtok3nZq81xWv\"}}}", r).said.object() ?? ""
+    let ours = service_text("web-frontend", ("ours", "MADEUPtok3nZq81xWv"))
+    let other = service_text("another-app", ("theirs", "first"))
+    for order in ["$other,$ours", "$ours,$other"] {
+        let live = said.hear("{\"done\":true,\"evidence\":{\"services\":{$order}}}", r).said.object() ?? ""
+        for gone in ["web-frontend", "another-app", "MADEUPtok3nZq81xWv"] { assert !live.contains(gone) }
+        // The one that was deployed is found by its name, and it is not the other one.
+        let deployed = std.json.Value.parse(up)?.get("evidence")?.get("deployments")?
+        let name = if deployed is .Object { keys, .. } { keys.get(0).clone() } else { "" }
+        let found = std.json.Value.parse(live)?.get("evidence")?.get("services")?
+        assert found.len() == 2 && found.get(name)?.get("commit")?.as_str() == .Some("ours") && found.get(name)?.get("deployment")?.as_str() == deployed.get(name)?.as_str()
+    }
+}
+
+test "an answer is taken as deep as a record can hold it, and not one level deeper" {
+    for deep in [said.DEEPEST - 1, said.DEEPEST, said.DEEPEST + 1] {
+        // The answer and its evidence are two of them.
+        let line = "{\"done\":true,\"evidence\":{\"x\":${std.text.repeat("[", deep - 2)}\"]]\"${std.text.repeat("]", deep - 2)}}}"
+        let h = said.hear(line, Redactor.new([]))
+        assert "$deep ${h.said.object() is .Some(_)}" == "$deep ${deep <= said.DEEPEST}"
+        let r = a_record("rel_00000000-0000-4000-8000-000000000001")
+        if Reply.parse(h.said.object() ?? "") is .Some(reply) {
+            r.set_issue(.Upload, Issue { count: 1, at: Moment { ms: 0 }, evidence: reply.evidence.clone(), on: .None, until: .None, ended: .None })
+            let back = std.json.decode<Record>(std.json.encode(r))?
+            assert back.issue(.Upload) is .Some(i) && i.evidence == reply.evidence
+        }
+    }
 }
 
 /// Whether the reply is evidence of its step, in the only form that the step may give it.

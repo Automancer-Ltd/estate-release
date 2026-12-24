@@ -584,7 +584,7 @@ priv fn Session.start_child(s: Session, argv: Vec<str>, log: str, launcher: Opti
 }
 
 priv fn Session.launch(s: Session, launcher: Option<str>, argv: Vec<str>, log: str) -> Option<Answered> needs { Working } fails { std.sys.IoError } {
-    let ack = "${s.journal.dir}/.ack-${std.enc.hex_str(std.sys.Random.bytes(8) ?? [])}"
+    let ack = "${s.journal.dir}/.ack-${new_id()?}"
     let me = std.sys.Process.self_path()?
     let command = std.sys.command(if launcher is .Some(hook) { std.path.join(s.folder, hook) } else { me.clone() })
     if launcher is .Some(_) { std.sys.arg(mut command, me) }

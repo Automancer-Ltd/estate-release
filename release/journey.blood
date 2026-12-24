@@ -177,7 +177,7 @@ pub fn Record.hold(mut r: Record, failure: Failure, now: Moment) {
 
 priv fn Record.enter(mut r: Record, to: State, now: Moment) {
     let spent = r.timings_ms.get(r.state.name()) ?? 0
-    r.timings_ms.insert(r.state.name(), spent + now.after(r.state_at))
+    r.timings_ms.insert(r.state.name(), std.num.min(spent, MOST) + now.after(r.state_at))
     // A notification covers one stop. Once the release moves, the next stop notifies again.
     r.context.notifications = .None
     if to is .Admitted { r.context.admitted_at = .Some(now) }

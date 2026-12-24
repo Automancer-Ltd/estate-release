@@ -243,6 +243,15 @@ priv fn wait_for(move keeper: std.sys.IoChild, order: Order) needs { std.sys.Pro
             exited = (keeper.wait_within(50_000_000) catch { std.sys.IoError { .. } => .None }) is .Some(_)
         }
     }
+    // It may have written and ended in the same moment. What is still there is all that will come.
+    let last: u64 = 0
+    while last < LAST_WORDS {
+        let piece = std.bytes.Bytes.new()
+        let more = keeper.read_stderr_within(mut piece, 0) catch { std.sys.IoError { .. } => 0 }
+        if more == 0 { break }
+        last += more
+        complain(std.text.from_utf8_lossy(piece))
+    }
     let_go(move keeper)
 }
 

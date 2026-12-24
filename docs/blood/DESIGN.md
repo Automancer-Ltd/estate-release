@@ -199,6 +199,11 @@ trials always leave two such files open, and every step says which files it was 
 - **No listed value can turn an answer into none.** The form of an answer is never cleaned. The names of the protocol, its
   few words, a full commit and the time in `activatedAt` stay as they are, because an answer after a real write must not be
   lost. Names that become the same are numbered.
+- **What answers are compared by stays comparable.** A service's name or a deployment is hidden only if it was listed itself or
+  looks random, and then it gets the number of the credential. Two services never become one, and one never becomes another
+  because a third one stands beside it.
+- **What was said last arrives.** A keeper often ends in the moment in which it passes on its step's last words, so the release
+  reads what is left after that.
 - **No list of spellings.** `redact` reads a text as its next reader would, through JSON's escapes, percent codes, forms
   and Base64, up to three deep. Each byte remembers where it came from, so whatever spelled a credential is covered.
   Deeper nesting is not read.
@@ -366,7 +371,7 @@ in both directions.
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115, two of them on purpose different |
 | P6 | Properties: no listed value survives in any form, split at any byte. 288 spellings of 8 values, written by Python, Node, jq, Perl and OpenSSL. Numbers that were rounded or have an exponent. Key files in other layouts, cut at every byte. Values of several lines, longer than what is held back, and across the cut in a very long line | None shown |
-| Each part is used | `trial front`: 26 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 26 of 26 |
+| Each part is used | `trial front`: 29 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 29 of 29 |
 | P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 115 of 115 |
 | D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.13 can leave, each resumed | Same bytes; each taken up, none writes on what it has not read |
 
@@ -495,7 +500,7 @@ proof is skipped if it has already passed for exactly the code it protects.
 | Model of the writes (`@tag("model")`) | P1, P5 and an end by name, in any order of events | When its code changed | Yes | Yes |
 | Model of the journey | P2, P4 | Always | Yes | Yes |
 | `trial check`, 115 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
-| `trial front`, 26 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
+| `trial front`, 29 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
 | `trial kill`, 65 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
 | The action, in the job `self-test` | W2, W3 | When its code changed | No, only GitHub can | |
 | Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Always | Yes | Yes |
