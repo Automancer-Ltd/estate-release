@@ -205,7 +205,7 @@ test "a secret alone is hidden wherever it was in the listed value" {
     // A password that is a word, or that has what an address is made of in it.
     for c in [("https://u:made/up,pass@b.example/x", "made/up,pass"), ("https://u:made%2Fup%21@b.example", "made/up!"), ("TOKEN=made-up-words", "made-up-words"), ("token: \"made, up words\"", "made, up words"), ("A=x;Password=made up words;B=y", "made up words"), ("list:\n  - made-up-words\n", "made-up-words"), ("token: made-up-words # why", "made-up-words")
         ("{x:\"made-up-words\"}", "made-up-words"), ("TOKEN='made-up-words'", "made-up-words"), ("  token: 'made-up-words',", "made-up-words"), ("https://a.example,https://u:made-up-words@b.example", "made-up-words")
-        ("\u{FEFF}{\"n\":4711081547110815}", "4711081547110815"), ("{\"n\":4711081547110815}\n{\"n\":1}", "4711081547110815")
+        ("\u{FEFF}{\n\"n\":4711081547110815\n}", "4711081547110815"), ("{\"n\":4711081547110815}\n{\"n\":1}", "4711081547110815")
     ] {
         assert "${c.0}: ${Redactor.new([("LISTED", c.0.clone())]).clean("see ${c.1}.").text}" == "${c.0}: see [redacted]."
     }
