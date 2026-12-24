@@ -35,7 +35,7 @@ priv struct Controls {
     worker_seconds: u64 = 0
     /// The worker drops its call's mark too, so that only its keeper can still find it.
     worker_unmarked: bool = false
-    /// The next `ship`'s services are at this commit.
+    /// The services are at this commit, until a rollback.
     live_commit: str = ""
 }
 
@@ -185,7 +185,8 @@ pub fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fai
     if mode == "check" && !rehearsal && name == "upload" && controls.hide_write { return (reply(false, "{}"), 0) }
     let place = if controls.leak { "https://artifacts.example/web.tgz?token=$secret" } else { "./artifact" }
     let live = provider.live.clone() ?? old_service()
-    if !controls.live_commit.is_empty() { live.commit = controls.live_commit.clone() }
+    // Whatever was there, a rollback replaces it.
+    if !controls.live_commit.is_empty() && !provider.written.contains("${input.release}:rollback") { live.commit = controls.live_commit.clone() }
     let evidence = match name {
         "identify" => "{\"commit\":\"${input.commit}\",\"digest\":\"sha256:fixture\",\"location\":\"$place\"}",
         "plan" => "{\"hash\":\"${controls.plan_hash}\",\"change\":\"${controls.plan_change}\",\"schema\":\"additive\"}",

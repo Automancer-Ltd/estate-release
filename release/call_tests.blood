@@ -23,7 +23,7 @@ priv layer keep.Keep.WithOrphans: keep.Keep needs { Orphans } {
 priv fn made(move on: Option<str>) -> Issue { Issue { count: 1, at: Moment { ms: 1000 }, on, until: .Some(Moment { ms: 11_000 }), ended: .None } }
 priv fn here() -> Option<str> { .Some("boot-1/space:$AT") }
 
-priv fn told_of(i: Issue) -> Fate needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } { fate(AT, NAME, i, 120_000)? }
+priv fn told_of(i: Issue) -> Fate needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } { fate(AT, NAME, Made { at: i.at, on: i.on.clone(), until: i.until, ended: i.ended }, 120_000)? }
 
 bundle Quiet = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, Orphans.No, keep.Keep.WithOrphans }
 
@@ -136,6 +136,7 @@ shareable service System {
     fn adopts() -> bool;
 }
 
+@derive(Copy)
 struct Answers { search: Search = .Nothing, cleared: keep.Cleared = .All, adopts: bool = true }
 
 layer System.Told: System {
@@ -158,7 +159,7 @@ layer keep.Keep.AsTold: keep.Keep needs { System } {
     fn become(_path: str, _args: Vec<str>, _env: Vec<str>) {}
 }
 
-bundle Doubtful = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, System.Told, keep.Keep.AsTold }
+bundle Doubtful = { std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, System.Told, keep.Keep.AsTold }
 
 /// What a release that looks at the call makes of it, in one word.
 fn seen_as(on: Option<str>) -> str needs { std.sys.Fs, std.sys.Clock, keep.Keep } {
@@ -185,7 +186,7 @@ test "only a saved word, or a lock that is free for a call that has none, says t
             if !word.0.is_empty() { std.sys.write_text(reply_of(AT, NAME), word.0)? }
             let other: Option<std.os.Fd> = if lock == "held" { try_lock(lock_of(AT, NAME), .ReadWriteNoFollow)? } else { .None }
             let on: Option<str> = if local { here() } else { .Some("boot-9/space:$AT") }
-            let got = seen_as(on.clone())
+            let got = seen_as(on)
             // Said again without the product's words: what each combination has to mean.
             let want = if word.1 == "damaged" { "stops at ${reply_of(AT, NAME)}" }
                 else if word.1 == "over" { "ended" }
@@ -239,7 +240,7 @@ priv layer Steps.Ending: Steps needs { Fate.Of } {
 }
 
 /// Whether the keeper saves that nothing of the step is left, for every way of clearing up.
-priv fn vouches() -> str needs { Steps, System, std.sys.Fs, std.sys.Env, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable } {
+priv fn vouches() -> str needs { Steps, System, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable } {
     let told = ""
     for cleared in [keep.Cleared.All, .SomeLeft, .CannotTell] { for adopts in [true, false] {
         System.set(.Nothing, cleared, adopts)
@@ -263,4 +264,11 @@ test "after a step that did not succeed, a keeper vouches for the end only if al
     // What an answered step leaves is a helper, and what never started left nothing.
     provide { Doubtful, std.sys.Env.Test, Fate.Of.Good, Steps.Ending } { assert vouches()? == "yes yes yes yes yes yes " }
     provide { Doubtful, std.sys.Env.Test, Fate.Of.Never, Steps.Ending } { assert vouches()? == "yes yes yes yes yes yes " }
+}
+
+test "a keeper that is a millisecond late does not start, and one that is not does" {
+    for c in [(999i64, Start.Run), (1000, .Close), (1001, .Close)] {
+        assert may_start(.None, c.0, 1000) == c.1
+        for word in [Word.Running, .Closed(5), .Gone(5), .Ended { at: 5, certain: true }] { assert may_start(.Some(word), c.0, 1000) == .Leave }
+    }
 }

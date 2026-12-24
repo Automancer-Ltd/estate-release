@@ -1,0 +1,82 @@
+/// The project's `detach` hook, and things in the journal that are no files, tried through the built program.
+namespace trial
+
+/// How a hook may start the child. `last` is what it writes after that, if it is still there.
+priv struct Way { name: str, starts: str, last: bool = false }
+
+/// The first words come in two pieces, and the second line is a `Basic` login in Base64.
+priv const FIRST_WORDS: str = "#!/bin/sh\nprintf 'starts with MADEUP' >&2; sleep 0.1; printf 'key7Zq81xWv\\n' >&2\necho \"Basic `printf 'u:%s' \"$$ACME_KEY\" | base64`\"\n"
+
+/// The hook writes what `set -x` would show, on both outputs, before and after it starts the child, and ends
+/// or stays. The log has its words without the credential, and the child's own.
+pub fn chatty_hook(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let ways: Vec<Way> = [
+        Way { name: "exec", starts: "exec \"$$@\"" }, Way { name: "behind", starts: "\"$$@\" &\nsleep 0.3; echo behind $$ACME_KEY", last: true }
+        // Some fleets end all that a command started, once it has returned.
+        Way { name: "alone", starts: "\"$$@\" &\nsleep 0.5; kill -9 $$PPID" }
+        Way { name: "beside", starts: "\"$$@\"\necho beside $$ACME_KEY >&2", last: true }, Way { name: "fails", starts: "exit 3" }
+    ]
+    let env: Map<str, str> = Map.new()
+    env.insert("ACME_KEY", "MADEUPkey7Zq81xWv")
+    let login = std.enc.base64_str(std.bytes.of_str("u:MADEUPkey7Zq81xWv"), .Standard)
+    for way in ways {
+        let p = Project.make(m, "$at-${way.name}", program, false, "\"detach\":\"hook\",\"pass_env\":[\"ACME_KEY\"]", "")?
+        std.sys.write_text("${p.dir}/hook", "$FIRST_WORDS${way.starts}\n")?
+        make_executable("${p.dir}/hook")?
+        // The child is still at work when whatever listens to the hook is ended.
+        if way.name == "alone" { std.sys.write_text("${p.dir}/verify", (std.sys.Fs.read_text("${p.dir}/verify") ?? "").replace("exec ", "sleep 1.5; echo still at work >&2\nexec "))? }
+        let from = std.sys.Clock.now()
+        let live = p.run(["ship"], env)
+        // One that ends well may have handed the child to a system service, which gets five seconds. A failure does not.
+        if way.name == "fails" && (std.sys.Clock.now() - from) / 1_000_000 > 4500 { return .Some("a hook that fails was waited for like one that ends well") }
+        let id = text_of(live.line, "release")
+        if live.code != 0 || text_of(live.line, "state") != "live" { return .Some("${way.name}: exit ${live.code}: ${live.line}") }
+        let log = "${p.dir}/.release-records/$id.verify.log"
+        for _ in 0u64..200 {
+            let has_ended = text_of(p.run(["status", id.clone()], env).line, "state") == "verified"
+            if has_ended && (!way.last || (std.sys.Fs.read_text(log) ?? "").contains("${way.name} ")) { break }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        let text = std.sys.Fs.read_text(log) ?? ""
+        if text.contains("MADEUP") || text.contains(login[4..14].clone()) { return .Some("${way.name}: the credential is in the log: $text") }
+        if !text.contains("starts with [redacted]\nBasic [redacted]\n") { return .Some("${way.name}: the hook's words are not in the log: $text") }
+        if way.last && !text.contains("${way.name} [redacted]") { return .Some("${way.name}: what the hook said last is not in the log: $text") }
+        if way.name == "alone" && !text.contains("still at work\n") { return .Some("${way.name}: what a step of the child said is not in the log: $text") }
+        // Whichever way it was started, the child says its result there, and once.
+        if std.text.count(text, "\"state\":\"verified\"") != 1 { return .Some("${way.name}: the child's result is not there once: $text") }
+    }
+    .None
+}
+
+/// Reading a named pipe waits for a writer, and none would ever come.
+pub fn pipe_in_journal(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let p = Project.make(m, at, program, true, "", "")?
+    let folder = "${p.dir}/.release-records"
+    let id = text_of(p.run(["ship"], Map.new()).line, "release")
+    p.commit()
+    for name in ["rel_00000000-0000-4000-8000-000000000001.json", "$id.json"] {
+        let path = "$folder/$name"
+        if std.sys.Fs.exists(path)? { std.sys.Fs.rename(path, "$path.kept")? }
+        let command = std.sys.command("mkfifo")
+        std.sys.arg(mut command, path)
+        let made = std.sys.run_bytes(command, 1000)?
+        if !(made.status is .Code { code: 0 }) { return .Some("no pipe could be made") }
+        let words: Vec<str> = if name == "$id.json" { ["resume", id.clone()] } else { ["ship"] }
+        let ended = p.run(words, Map.new())
+        if ended.code != 5 || text_of(ended.line, "reason") != "journal-file-unreadable" || !text_of(ended.line, "next").contains(name) { return .Some("$name: exit ${ended.code}: ${ended.line}") }
+        std.sys.Fs.rename(path, "$path.pipe")?
+        if std.sys.Fs.exists("$path.kept")? { std.sys.Fs.rename("$path.kept", path)? }
+    }
+    // The same in the project: a step and the settings.
+    for c in [("verify", 5u8), ("deploy.json", 10)] {
+        std.sys.Fs.rename("${p.dir}/${c.0}", "${p.dir}/${c.0}.kept")?
+        let command = std.sys.command("mkfifo")
+        std.sys.arg(mut command, "${p.dir}/${c.0}")
+        let _ = std.sys.run_bytes(command, 1000)?
+        let ended = p.run(["ship"], Map.new())
+        if ended.code != c.1 { return .Some("${c.0} is a pipe: exit ${ended.code}: ${ended.line}") }
+        std.sys.Fs.rename("${p.dir}/${c.0}.kept", "${p.dir}/${c.0}")?
+    }
+    let after = p.run(["ship"], Map.new())
+    if after.code == 0 { .None } else { .Some("once they are gone: ${after.line}") }
+}

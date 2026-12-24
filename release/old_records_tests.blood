@@ -46,6 +46,23 @@ fn old_record(line: str) -> Record fails { std.json.Bad } {
     std.json.decode<Record>("{\"id\":\"$id\",\"route\":\"$ROUTE\",\"project\":\"acme/web\",\"env\":\"production\",\"commit\":\"$commit\",\"machineVersion\":\"1.0.0\",\"machineRef\":\"v1\",\"runPlace\":\"github-actions\",\"seq\":3,\"state\":\"${parts[0]}\",\"context\":{${std.text.join(fields, ",")}},\"createdAt\":$zero,\"updatedAt\":$zero,\"stateAt\":$zero,\"timingsMs\":{},\"toLiveMs\":null,\"overCeiling\":false}")?
 }
 
+/// How a release of this shape has to end, and what it still has to write for that. This is read from the
+/// line alone: where it was, whether it had written, and what the provider has.
+fn should_end(shape: str) -> (str, str) {
+    let parts = shape.split("|")
+    let at = if parts[1] == "-" { parts[0] } else { parts[1] }
+    let uploaded = parts[2].split(" ").contains("upload")
+    if at == "rolledBack" { return ("rolledBack", "") }
+    // What is live has to be taken away, unless nothing of this release was, or it already is.
+    if at == "rollingBack" || parts[5] == "back" { return ("rolledBack", if uploaded && !parts[2].split(" ").contains("rollback") { "rollback" } else { "" }) }
+    match at {
+        "verified" | "verifying" => ("verified", ""),
+        "live" | "promoting" | "uploaded" => ("live", ""),
+        "migrated" | "uploading" if parts[3] != "-" => ("live", "upload"),
+        _ => ("live", "migrate upload"),
+    }
+}
+
 test "every record that an earlier version can save has a place, and resumes without a write it may not make" {
     let shapes: Vec<str> = []
     provide { std.sys.SystemFs } { shapes = [l.clone() for l in std.sys.Fs.read_text("contract/old-shapes.txt")?.lines() if !l.is_empty() && !l.starts_with("#")] }
@@ -54,7 +71,7 @@ test "every record that an earlier version can save has a place, and resumes wit
     for shape in shapes {
         let r = old_record(shape)?
         let place = permit.place_of(r) catch { permit.Inconsistent { why } => { wrong.push("$shape: $why"); continue } }
-        let wrote_nothing = !r.has_issued() && r.context.upload is .None && !(place is .Returning { .. } | .Returned)
+        let wrote_nothing = !r.has_issued_any() && r.context.upload is .None && !(place is .Returning { .. } | .Returned)
         if (place is .Unwritten) != wrote_nothing { wrong.push("$shape: taken for the wrong place"); continue }
         provide { World } {
             set_up()?
@@ -62,6 +79,13 @@ test "every record that an earlier version can save has a place, and resumes wit
             note("$JOURNAL/${r.id}.json", std.json.encode(r))?
             if r.context.upload is .Some(_) && r.context.rollback is .None { Acme.set("deployed by ${r.id}") }
             let a = command(["resume", r.id.clone()])
+            // A write whose end nobody saw is waited out, and that can take longer than one phase may.
+            let last = a.clone()
+            let why = a.output.reason ?? ""
+            if a.code == 75 && (why.ends_with("-still-running") || why.ends_with("-deadline-expired")) { last = command(["resume", r.id.clone()]) }
+            let ended = "exit ${last.code}, ${last.output.state}, wrote ${std.text.join(Acme.look().writes, " ")}"
+            let (state, writes) = should_end(shape)
+            if ended != "exit 0, $state, wrote $writes" { wrong.push("$shape: $ended, and not $state after $writes") }
             let calls = Acme.look().calls
             let first = calls.find_index({ c => c == "migrate do" || c == "upload do" })
             if place is .Unwritten && first is .Some(at) {

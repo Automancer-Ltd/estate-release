@@ -40,12 +40,12 @@ pub fn Publication.standing(p: Publication) -> Standing needs { Forge } fails { 
 }
 
 /// Publishes the numbered tag, and with it where `v1` is.
-pub fn Publication.begin(p: Publication, v1: str) needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Halt } {
+pub fn Publication.begin(p: Publication, v1: str) needs { Forge, std.sys.Clock } fails { Halt } {
     push_both([Moving { name: p.tag_ref(), to: p.commit.clone(), was: "" }, Moving { name: p.from_ref(), to: v1.clone(), was: "" }], "Nothing was published. The same command tries again.")?
 }
 
 /// Moves `v1`, and with it says that it was moved.
-pub fn Publication.move_v1(p: Publication, from: str) needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Halt } {
+pub fn Publication.move_v1(p: Publication, from: str) needs { Forge, std.sys.Clock } fails { Halt } {
     push_both([Moving { name: V1, to: p.commit.clone(), was: from.clone() }, Moving { name: p.promoted_ref(), to: p.commit.clone(), was: "" }], p.by_hand(from))?
 }
 
@@ -56,7 +56,7 @@ priv fn Publication.by_hand(p: Publication, from: str) -> str {
 
 /// Pushes two references in one go, each only if it is still what it was. What GitHub answers is not
 /// believed: both are read back. `untouched` is said when neither has moved.
-priv fn push_both(both: [Moving; 2], untouched: str) needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Halt } {
+priv fn push_both(both: [Moving; 2], untouched: str) needs { Forge, std.sys.Clock } fails { Halt } {
     let args: Vec<str> = ["push", "--atomic"]
     for m in both { args.push("--force-with-lease=${m.name}:${m.was}") }
     args.push("origin")

@@ -103,3 +103,28 @@ test "the last of a repeated key wins, as it always has" {
     assert d is .Some(deploy) && deploy.release is .Some(c) && c.verify_minutes == 2 && c.steps.plan == "g"
     assert read_json<Vec<StepWaits>>("[{\"upload\":1,\"upload\":2}]") is .Some(list) && list[0].upload == 2
 }
+
+test "the README names the limits that the program keeps to" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("README.md")?.replace("\n", " ")
+        let d = Deploy.parse("{\"project\":\"a/b\",\"release\":{\"machine\":\"v1\",\"route\":\"a:b\",\"runs_in\":\"fleet\",\"verify_minutes\":1,\"steps\":{\"identify\":\"i\",\"plan\":\"p\",\"upload\":\"u\",\"read_live\":\"r\",\"verify\":\"v\",\"rollback\":\"b\"}}}") ?? fail NotFound {}
+        let c = d.release ?? fail NotFound {}
+        let w = c.waits()
+        assert w.upload == w.promoting && w.migrate == w.rollback
+        for line in [
+            "a journal of up to ${MOST_BYTES / 1_000_000} MB packed, ${MOST_UNPACKED / 1_000_000_000} GB unpacked and ${MOST_FILES / 1000},000 files", "defaults to ${c.step_timeout_seconds} seconds per non-verification", "default to ${w.upload} seconds each"
+            "Migration and rollback default to ${w.migrate} seconds each", "`retry_delay_ms` (default ${c.retry_delay_ms / 1000},000 ms", "`write_settle_ms` defaults to ${c.write_settle_ms / 1000},000 ms", "`rehearsal_max_age_seconds` defaults to ${c.rehearsal_max_age_seconds}"
+            "Going over ${LIVE_CEILING_MS / 1000} seconds sets `overCeiling`", "at least ${SHORTEST} characters", "nested deeper than ${said.DEEPEST} levels", "stdout limit is ${MOST_OUTPUT / 1024} KiB", "caps at ${LONGEST_PAUSE_NS / 1_000_000_000} seconds"
+        ] { assert "$line: ${text.contains(line)}" == "$line: true" }
+        assert [MOST_BYTES % 1_000_000, MOST_UNPACKED % 1_000_000_000, MOST_FILES % 1000, LIVE_CEILING_MS % 1000, c.retry_delay_ms % 1000, c.write_settle_ms % 1000] == [0, 0, 0, 0, 0, 0]
+    }
+}
+
+test "a setting that nobody reads is named, and every one that somebody reads is not" {
+    let known = "\"machine\":\"v1\",\"route\":\"a:b\",\"runs_in\":\"fleet\",\"verify_minutes\":1,\"rehearsal_max_age_seconds\":9,\"notify\":\"n\",\"detach\":\"d\",\"step_timeout_seconds\":9,\"step_wait_seconds\":{\"migrate\":9,\"upload\":9,\"promoting\":9,\"rollback\":9},\"write_settle_ms\":9,\"write_attempt_limit\":9,\"retry_delay_ms\":90,\"pass_env\":[\"A\"],\"pass_env_prefixes\":[\"B\"],\"steps\":{\"identify\":\"i\",\"plan\":\"p\",\"migrate\":\"m\",\"upload\":\"u\",\"read_live\":\"r\",\"verify\":\"v\",\"rollback\":\"b\"}"
+    let whole = "{\"project\":\"a/b\",\"release\":{$known}}"
+    assert Deploy.parse(whole) is .Some(_) && unknown_settings(whole).is_empty()
+    assert unknown_settings(whole.replace("pass_env\"", "pass_envs\"").replace("\"upload\":9", "\"uplaod\":9").replace("\"verify\":\"v\"", "\"verify\":\"v\",\"check\":\"c\"")) == ["release.step_wait_seconds.uplaod", "release.pass_envs", "release.steps.check"]
+    assert unknown_settings("{\"mine\":1,\"environments\":{\"live one\":{$known,\"_note\":\"x\"}}}") == ["environments.live one._note"]
+    for odd in ["", "[]", "{\"release\":[]}", "{\"release\":{\"steps\":1}}"] { assert unknown_settings(odd).is_empty() }
+}

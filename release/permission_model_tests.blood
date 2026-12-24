@@ -157,7 +157,7 @@ fn Product.write(mut x: Product, step: WritingStep) -> bool {
             let first: Option<permit.Right> = if rehearsed && x.seen is .Some(now) && step is .Migrate { .Some(permit.Right.first(route, now, .Migrate)) } else { .None }
             let p = match going ?? first ?? return false { .Going { permit: old } => old, .First { proposal } => proposal.approved(permit.Checked.of(r, x.world.plan.as_plan())?) }
             let count = if r.issue(step) is .Some(i) { i.count + 1 } else { 1 }
-            let intent = p.intend(route, site.journal, mut r, permit.Call { count, limit_ms: 1000, checkout: FOLDER, program: "p", input: "", hidden: [] })?
+            let intent = p.intend(route, site.journal, mut r, permit.Call { count, limit_ms: 1000, checkout: FOLDER, program: "p", digest: "", input: "", hidden: [] })?
             let order = permit.Intent.spend(move intent)
             // What is on the disk is what counts from here on.
             x.record = site.journal.read(r.id)? ?? return false
@@ -209,12 +209,12 @@ impl verify.Sut<Scene, Happening> for Product {
 
     fn observe(x: Self) -> Scene {
         let r = x.record
-        let point: Option<u8> = if r.context.rollback_point is .Some(p) && r.has_issued() && p.services.lookup("web") is .Some(w) { .Some(if w.deployment == "0" { 0 } else { 1 }) } else { .None }
+        let point: Option<u8> = if r.context.rollback_point is .Some(p) && r.has_issued_any() && p.services.lookup("web") is .Some(w) { .Some(if w.deployment == "0" { 0 } else { 1 }) } else { .None }
         Scene {
             checked: x.checked is .Some(_), point
             rehearsed: if r.context.rehearsed_on is .Some(on) { .Some(if on == "system 0" { 0 } else { 1 }) } else { .None }
             seen: if x.seen is .Some(f) { if f.point().services.lookup("web") is .Some(w) { .Some(if w.deployment == "0" { 0 } else { 1 }) } else { .None } } else { .None }
-            written: if r.issue(.Rollback) is .Some(_) { .BackSent } else if r.context.upload is .Some(_) { .Uploaded } else if r.issue(.Upload) is .Some(_) { .UploadSent } else if r.context.migrate is .Some(_) { .Migrated } else if r.issue(.Migrate) is .Some(_) { .MigrateSent } else { .Nothing }
+            written: if r.has_issued(.Rollback) { .BackSent } else if r.context.upload is .Some(_) { .Uploaded } else if r.has_issued(.Upload) { .UploadSent } else if r.context.migrate is .Some(_) { .Migrated } else if r.has_issued(.Migrate) { .MigrateSent } else { .Nothing }
             ..x.world
         }
     }

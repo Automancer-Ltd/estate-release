@@ -1,6 +1,7 @@
 /// What is lost only sometimes, or only right at a limit, tried through the built program.
 namespace trial
 
+@derive(Copy)
 pub enum Edge {
     /// A write says something and ends in the same moment.
     LastWords
@@ -12,12 +13,10 @@ pub enum Edge {
     Changed
     /// The answer of `verify` names a check twice.
     Twice
-    /// Every command runs at the same moment, in one checkout with one journal.
-    AtOnce
 }
 
 pub fn Edge.reached(e: Edge, m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
-    match e { .LastWords => last_words(m, at, program)?, .Deep => deep(m, at, program)?, .Services => services(m, at, program)?, .Changed => changed(m, at, program)?, .Twice => twice(m, at, program)?, .AtOnce => at_once(m, at, program)? }
+    match e { .LastWords => last_words(m, at, program)?, .Deep => deep(m, at, program)?, .Services => services(m, at, program)?, .Changed => changed(m, at, program)?, .Twice => twice(m, at, program)? }
 }
 
 /// A step of its own in place of the made-up one, with the standard shell. `do` and `check` tell from a
@@ -69,82 +68,6 @@ priv fn services(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { 
         if live.code != 0 || text_of(live.line, "state") != "live" { return .Some("with ${std.json.encode(listings[i])}: exit ${live.code}: ${live.line}") }
     }
     .None
-}
-
-/// Every step of a project with many environments. Each answer names the environment that was asked for.
-priv const ANY_STEP: str = "#!/bin/sh\ngiven=$$(cat); step=$$(basename \"$$0\")\nenv=$${given#*'\"env\":\"'}; env=$${env%%'\"'*}; id=$${given#*'\"release\":\"'}; id=$${id%%'\"'*}; commit=$${given#*'\"commit\":\"'}; commit=$${commit%%'\"'*}\nold=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; done=true\necho \"$$step of-$$env.\" >&2\n[ \"$$step $$1\" = \"upload do\" ] && { [ -e \"stop.$$env\" ] && exit 1; echo \"$$id\" >> \"wrote.$$env\"; }\n[ \"$$step $$1\" = \"rollback do\" ] && echo \"$$id\" >> \"back.$$env\"\ncase $$step in\n  identify) says='\"commit\":\"'$$commit'\",\"digest\":\"of-'$$env.'\",\"location\":\"here\"' ;;\n  plan) says='\"hash\":\"of-'$$env.'\",\"change\":\"update\",\"schema\":\"none\"' ;;\n  migrate) says='\"migrations\":[]' ;;\n  upload) says='\"deployments\":{\"of-'$$env.'\":\"'$$id'\"}'; grep -q \"$$id\" \"wrote.$$env\" 2> /dev/null || done=false ;;\n  rollback) says='\"restored\":{\"of-'$$env.'\":\"'$$old'\"}'; grep -q \"$$id\" \"back.$$env\" 2> /dev/null || done=false ;;\n  read_live) at=$$old; live=first\n    [ -e \"wrote.$$env\" ] && [ ! -e \"back.$$env\" ] && { at=$$commit; live=$$(tail -n 1 \"wrote.$$env\"); }\n    says='\"services\":{\"of-'$$env.'\":{\"commit\":\"'$$at'\",\"deployment\":\"'$$live'\",\"activatedAt\":\"2026-01-01T00:00:00Z\"}}' ;;\n  verify) says='\"checks\":{\"of-'$$env.'\":\"ok\"}' ;;\nesac\necho '{\"done\":'$$done',\"evidence\":{'$$says'}}'\n"
-
-/// Runs the program with each of these words at the same moment, and leaves what each says and its exit
-/// code in files with its name.
-priv fn Project.run_all(p: Project, all: Vec<(str, str)>) needs { Outside } fails { std.sys.IoError } {
-    let lines = ["(\"$$@\" ${one.1} > out.${one.0} 2> err.${one.0}; echo $$? > code.${one.0}) &" for one in all]
-    let command = p.command(["/bin/sh", "-c", "${std.text.join(lines, "\n")}\nwait", "sh"], p.program, Map.new())
-    std.sys.timeout(mut command, 60_000_000_000)
-    let _ = std.sys.run_bytes(command, 65_536)?
-}
-
-/// A project with these environments, each with a route of its own.
-priv fn with_environments(m: Machine, at: str, program: Vec<str>, github: bool, names: Vec<str>) -> Project needs { Outside } fails { std.sys.IoError } {
-    let blocks = ["\"$name\":{BLOCK,\"route\":\"acme/web:$name\"}" for name in names]
-    let p = Project.make(m, at, program, github, "", "{\"project\":\"acme/web\",\"environments\":{${std.text.join(blocks, ",")}}}")?
-    let deploy = std.sys.Fs.read_text("${p.dir}/deploy.json") ?? ""
-    std.sys.write_text("${p.dir}/deploy.json", deploy.replace("\"route\":\"acme/web:test\",", ""))?
-    for step in STEPS { std.sys.write_text("${p.dir}/$step", ANY_STEP)? }
-    p
-}
-
-/// Releases that start in the background at the same moment: each caller is told of its own.
-priv fn started_at_once(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
-    let names: Vec<str> = ["one", "two", "three", "four", "five", "six"]
-    let p = with_environments(m, at, program, false, names)?
-    p.run_all([(name.clone(), "ship --detach --env $name") for name in names])?
-    for name in names {
-        let line = std.sys.Fs.read_text("${p.dir}/out.$name") ?? ""
-        let id = text_of(line, "release")
-        let ended = p.run(["status", id.clone(), "--wait", "30"], Map.new())
-        let record = std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? ""
-        if text_of(line, "state") != "started" || ended.code != 0 || text_of(record, "env") != name { return .Some("$name was told: $line and then ${ended.line}") }
-    }
-    .None
-}
-
-/// Every command twice, each for an environment of its own. Alone each ends with 0, so it has to here, and
-/// nothing that it says or saves may be about another one.
-priv fn at_once(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
-    let wanted: Vec<str> = ["plan planned", "rehearse rehearsed", "ship live", "resume live", "rollback rolledBack", "verify verified", "status live"]
-    // The name of each environment, the command, the state it should end in, and later its release.
-    let all: Vec<Vec<str>> = []
-    for i in 1u64..3 { for w in wanted { all.push([word.clone() for word in "$i-${w.split(" ")[0]} $w".split(" ")]) } }
-    let p = with_environments(m, at, program, true, [c[0].clone() for c in all])?
-    let runs: Vec<(str, str)> = []
-    for i in 0..all.len() {
-        let name = all[i][0].clone()
-        let verb = all[i][1].clone()
-        let words = "$verb --env $name"
-        if verb == "resume" || verb == "rollback" || verb == "verify" || verb == "status" {
-            if verb == "resume" { std.sys.write_text("${p.dir}/stop.$name", "")? }
-            let before = p.run(["ship", "--env", name.clone()], Map.new())
-            if (before.code == 0) == (verb == "resume") { return .Some("$name before: ${before.code}: ${before.line}") }
-            if verb == "resume" { std.sys.Fs.remove("${p.dir}/stop.$name")? }
-            let id = text_of(before.line, "release")
-            words = "$verb $id"
-            all[i].push(id)
-        }
-        runs.push((name, words))
-    }
-    p.run_all(runs)?
-    for c in all {
-        let line = std.sys.Fs.read_text("${p.dir}/out.${c[0]}") ?? ""
-        let told = "${text_of(line, "state")} ${std.text.join(p.lines("code.${c[0]}"), "")}"
-        if told != "${c[2]} 0" { return .Some("${c[0]}: $told: $line") }
-        let id = text_of(line, "release")
-        if c.len() > 3 && id != c[3] { return .Some("${c[0]} answers for another release: $line") }
-        let record = if id.is_empty() { "" } else { std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "" }
-        let everything = "$line$record${std.sys.Fs.read_text("${p.dir}/err.${c[0]}") ?? ""}"
-        if !everything.contains("of-${c[0]}.") { return .Some("${c[0]} says nothing of its own: $everything") }
-        for other in all { if other[0] != c[0] && everything.contains("of-${other[0]}.") { return .Some("${c[0]} says something of ${other[0]}: $everything") } }
-    }
-    started_at_once(m, "$at-started", program)?
 }
 
 priv fn checks_step(checks: str) -> str { "#!/bin/sh\ncat > given\nprintf '%s\\n' \"{\\\"done\\\":true,\\\"evidence\\\":{\\\"checks\\\":{$checks}}}\"\n" }

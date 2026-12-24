@@ -252,3 +252,56 @@ test "a value is found in Base64 that is broken into lines, wherever the lines a
         for cut in [5u64, 60, 80, 81, 82, 100] { assert in_two(r, text, std.num.min(cut, text.len())) == whole }
     }
 }
+
+/// Whether a listed value makes this text a secret of its own.
+priv fn is_part(value: str, text: str) -> bool { secrets_of(value).any({ p => p.text == text }) }
+
+test "what looks random, what is a date and what is a name are told at their edges" {
+    // A percent code is one character. Its digits do not count, and what follows it does.
+    assert !looks_random("a%12%34%12%34%12%34%12%34b") && looks_random("%2012345678") && !looks_random("%201234567")
+    // Four letters are too many for a date, three are not, in either case and up to the last letter.
+    for c in [("12345678abc", false), ("12345678abcd", true), ("12345678ABZ", false), ("12345678ABZZ", true), ("12345678zZaA", true)] { assert is_part("x ${c.0} y", c.0) == c.1 }
+    // A name in front of a quoted text is read whole.
+    for name in ["project_id", "client-email", "PROJECT_ID", "ZONE"] {
+        let text = if name == "ZONE" { "made-up-zone-b" } else { "made-up-name" }
+        assert !is_part("f(1, $name=\"$text\")", text) && is_part("f(1, x$name=\"$text\")", text)
+    }
+    // An empty text ends where it begins, and any blank may follow a comma too many.
+    for blank in ["", " ", "\t", "\n", "\r"] { assert json_in("{\"a\":\"\",$blank}") is .Some(_) }
+    // Three of one name are three.
+    assert [p.place.clone() for p in secrets_of("K=oneSecret111\nK=twoSecret222\nK=sixSecret666\n") if p.place.starts_with("K")] == ["K", "K#2", "K#3"]
+}
+
+test "digits of a key are no letters of another" {
+    let label = "${"PRIVATE"} KEY-----"
+    let (letters, _) = made_key("digits", 96)
+    let body = "${letters[0..20].clone()}Ab0Cd9Ef0Gh9Ij0K+Lm/No+Pq/Rs+Tu/"
+    let r = Redactor.new([("KEY", "-----BEGIN $label\n$body\n-----END $label")])
+    assert r.clean("Ab0Cd9Ef0Gh9Ij0K").text == HIDDEN
+    assert r.clean("K+Lm/No+Pq/Rs+Tu/").text == HIDDEN
+    for other in ["AbzCd9EfzGh9IjzK", "Ab0Cd+Ef0Gh+Ij0K", "K/Lm+No/Pq+Rs/Tu+", "K9Lm/No9Pq/Rs9Tu/", "K+Lm+No+Pq+Rs+Tu+"] { assert r.clean(other).text == other }
+}
+
+test "a value of several lines is held back from where it begins, also deep inside Base64 that is broken into lines" {
+    let value = "first line of it 12\nsecond line of it 34\nthird line of it 56"
+    let r = Redactor.new([("A", value.clone())])
+    for before in [0u64, 31, 60, 90] {
+        let packed = broken(std.enc.base64_str(std.bytes.of_str("${std.text.repeat("ordinary ", before / 9)}${std.text.repeat("x", before % 9)}$value and more of it"), .Standard), 20, "")
+        let whole = r.clean(packed).text
+        assert whole.contains(HIDDEN)
+        for cut in 1..packed.len() { assert in_two(r, packed, cut) == whole }
+    }
+}
+
+test "a login that is packed in a listed value is hidden when a tool prints it unpacked" {
+    let packed = std.enc.base64_str(std.bytes.of_str("made-up-user:pass word/9"), .Standard)
+    for value in [
+        "Authorization: Basic $packed", "Basic $packed", packed.clone(), "{\"auths\":{\"registry.example\":{\"auth\":\"$packed\"}}}", "_auth=$packed\nregistry=https://r.example\n", "auth: \"$packed\"\n", "curl -H 'Authorization: Basic $packed' x"
+    ] {
+        let r = Redactor.new([("LOGIN", value.clone())])
+        assert "$value: ${r.clean("as pass word/9.").text} ${r.clean("as made-up-user:pass word/9.").text}" == "$value: as [redacted]. as [redacted]."
+        assert r.clean("made-up-user pass word").text == "made-up-user pass word"
+    }
+    // Letters that only happen to be Base64 are no login.
+    for value in ["plainSecretValue99", "AAAA:BBBBCCCC", std.enc.base64_str(std.bytes.of_str("user-password"), .Standard), std.enc.base64_str(std.bytes.of_str("user\u{1}:password"), .Standard), std.enc.base64_str(std.bytes.of_str(":password"), .Standard)] { assert packed_logins(value).is_empty() }
+}

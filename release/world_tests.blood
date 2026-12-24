@@ -19,6 +19,8 @@ struct Acme.State {
     /// The commit that is live, and the one that the last upload replaced.
     live_commit: str = ""
     replaced: str = BEFORE
+    /// The deployment that the last upload replaced, or nothing for what was there before any release.
+    replaced_live: str = ""
     /// `check` only sees a write this long after it landed, as with a real provider.
     lag_ms: i64 = 0
     landed_at: i64 = 0
@@ -54,6 +56,25 @@ struct Acme.State {
     during_live: str = ""
     /// How long a `check` takes to give its answer, which holds for when it began.
     check_ms: i64 = 0
+    hook_fails: bool = false
+    /// `read_live` is not done while it is told of an upload that is not live, as at promotion.
+    waits_for_upload: bool = false
+    /// What an upload is called, if not after its release.
+    named: str = ""
+    /// This step's file is changed while the given call is answered for the so-many-th time.
+    swaps: str = ""
+    swaps_at: str = ""
+    swaps_after: u64 = 0
+    /// To go back it deploys the old commit once more.
+    redeploys: bool = false
+    /// Its rollback says that it is done and does nothing.
+    lies: bool = false
+    /// `read_live` shows the version before the rollback for this long, or does not answer after it.
+    back_lag_ms: i64 = 0
+    was_live: str = ""
+    mute: bool = false
+    /// How long the look at the release's health takes.
+    verify_ms: i64 = 0
     /// The artifact was built from another commit.
     wrong_artifact: bool = false
     /// The next step hangs before it writes anything, and its keeper is gone.
@@ -127,10 +148,19 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "slow to plan" => a.plan_ms = 70_000,
                 "slow to see what is live" => a.live_ms = 66_000,
                 "approval goes while that is read" => a.during_live = "approval withdrawn",
+                "waits for its upload" => a.waits_for_upload = true,
+                "the hook fails" => a.hook_fails = true,
+                "redeploys" => a.redeploys = true,
+                "lies" => a.lies = true,
+                "is honest" => a.lies = false,
+                "shows it back late" => a.back_lag_ms = 5000,
+                "is not heard after going back" => a.mute = true,
+                "is heard again" => a.mute = false,
+                "slow to verify" => a.verify_ms = 70_000,
                 "very slow to check" => a.check_ms = 90_000,
                 "plan changes later" => a.plans_left = 2,
                 "slow to show" => a.lag_ms = 10_000,
-                _ => if change.starts_with("says live ") { a.says_live = change[10..change.len()].clone() } else if change.starts_with("deployed by ") { a.live = change[12..change.len()].clone(); a.migrated = true } else { a = Acme.State {} },
+                _ => if change.starts_with("says live ") { a.says_live = change[10..change.len()].clone() } else if change.starts_with("uploads as ") { a.named = change[11..change.len()].clone() } else if change.starts_with("swaps ") { let words = change.split(" "); a.swaps = words[1].clone(); a.swaps_at = "${words[2]} ${words[3]}"; a.swaps_after = std.num.parse_u64(words[4]) ?? 0 } else if change.starts_with("deployed by ") { a.live = change[12..change.len()].clone(); a.migrated = true } else { a = Acme.State {} },
             }
         }
     }
@@ -159,10 +189,12 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
             "migrate" => a.migrated = true,
             "upload" => {
                 a.replaced = if a.live.is_empty() { a.before.clone() } else { a.live_commit.clone() }
+                a.replaced_live = a.live.clone()
                 a.live = release.clone()
                 a.live_commit = commit_named(a.commit)
             },
-            _ => { a.live = ""; a.rolled_back = true },
+            // One that deploys the old commit again to go back does it under a new name.
+            _ => { a.was_live = a.live.clone(); if !a.lies { a.says_live = ""; a.live = if a.redeploys { "again" } else { a.replaced_live.clone() }; a.live_commit = a.replaced.clone() }; a.rolled_back = true },
         }
         if step == "upload" && a.upload_code != 0 { return .Exited { code: a.upload_code, said: heard("{\"reason\":\"provider-error\",\"fix\":\"release resume\"}\n") } }
         return say_done(true, "{\"operation\":\"${a.writes.len()}\"}")
@@ -182,10 +214,13 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
         "identify" => say_done(true, "{\"commit\":\"${if a.wrong_artifact { BEFORE } else { commit_named(a.commit) }}\",\"digest\":\"sha256:1\",\"location\":\"./artifact\"}"),
         "plan" => say_done(true, "{\"hash\":\"${a.plan}\",\"change\":\"${a.change}\",\"schema\":\"${a.schema}\"}"),
         "migrate" => say_done(a.migrated, "{\"migrations\":[\"one\"]}"),
-        "upload" => say_done(a.live == release && !release.is_empty(), "{\"deployments\":{\"web\":\"$release\"}}"),
+        "upload" => say_done(a.live == release && !release.is_empty(), "{\"deployments\":{\"web\":\"${if a.named.is_empty() { release.clone() } else { a.named.clone() }}\"}}"),
+        "read_live" if a.mute && a.rolled_back => .Exited { code: 75, said: heard("") },
+        "read_live" if a.rolled_back && now < a.landed_at + a.back_lag_ms => say_done(true, services(a.live_commit, a.was_live)),
         "read_live" => say_done(true, if !a.says_live.is_empty() { a.says_live.clone() } else if a.nothing_live { "{\"services\":{}}" } else if a.live.is_empty() { services(a.before, "first") } else { services(if a.mixed_up { BEFORE } else if a.live_commit.is_empty() { commit_named(a.commit) } else { a.live_commit.clone() }, if a.elsewhere { "elsewhere" } else { a.live.clone() }) }),
         "verify" => say_done(true, "{\"checks\":{\"health\":\"${a.health}\"}}"),
-        _ => say_done(a.rolled_back, "{\"restored\":{\"web\":\"${a.replaced}\"}}"),
+        // Nothing has to be taken back if nothing of any release is live.
+        _ => say_done(a.rolled_back || a.live.is_empty(), "{\"restored\":{\"web\":\"${a.replaced}\"}}"),
     }
 }
 
@@ -197,17 +232,29 @@ fn release_in(input: str) -> str {
 
 /// Answers for the project's steps. During `verify` a newer release can turn up.
 layer Steps.Acme: Steps needs { Acme, std.sys.Fs, std.sys.Clock } {
-    fn ask(program: str, question: Question, input: str, _limit_ms: u64, _environment: StepEnvironment) -> Ending {
+    fn ask(program: str, question: Question, input: str, limit_ms: u64, _environment: StepEnvironment) -> Ending {
         if program == "verify" && Acme.look().newer_arrives { let _: Option<()> = try { add_newer_writer()? } }
         let answer = Acme.call(program, question.name(), release_in(input))
         let now = Acme.look()
-        let takes = if question is .Check { now.check_ms } else if program == "plan" { now.plan_ms } else if program == "read_live" { now.live_ms } else { 0 }
-        if takes > 0 { std.sys.Clock.sleep(std.time.millis(takes)) }
+        let takes = if question is .Check { now.check_ms } else if program == "plan" { now.plan_ms } else if program == "read_live" { now.live_ms } else if program == "verify" { now.verify_ms } else { 0 }
+        if takes > 0 { std.sys.Clock.sleep(std.time.millis(std.num.min(takes, limit_ms.to_i64()))) }
+        if !now.swaps.is_empty() && "$program ${question.name()}" == now.swaps_at && [c.len() for c in now.calls if c == now.swaps_at].len() == now.swaps_after {
+            let _ = try std.sys.write_text("$FOLDER/${now.swaps}", "another program")
+        }
         // The rehearsal reads it once; this is the reading before a write.
         if program == "read_live" && !now.during_live.is_empty() && [c.len() for c in now.calls if c == "read_live read"].len() == 2 { Acme.set(now.during_live) }
-        answer
+        if program == "read_live" && now.waits_for_upload && input.contains("\"upload\":") && now.live != release_in(input) { return say_done(false, "{}") }
+        // A real step is ended at its time limit, and what it would have said is lost.
+        if takes > limit_ms.to_i64() { .OutOfTime } else { answer }
     }
-    fn notify(program: str, input: str, _limit_ms: u64, _environment: StepEnvironment) -> Ending { Acme.call(program, "do", release_in(input)) }
+    fn notify(program: str, input: str, limit_ms: u64, _environment: StepEnvironment) -> Ending {
+        // The README names this limit.
+        // And by now the record says that this stop is being told of, and that nobody knows yet whether it was.
+        let told: Option<Record> = try { saved(release_in(input))? }
+        if !(told is .Some(r) && r.context.notifications is .Some(all) && all.values().contains(.Failed)) { Acme.set("unsaid") }
+        let answer = if limit_ms == 30_000 { Acme.call(program, "do", release_in(input)) } else { Ending.OutOfTime }
+        if Acme.look().hook_fails { .Exited { code: 1, said: heard("") } } else { answer }
+    }
     fn write(order: Order, _limit_ms: u64, _environment: StepEnvironment, _lock: i32) -> Ending {
         if (try_lock(lock_of(order.journal, order.call), .ReadWriteNoFollow) ?? .None) is .Some(free) {
             std.sys.Fs.close_quiet(move free)
@@ -217,7 +264,8 @@ layer Steps.Acme: Steps needs { Acme, std.sys.Fs, std.sys.Clock } {
         // Whatever calls this, the intent has to be on the disk by now, with the way back.
         let saved: Option<Record> = try { saved(order.release)? }
         if !(saved is .Some(r) && r.context.rollback_point is .Some(_) && r.issue(order.step) is .Some(i) && i.count == order.count) { Acme.set("unsaid") }
-        Acme.call(order.program, "do", release_in(order.input))
+        let answer = Acme.call(order.program, "do", release_in(order.input))
+        answer
     }
 }
 
@@ -233,10 +281,11 @@ fn add_newer_writer() needs { std.sys.Fs } fails { std.sys.IoError, Unreadable }
 }
 
 /// The real keeper, without a process of its own, or one that is killed after the write.
-layer Keeper.Acme: Keeper needs { Acme, Steps, std.sys.Fs, std.sys.Env, std.sys.Clock, keep.Keep } {
+layer Keeper.Acme: Keeper needs { Acme, Steps, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, keep.Keep } {
     fn run(move intent: permit.Intent, _environment: StepEnvironment) {
         let order = permit.Intent.spend(move intent)
         let _: Option<()> = try {
+            if Acme.look().swaps_at == "keeper starts" { std.sys.write_text("$FOLDER/${order.program}", "another program")? }
             if Acme.look().keeper_dies {
                 save_progress(order.journal, order.call, .Running)?
                 let _ = Acme.call(order.program, "do", release_in(order.input))
@@ -645,6 +694,38 @@ fn clear_after(r: Record, step: WritingStep) -> i64 {
     if r.issue(step) is .Some(i) && i.until is .Some(until) { until.ms + 20_000 } else { 0 }
 }
 
+test "a route that a hanging call holds is waited for as long as an upload may take" {
+    provide { World } {
+        set_up()?
+        std.sys.write_text("$FOLDER/deploy.json", DEPLOY.replace("\"verify_minutes\":1", "\"verify_minutes\":1,\"step_wait_seconds\":{\"upload\":7}"))?
+        Acme.set("hangs")
+        let _ = command(["ship"])
+        // Its keeper still holds the address by which the Node version locks a route.
+        let far = Moment { ms: Moment.now().ms + 3_600_000 }
+        let _ = rewrite({ mut r => if r.issue(.Migrate) is .Some(i) { r.set_issue(.Migrate, Issue { until: .Some(far), ..i }) } })?
+        let held = keep.Keep.node_lock("$JOURNAL/${route_lock(ROUTE)}") ?? fail NotFound {}
+        let from = Moment.now().ms
+        let a = command(["resume", saved_id() ?? ""])
+        let spent = Moment.now().ms - from
+        std.sys.Fs.close_quiet(move held)
+        if std.os.target() is .Linux { assert "${a.code} ${a.output.reason ?? ""} $spent" == "75 migrate-still-running 7000" }
+    }
+}
+
+test "a route is not freed while a write on it may still land, and the wait for that ends" {
+    provide { World } {
+        set_up()?
+        allow("\"upload\":7")?
+        Acme.set("upload fails")
+        assert command(["ship"]).code == 1
+        let far = Moment { ms: Moment.now().ms + 3_600_000 }
+        let id = rewrite({ mut r => if r.issue(.Upload) is .Some(i) { r.set_issue(.Upload, Issue { until: .Some(far), ended: .None, on: .None, ..i }) } })?
+        let from = Moment.now().ms
+        let a = command(["supersede", id.clone()])
+        assert "${a.code} ${a.output.reason ?? ""} ${Moment.now().ms - from}" == "75 upload-still-running 7000" && saved(id)?.context.superseded_by is .None
+    }
+}
+
 test "a new release writes only once the last one's unseen calls can no longer land" {
     provide { World } {
         set_up()?
@@ -653,7 +734,10 @@ test "a new release writes only once the last one's unseen calls can no longer l
         let old = saved(saved_id() ?? "")?
         assert old.issue(.Upload) is .Some(i) && i.ended is .None
         Acme.set("new commit")
+        let from = Moment.now().ms
         let first = command(["ship"])
+        // As long as the migration may take, because that is what it would do first.
+        assert Moment.now().ms - from == 120_000
         let newer = saved_id() ?? ""
         assert newer != old.id
         // The wait is longer than one command waits, so it says so and carries on when asked.
@@ -1052,7 +1136,17 @@ test "the hook hears of a stop once, however often the release is resumed, even 
         assert command(["resume", id.clone()]).output.state == "live" && notices() == 1
         // A release that has told nobody yet does so.
         let _ = rewrite({ mut r => r.context.notifications = .None })?
-        assert command(["resume", id]).output.state == "live" && notices() == 2
+        assert command(["resume", id]).output.state == "live" && notices() == 2 && !Acme.look().unsaid
+        assert saved(saved_id() ?? "")?.context.notifications is .Some(all) && all.lookup("live") == .Some(.Sent)
+    }
+    // A hook that fails is not called again, and the record says that it failed.
+    provide { World } {
+        set_up()?
+        std.sys.write_text("$FOLDER/deploy.json", DEPLOY.replace("\"runs_in\"", "\"notify\":\"notify\",\"runs_in\""))?
+        Acme.set("upload fails")
+        Acme.set("the hook fails")
+        assert command(["ship"]).code == 1 && notices() == 1 && !Acme.look().unsaid
+        assert saved(saved_id() ?? "")?.context.notifications is .Some(all) && all.lookup("failed") == .Some(.Failed) && all.len() == 1
     }
 }
 
@@ -1131,7 +1225,7 @@ test "when nobody can say who wrote last, only what is live decides, and only fo
     provide { World } {
         set_up()?
         let (_, second) = two_unordered()?
-        let r = saved(second.clone())?
+        let r = saved(second)?
         r.state = .Failed
         r.context.failure = .Some(Failure { kind: .Failed, at: .Uploading, reason: "r", next: "n" })
         note("$JOURNAL/$second.json", std.json.encode(r))?
@@ -1184,7 +1278,7 @@ fn count_calls(what: str) -> u64 needs { Acme } { [c.len() for c in Acme.look().
 /// Kills a ship at one disk operation, changes one thing, and resumes. Answers what went wrong.
 fn changed_while_stopped(at: u64, how: str) -> Option<str> needs { World } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let r = killed_at(at)? ?? return .None
-    let issued = r.has_issued()
+    let issued = r.has_issued_any()
     let rehearsed = r.context.rehearsal_probes is .Some(p) && p.upload is .Some(_)
     let where_ = "killed at $at in ${r.state.name()}${if issued { ", after a write" } else { "" }}, $how"
     change_the_world(how)?
@@ -1250,6 +1344,90 @@ test "whatever changes while a release is stopped, it writes only on what it rea
     }
 }
 
+/// Sets how long the phases may take, in seconds.
+fn allow(seconds: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$FOLDER/deploy.json", DEPLOY.replace("\"verify_minutes\":1", "\"verify_minutes\":1,\"step_wait_seconds\":{$seconds}"))?
+}
+
+test "a writing phase ends when its time is up, whatever it is reading then, and writes nothing late" {
+    // The phase, what is slow, and the last thing that is asked before the time is up.
+    for c in [
+        ("migrate", "slow to plan", "plan read"), ("migrate", "slow to see what is live", "read_live read"), ("migrate", "slow to see what is live, slow to plan", "plan read"), ("migrate", "slow to check", "migrate check")
+        ("upload", "slow to plan", "plan read"), ("upload", "slow to see what is live", "read_live read"), ("upload", "slow to check", "upload check")
+        ("rollback", "slow to see what is live", "read_live read"), ("rollback", "slow to check", "rollback check")
+    ] {
+        provide { World } {
+            set_up()?
+            allow("\"${c.0}\":1")?
+            if c.0 == "upload" { std.sys.write_text("$FOLDER/deploy.json", std.sys.Fs.read_text("$FOLDER/deploy.json")?.replace("\"migrate\":\"migrate\",", ""))? }
+            let words: Vec<str> = ["ship"]
+            if c.0 == "rollback" {
+                assert command(["ship"]).output.state == "live"
+                words = ["rollback", saved_id() ?? ""]
+            }
+            let before = Acme.look().writes
+            for how in c.1.split(", ") { Acme.set(how) }
+            let a = command(words)
+            let now = Acme.look()
+            let began = [now.called_at[i] for i in 0..now.calls.len() if now.calls[i] == "${c.0} check"]
+            let spent = Moment.now().ms - began[began.len() - 1]
+            let asked = [call.clone() for call in now.calls if call != "notify do"]
+            // Without a look at what is live nobody may go back, so that release is held.
+            let code: u8 = if c.0 == "rollback" && c.2 == "read_live read" { 3 } else { 75 }
+            assert "${c.0}, ${c.1}: exit ${a.code}, $spent ms, ${asked[asked.len() - 1]}, ${now.writes}" == "${c.0}, ${c.1}: exit $code, 1000 ms, ${c.2}, $before"
+        }
+    }
+}
+
+test "promotion and verification end when their time is up" {
+    // Something else stays live, so the release is waited for until the end.
+    provide { World } {
+        set_up()?
+        allow("\"promoting\":7")?
+        Acme.set("another commit is deployed")
+        let a = command(["ship"])
+        let now = Acme.look()
+        let began = now.calls.find_index({ c => c == "upload do" }) ?? 0
+        let first = [now.called_at[i] for i in began..now.calls.len() if now.calls[i] == "read_live read"][0]
+        assert a.code == 75 && a.output.failed_at == .Some(.Promoting) && Moment.now().ms - first == 7000
+    }
+    provide { World } {
+        set_up()?
+        assert command(["ship"]).output.state == "live"
+        Acme.set("slow to verify")
+        let from = Moment.now().ms
+        let a = command(["verify", saved_id() ?? ""])
+        assert a.code == 3 && Moment.now().ms - from == 60_000
+    }
+}
+
+test "a first write needs every one of the four steps to have been tried" {
+    for missing in ["migrate", "upload", "rollback", "verify"] {
+        provide { World } {
+            set_up()?
+            assert command(["rehearse"]).output.state == "rehearsed" && count_calls("verify read") == 1
+            let path = "$JOURNAL/${saved_id() ?? ""}.json"
+            let r = saved(saved_id() ?? "")?
+            let probes = r.context.rehearsal_probes ?? Probes {}
+            match missing { "migrate" => probes.migrate = .None, "upload" => probes.upload = .None, "rollback" => probes.rollback = .None, _ => probes.verify = .None }
+            r.context.rehearsal_probes = .Some(probes)
+            note(path, std.json.encode(r))?
+            assert command(["ship"]).output.state == "live" && count_calls("verify read") == 2
+        }
+    }
+}
+
+test "a phase that has just enough time for a slow reading writes, and one second less is not enough" {
+    for c in [(71u64, "live"), (70, "failed")] {
+        provide { World } {
+            set_up()?
+            allow("\"migrate\":${c.0}")?
+            Acme.set("slow to plan")
+            assert command(["ship"]).output.state == c.1 && Acme.look().writes.is_empty() == (c.1 == "failed")
+        }
+    }
+}
+
 test "what a first write rests on is read again when check took longer than it lasts, and only once" {
     provide { World } {
         set_up()?
@@ -1261,6 +1439,7 @@ test "what a first write rests on is read again when check took longer than it l
     }
     provide { World } {
         set_up()?
+        allow("\"migrate\":300,\"upload\":300")?
         Acme.set("very slow to check")
         Acme.set("overtaken")
         let a = command(["ship"])
@@ -1270,10 +1449,74 @@ test "what a first write rests on is read again when check took longer than it l
     }
     provide { World } {
         set_up()?
+        allow("\"migrate\":300,\"upload\":300")?
         Acme.set("very slow to check")
         Acme.set("plan changes later")
         let a = command(["ship"])
         assert a.code == 10 && a.output.reason == .Some("plan-changed") && Acme.look().writes.is_empty()
+    }
+}
+
+test "what writes is what was rehearsed, up to the last moment, and what goes back is what was checked" {
+    // A file is changed while the last thing before the first write is read.
+    for step in ["migrate", "upload", "verify"] {
+        provide { World } {
+            set_up()?
+            Acme.set("swaps $step plan read 3")
+            let a = command(["ship"])
+            assert a.code == 10 && a.output.reason == .Some("step-changed") && a.output.next == .Some("release resume ${saved_id() ?? ""}") && Acme.look().writes.is_empty()
+            assert count_calls("verify read") == 1 && command(["resume", saved_id() ?? ""]).output.state == "live"
+            assert count_calls("verify read") == 2 && Acme.look().writes == ["migrate", "upload"]
+        }
+    }
+    // After the first write it stops as well. A step may be mended then, and the release goes on with it.
+    provide { World } {
+        set_up()?
+        Acme.set("swaps upload migrate check 3")
+        assert command(["ship"]).output.reason == .Some("step-changed") && Acme.look().writes == ["migrate"]
+        assert command(["resume", saved_id() ?? ""]).output.state == "live" && Acme.look().writes == ["migrate", "upload"]
+    }
+    // A way back that is mended meanwhile is checked once more and taken, by hand and after a failed verification.
+    for how in ["verify", "rollback"] {
+        provide { World } {
+            set_up()?
+            let id = command(["ship"]).output.release ?? ""
+            if how == "verify" { Acme.set("unhealthy") }
+            Acme.set("swaps rollback read_live read ${count_calls("read_live read") + 1}")
+            let checks = count_calls("rollback check")
+            provide { std.sys.Stdio.Capture } {
+                assert command([how.clone(), id]).output.state == "rolledBack" && count_calls("rollback check") == checks + 3
+                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("release: a step's file has changed since the rollback was checked, so it is checked again.")
+            }
+        }
+        // And one that was mended before the command began.
+        provide { World } {
+            set_up()?
+            let id = command(["ship"]).output.release ?? ""
+            if how == "verify" { Acme.set("unhealthy") }
+            std.sys.write_text("$FOLDER/rollback", "a mended program")?
+            provide { std.sys.Stdio.Capture } {
+                assert command([how.clone(), id]).output.state == "rolledBack"
+                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("release: a step, the checkout or the system is not the one of the rehearsal.")
+            }
+        }
+    }
+    // In the very last moment only its keeper can see it.
+    provide { World } {
+        set_up()?
+        Acme.set("swaps none keeper starts 0")
+        let a = command(["ship"])
+        assert a.code == 5 && a.output.state == "migrateCrashed" && Acme.look().writes.is_empty()
+        Acme.set("swaps none nobody asks 0")
+        assert command(["resume", saved_id() ?? ""]).output.state == "live" && Acme.look().writes == ["migrate", "upload"]
+    }
+    provide { World } {
+        set_up()?
+        let order = an_order()?
+        order.digest = digest_of("$FOLDER/upload")
+        std.sys.write_text("$FOLDER/upload", "another program")?
+        keep_watch(order)?
+        assert Acme.look().calls.is_empty() && progress(JOURNAL, order.call)? is .Some(.Ended { ending: .NotStarted, certain: true, .. })
     }
 }
 
@@ -1372,14 +1615,14 @@ test "a rehearsal is bound to the system, the checkout, and each step's path and
         for name in names { std.sys.write_text("$FOLDER/$name", "program")? }
         let c = the_project()?.config
         let s = session_for(["ship"])
-        let here = s.here(c)
-        assert here.len() == 64 && s.here(c) == here
+        let here = here_of(c, s.folder)
+        assert here.len() == 64 && here_of(c, s.folder) == here
         for name in names {
             std.sys.write_text("$FOLDER/$name", "program, edited")?
-            assert s.here(c) != here
+            assert here_of(c, s.folder) != here
             std.sys.write_text("$FOLDER/$name", "program")?
         }
-        assert s.here(c) == here
+        assert here_of(c, s.folder) == here
         // The same content under another path is another step.
         for i in 0..names.len() {
             let moved = c.clone()
@@ -1387,16 +1630,16 @@ test "a rehearsal is bound to the system, the checkout, and each step's path and
             std.sys.write_text("$FOLDER/elsewhere", "program")?
             match i { 0 => p.identify = "elsewhere", 1 => p.plan = "elsewhere", 2 => p.migrate = .Some("elsewhere"), 3 => p.upload = "elsewhere", 4 => p.read_live = "elsewhere", 5 => p.verify = "elsewhere", _ => p.rollback = "elsewhere" }
             moved.steps = p
-            assert s.here(moved) != here
+            assert here_of(moved, s.folder) != here
         }
         // The same checkout copied to another folder is another checkout.
         std.sys.Fs.make_dir_all("/copy")?
         for name in names { std.sys.write_text("/copy/$name", "program")? }
         let copy = session_for(["ship"])
         copy.folder = "/copy"
-        assert copy.here(c) != here
+        assert here_of(c, copy.folder) != here
         Acme.set("another system")
-        assert s.here(c) != here
+        assert here_of(c, s.folder) != here
     }
 }
 
@@ -1410,6 +1653,12 @@ test "what was seen live lasts a minute from when the reading began" {
             std.sys.Clock.TestControl.advance(std.time.millis(c.0))
             assert seen.is_stale() == c.1
         }
+        // To the very end of it.
+        let seen = permit.Seen.of(r, checked, Live { services: Map.new() }, std.sys.Clock.now())?
+        std.sys.Clock.TestControl.advance(std.time.nanos(59_999_999_999))
+        assert !seen.is_stale()
+        std.sys.Clock.TestControl.advance(std.time.nanos(1))
+        assert seen.is_stale()
     }
 }
 
@@ -1457,12 +1706,14 @@ test "each version of somebody else has to be named" {
     }
 }
 
-test "what is back already is not rolled back again, and what cannot be read is not rolled back at all" {
+test "a version that somebody else deployed of the old commit is theirs too, and what cannot be read is not rolled back at all" {
     provide { World } {
         set_up()?
         let id = command(["ship"]).output.release ?? ""
         Acme.set("says live ${services(BEFORE, "another deployment of it")}")
-        assert command(["rollback", id.clone()]).output.state == "rolledBack" && Acme.look().writes == ["migrate", "upload"]
+        let a = command(["rollback", id.clone()])
+        assert a.code == 3 && a.output.reason == .Some("live-version-changed-elsewhere: web=$BEFORE (another deployment of it)") && Acme.look().writes == ["migrate", "upload"]
+        assert command(["rollback", id.clone(), "--take-away", "another deployment of it"]).output.state == "rolledBack" && Acme.look().writes == ["migrate", "upload", "rollback"]
         assert saved(id)?.context.rollback is .Some(b) && b.restored.lookup("web") == .Some(BEFORE)
     }
     provide { World } {
@@ -1481,30 +1732,166 @@ test "what is back already is not rolled back again, and what cannot be read is 
 test "every mixture of old, new and somebody else's services is told apart" {
     let new = commit_named(1)
     let r = a_record("rel_00000000-0000-4000-8000-00000000000e")
-    r.context.rollback_point = .Some(std.json.decode<Live>(web_and_api((BEFORE, "w0"), (BEFORE, "a0")))?)
-    let old: Vec<(str, str)> = [(BEFORE, "w0"), (BEFORE, "again")]
-    let ours: Vec<(str, str)> = [(new.clone(), "n1")]
-    let theirs: Vec<(str, str)> = [(commit_named(3), "t1"), (commit_named(3), "n1")]
-    let all: Vec<((str, str), str)> = []
-    for o in old { all.push((o.clone(), "old")) }
-    for o in ours { all.push((o.clone(), "ours")) }
-    for o in theirs { all.push((o.clone(), "theirs")) }
-    for confirmed in [true, false] {
-        r.context.upload = if confirmed { .Some(std.json.decode<Deployments>("{\"deployments\":{\"web\":\"n1\",\"api\":\"n1\"}}")?) } else { .None }
-        for web in all { for api in all {
-            let found = r.what_is_live(std.json.decode<Live>(web_and_api(web.0, api.0))?)
-            let names = [n.clone() for n in ["api", "web"] if (if n == "api" { api.1 } else { web.1 }) == "theirs"]
-            match found {
-                .Foreign { services } => assert [f.0.clone() for f in services] == names && !names.is_empty(),
-                .Back { .. } => assert web.1 == "old" && api.1 == "old",
-                .Ours => assert names.is_empty() && !(web.1 == "old" && api.1 == "old"),
+    // One service had the released commit before, too: for it only the settings change.
+    for before in [BEFORE.clone(), new.clone()] {
+        r.context.rollback_point = .Some(std.json.decode<Live>(web_and_api((before.clone(), "w0"), (BEFORE, "a0")))?)
+        for confirmed in [true, false] {
+            r.context.upload = if confirmed { .Some(std.json.decode<Deployments>("{\"deployments\":{\"web\":\"n1\",\"api\":\"n1\"}}")?) } else { .None }
+            for going_back in [true, false] {
+                r.context.do_issued = if going_back { .Some(Issues { rollback: .Some(.Count { count: 1 }) }) } else { .None }
+                for web in [(before.clone(), "w0", false), (before.clone(), "x", !going_back && (confirmed || before != new)), (new.clone(), "n1", false), (new.clone(), "x", confirmed && !(going_back && before == new)), (commit_named(3), "w0", true), (commit_named(3), "n1", true)] {
+                    for api in [(BEFORE.clone(), "a0", false), (BEFORE.clone(), "x", !going_back), (new.clone(), "n1", false), (commit_named(3), "n1", true)] {
+                        let found = r.foreign_in(std.json.decode<Live>(web_and_api((web.0.clone(), web.1.clone()), (api.0.clone(), api.1.clone())))?)
+                        let wanted: Vec<str> = []
+                        if api.2 { wanted.push("api") }
+                        if web.2 { wanted.push("web") }
+                        assert "${web.0[0..1]} ${web.1}, ${api.0[0..1]} ${api.1}, $confirmed $going_back: ${[f.0.clone() for f in found]}" == "${web.0[0..1]} ${web.1}, ${api.0[0..1]} ${api.1}, $confirmed $going_back: $wanted"
+                    }
+                }
             }
-        } }
-        // Our commit under a deployment that is not ours: somebody deployed it again, as far as anybody can know.
-        let again = r.what_is_live(std.json.decode<Live>(web_and_api((new.clone(), "x"), (BEFORE, "a0")))?)
-        assert if confirmed { again is .Foreign { .. } } else { again is .Ours }
+        }
         // One that is gone was not replaced by anybody.
-        assert r.what_is_live(std.json.decode<Live>("{\"services\":{${service_text("web", (BEFORE, "w0"))}}}")?) is .Ours
+        assert r.foreign_in(std.json.decode<Live>("{\"services\":{${service_text("web", (before.clone(), "w0"))}}}")?).is_empty()
+    }
+}
+
+/// How a rollback of one service reads off what is live.
+priv fn read_off(r: Record, live: str) -> str fails { std.json.Bad } {
+    match r.taken_back(std.json.decode<Live>("{\"services\":{$live}}")?) {
+        .Back { notes } => if notes.is_empty() { "back" } else { "back: ${std.text.join(notes, "; ")}" },
+        .Not { services } => "not: ${std.text.join(services, ", ")}",
+    }
+}
+
+test "a release is taken back only if read_live says so, by commit and by deployment" {
+    let new = commit_named(1)
+    let r = a_record("rel_00000000-0000-4000-8000-00000000000e")
+    r.context.upload = .Some(std.json.decode<Deployments>("{\"deployments\":{\"web\":\"n1\",\"extra\":\"n2\"}}")?)
+    for c in [
+        (BEFORE.clone(), BEFORE.clone(), "w0", "back"), (BEFORE.clone(), new.clone(), "n1", "not: web=$new (n1)"), (BEFORE.clone(), new.clone(), "x", "not: web=$new (x)"), (BEFORE.clone(), commit_named(3), "w0", "not: web=${commit_named(3)} (w0)")
+        (BEFORE.clone(), BEFORE.clone(), "w9", "back: web is back at its commit, as a new deployment: w9")
+        // The same commit before and after: only the deployment can tell, and a third one cannot.
+        (new.clone(), new.clone(), "w0", "back"), (new.clone(), new.clone(), "n1", "not: web=$new (n1)")
+        (new.clone(), new.clone(), "w9", "back: web runs w9, which is not what was live before (w0). It is the same commit, so nobody can tell from read_live whether it has the settings from before")
+    ] {
+        r.context.rollback_point = .Some(std.json.decode<Live>("{\"services\":{${service_text("web", (c.0.clone(), "w0"))}}}")?)
+        assert read_off(r, service_text("web", (c.1.clone(), c.2.clone())))? == c.3
+    }
+    // A provider that has one name for all deployments, one service that is gone, and one that was not there before.
+    r.context.rollback_point = .Some(std.json.decode<Live>("{\"services\":{${service_text("web", (new.clone(), "n1"))}}}")?)
+    assert read_off(r, service_text("web", (new.clone(), "n1")))?.starts_with("back: web runs n1, which read_live names for the time before this release and after it.")
+    r.context.rollback_point = .Some(std.json.decode<Live>("{\"services\":{${service_text("web", (BEFORE, "w0"))}}}")?)
+    assert read_off(r, "")? == "not: web=missing"
+    assert read_off(r, "${service_text("web", (BEFORE, "w0"))},${service_text("extra", (new.clone(), "n2"))}")? == "back: extra, which this release introduced, is still live"
+    assert read_off(r, "${service_text("web", (BEFORE, "w0"))},${service_text("extra", (new, "x"))}")? == "back"
+}
+
+/// Ships twice from one commit, as for a change of settings. Answers the two releases.
+fn ship_settings() -> (str, str) needs { World } {
+    let first = command(["ship"]).output.release ?? ""
+    std.sys.Clock.TestControl.advance(std.time.seconds(30))
+    (first, command(["ship"]).output.release ?? "")
+}
+
+test "a change of settings only is released and taken back by its deployment" {
+    for how in ["verify", "rollback"] {
+        provide { World } {
+            set_up()?
+            let (first, second) = ship_settings()
+            assert first != second && Acme.look().live == second
+            if how == "verify" { Acme.set("unhealthy") }
+            let writes = Acme.look().writes.len()
+            let a = command([how.clone(), second])
+            assert a.code == if how == "verify" { 2 } else { 0 } && a.output.state == "rolledBack"
+            assert Acme.look().live == first && Acme.look().writes.len() == writes + 1
+        }
+    }
+    // The step says that it is done, and the version that failed is still live. That is said when the time for it
+    // is up, and a provider that only takes a while is waited for.
+    for c in [("lies", 4u8, "rollbackFailed"), ("shows it back late", 0, "rolledBack")] {
+        provide { World } {
+            set_up()?
+            allow("\"rollback\":9")?
+            let (first, second) = ship_settings()
+            Acme.set(c.0)
+            let from = Moment.now().ms
+            let a = command(["rollback", second.clone()])
+            assert "${a.code} ${a.output.state}" == "${c.1} ${c.2}"
+            let spent = Moment.now().ms - from
+            if c.1 == 0 { assert spent >= 5000 && Acme.look().live == first } else {
+                assert a.output.reason == .Some("still-live-after-rollback: web=${commit_named(1)} ($second)") && a.output.next == .Some("release resume $second")
+                assert spent == 9000 && Acme.look().live == second && Acme.look().writes.len() == 4
+                // Its check still says that nothing is left to do, so nothing can be done but to mend it.
+                Acme.set("is honest")
+                assert command(["resume", second]).code == 4
+            }
+        }
+    }
+    // The write and the look after it share one limit. If the write takes all of it, the next command looks.
+    provide { World } {
+        set_up()?
+        allow("\"rollback\":60")?
+        let (first, second) = ship_settings()
+        Acme.set("slow to check")
+        let from = Moment.now().ms
+        let a = command(["rollback", second.clone()])
+        assert a.code == 75 && a.output.state == "rollbackFailed" && a.output.reason == .Some("rollback-deadline-expired") && Moment.now().ms - from == 60_000
+        assert command(["resume", second]).output.state == "rolledBack" && Acme.look().live == first && Acme.look().writes.len() == 4
+    }
+    // Nobody answers after the write: it is not called back, and the command to run asks again.
+    provide { World } {
+        set_up()?
+        allow("\"rollback\":9")?
+        let (first, second) = ship_settings()
+        Acme.set("is not heard after going back")
+        provide { std.sys.Stdio.Capture } {
+            let a = command(["rollback", second.clone()])
+            assert a.code == 75 && a.output.state == "rollbackFailed" && a.output.reason == .Some("live-state-unreadable") && a.output.next == .Some("release resume $second")
+            assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("release: the rollback step says that it is done, but read_live gives no answer. So nobody knows what is live now.")
+        }
+        Acme.set("is heard again")
+        assert command(["resume", second]).output.state == "rolledBack" && Acme.look().live == first && Acme.look().writes.len() == 4
+    }
+    // A step that waits at promotion until its upload is live is not told of the upload here. It says what is live.
+    provide { World } {
+        set_up()?
+        let (first, second) = ship_settings()
+        Acme.set("waits for its upload")
+        assert command(["rollback", second]).output.state == "rolledBack" && Acme.look().live == first
+    }
+    // A provider that has one name for every deployment: the release goes on, and says what nobody can know.
+    provide { World } {
+        set_up()?
+        Acme.set("the first commit again")
+        Acme.set("says live ${services(commit_named(1), "the-only-name")}")
+        Acme.set("uploads as the-only-name")
+        provide { std.sys.Stdio.Capture } {
+            assert command(["ship"]).output.state == "live"
+            assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("release: read_live names the-only-name for web, as before the upload. So nobody can tell from it whether the new version is live.")
+        }
+    }
+    // An upload that nobody confirmed may have put there what is live now, or somebody else did.
+    provide { World } {
+        set_up()?
+        let _ = ship_settings()
+        Acme.set("upload fails")
+        std.sys.Clock.TestControl.advance(std.time.seconds(30))
+        let third = command(["ship"])
+        assert third.code == 1
+        provide { std.sys.Stdio.Capture } {
+            assert command(["rollback", third.output.release ?? ""]).output.state == "rolledBack"
+            assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("Its upload was never confirmed, so nobody can tell whether that is its own deployment.")
+        }
+    }
+    // It deploys again to go back: nobody can know from outside that these are the old settings.
+    provide { World } {
+        set_up()?
+        let (first, second) = ship_settings()
+        Acme.set("redeploys")
+        provide { std.sys.Stdio.Capture } {
+            assert command(["rollback", second]).output.state == "rolledBack" && Acme.look().live == "again"
+            assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("release: web runs again, which is not what was live before ($first). It is the same commit, so nobody can tell")
+        }
     }
 }
 
@@ -1615,6 +2002,35 @@ test "no number of seconds is too large to wait, or for a rehearsal to last" {
             let _ = command(["rehearse"])
             std.sys.Clock.TestControl.advance(std.time.seconds(3600))
             assert command(["ship"]).output.state == "live" && count_calls("verify read") == c.1
+        }
+    }
+}
+
+test "a listed value that somebody typed into the instruction is hidden in the record and the log" {
+    provide { World } {
+        set_up()?
+        std.sys.write_text("$FOLDER/deploy.json", DEPLOY.replace("\"runs_in\"", "\"pass_env\":[\"TOKEN\"],\"runs_in\""))?
+        std.sys.Env.TestControl.set("TOKEN", "MADEUPkey7Zq81xWv")
+        provide { std.sys.Stdio.Capture } {
+            assert command(["ship", "--instruction-ref", "issue 7, MADEUPkey7Zq81xWv", "--instruction-at", "1970-01-01T00:00:00Z"]).output.state == "live"
+            assert !std.sys.Stdio.CaptureControl.stderr_text()?.contains("MADEUP")
+        }
+        assert saved(saved_id() ?? "")?.context.instruction_ref == .Some("issue 7, [redacted]")
+    }
+}
+
+test "a setting that nobody reads is named by every command that runs steps, and stops none" {
+    provide { World } {
+        set_up()?
+        for block in ["\"pass_envs\":[],", ""] {
+            std.sys.write_text("$FOLDER/deploy.json", DEPLOY.replace("\"runs_in\"", "$block\"runs_in\""))?
+            for words in [["plan"], ["ship"], ["status"]] {
+                provide { std.sys.Stdio.Capture } {
+                    assert command([w.clone() for w in words]).code == 0
+                    let told = std.sys.Stdio.CaptureControl.stderr_text()?.contains("release: deploy.json has settings that mean nothing here and are ignored: release.pass_envs\n")
+                    assert told == (!block.is_empty() && words[0] != "status")
+                }
+            }
         }
     }
 }

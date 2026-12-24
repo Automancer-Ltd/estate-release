@@ -94,6 +94,7 @@ test "names that are the same once they are cleaned are numbered, and none is lo
     for c in [
         ("{\"plainSecretValue99\":1,\"otherSecretValue1\":2}", "{\"[redacted] 2\":1,\"[redacted]\":2}"), ("{\"otherSecretValue1\"\n:2,\"plainSecretValue99\"\t:1}", "{\"[redacted]\":2,\"[redacted] 2\"\t:1}")
         ("{\"e\":{\"[redacted]\":1,\"plainSecretValue99\":2}}", "{\"e\":{\"[redacted]\":1,\"[redacted] 2\":2}}"), ("{\"plainSecretValue99\":1,\"plainSecretValue99\":2}", "{\"[redacted]\":1,\"[redacted]\":2}")
+        ("{\"e\":{\"[redacted]\":1,\"[redacted] 2\":2,\"plainSecretValue99\":3}}", "{\"e\":{\"[redacted]\":1,\"[redacted] 2\":2,\"[redacted] 3\":3}}")
         // The same name in two objects, and the same text twice.
         ("{\"[redacted]\":1,\"x\":{\"plainSecretValue99\":2}}", "{\"[redacted]\":1,\"x\":{\"[redacted]\":2}}"), ("{\"x\":\"plainSecretValue99\",\"y\":[\"plainSecretValue99\"],\"z\":0}", "{\"x\":\"[redacted]\",\"y\":[\"[redacted]\"],\"z\":0}")
         // A listed value that is itself a piece of JSON does not take the answer apart.
@@ -139,6 +140,12 @@ test "what an artifact is found by keeps its ordinary words, and gets no label t
     assert said.hear(line, r).said.object() == .Some("{\"done\":true,\"evidence\":{\"digest\":\"sha256:web-artifact\",\"location\":\"./web-artifact/[redacted]\",\"note\":\"./[redacted]\"}}")
     // A plan's hash is compared: another one is another plan.
     assert said.hear("{\"done\":true,\"evidence\":{\"hash\":\"MADEUPtok3nZq81xWv\"}}", r).said.object() == .Some("{\"done\":true,\"evidence\":{\"hash\":\"[redacted] FILE.TOKEN\"}}")
+}
+
+test "a credential that looks like a commit is hidden everywhere but where a commit stands" {
+    let token = std.text.repeat("01ab", 10)
+    let r = release.Redactor.new([("A", token.clone())])
+    assert said.hear("{\"note\":\"$token\",\"restored\":{\"web\":\"$token\"},\"x\":{\"commit\":\"$token\",\"web\":\"$token\"},\"y\":[\"$token\"]}", r).said.object() == .Some("{\"note\":\"[redacted]\",\"restored\":{\"web\":\"$token\"},\"x\":{\"commit\":\"$token\",\"web\":\"[redacted]\"},\"y\":[\"[redacted]\"]}")
 }
 
 test "an answer is taken as deep as a record can hold it, and not one level deeper" {

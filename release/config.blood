@@ -85,7 +85,7 @@ priv fn within(n: u64, low: u64, high: u64) -> bool { n >= low && n <= high }
 
 pub fn Config.waits(c: Config) -> StepWaits { c.step_wait_seconds ?? StepWaits {} }
 
-pub fn Config.patience(c: Config) -> Patience { Patience { settle: c.write_settle_ms.to_i64(), grace: 5000 } }
+pub fn Config.patience(c: Config) -> Patience { Patience { settle: c.write_settle_ms.to_i64(), grace: GRACE_MS.to_i64() } }
 
 priv fn Config.is_valid(c: Config) -> bool {
     let waits = c.waits()
@@ -148,6 +148,42 @@ pub fn Deploy.parse(text: str) -> Option<Deploy> {
         for c in all.values_view() { if !c.is_valid() { return .None } }
     } else if d.release is .None { return .None }
     .Some(d)
+}
+
+/// The keys of [[Config]], as `deploy.json` has them, and of its two inner objects.
+priv const KEYS: [str; 15] = [
+    "machine", "route", "runs_in", "verify_minutes", "rehearsal_max_age_seconds", "notify", "detach", "step_timeout_seconds", "step_wait_seconds", "write_settle_ms"
+    "write_attempt_limit", "retry_delay_ms", "pass_env", "pass_env_prefixes", "steps"
+]
+priv const WAIT_KEYS: [str; 4] = ["migrate", "upload", "promoting", "rollback"]
+priv const STEP_KEYS: [str; 7] = ["identify", "plan", "migrate", "upload", "read_live", "verify", "rollback"]
+
+/// The settings that mean nothing, each by its way through `deploy.json`. They have never been refused, and
+/// a project that has one today must still be able to release. But a setting that is misspelled does not do
+/// what its author thinks, so somebody has to say it.
+pub fn unknown_settings(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let whole: Option<std.json.Value> = try { std.json.Value.parse(text)? }
+    let .Some(.Object { keys: names, values: blocks }) = whole else { return found }
+    for n in 0..names.len() {
+        if names.get(n) == "release" { unknown_in(blocks.get(n), "release", mut found) }
+        if names.get(n) == "environments" && blocks.get(n) is .Object { keys, values } {
+            for i in 0..keys.len() { unknown_in(values.get(i), "environments.${keys.get(i)}", mut found) }
+        }
+    }
+    found
+}
+
+priv fn unknown_in(block: std.json.Value, at: str, mut found: Vec<str>) {
+    let .Object { keys, values } = block else { return }
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        let inner: Vec<str> = match key { "steps" => [k.clone() for k in STEP_KEYS], "step_wait_seconds" => [k.clone() for k in WAIT_KEYS], _ => [] }
+        if !KEYS.any({ k => k == key }) { found.push("$at.$key"); continue }
+        if values.get(i) is .Object { keys: names, .. } && !inner.is_empty() {
+            for n in 0..names.len() { if !inner.contains(names.get(n)) { found.push("$at.$key.${names.get(n)}") } }
+        }
+    }
 }
 
 pub struct Chosen { pub env: str, pub config: Config }

@@ -15,6 +15,8 @@ pub service Keep default keep.Live {
     /// Keeps every file that this program was started with from its own children. The caller may
     /// have left anything open, and a step has no business with it.
     fn keep_files_back() {}
+    /// From now on, what this program writes to its two outputs goes into `fd`.
+    fn speak_into(fd: i32) {}
     /// Whether the children started next inherit `fd`.
     fn share(fd: i32, with_children: bool);
     /// Every other process that carries the call's mark or has its lock file open. Processes of
@@ -50,6 +52,7 @@ pub extern service C {
     fn bind(fd: i32, @ptr address: [u8], len: u32) -> i32 fails { std.os.Errno } = "bind";
     fn prctl(option: i32, ...arg: u64) -> i32 fails { std.os.Errno } = "prctl";
     fn kill(pid: i32, number: i32) -> i32 = "kill";
+    fn dup2(from: i32, to: i32) -> i32 = "dup2";
 }
 
 priv const SIGKILL: i32 = 9
@@ -80,6 +83,7 @@ pub layer Live: Keep needs { std.sys.Fs, std.sys.Process, std.sys.Clock, C, std.
             if fd > 2 { let _ = std.os.Libc.fcntl(fd.to_i32(), std.os.F_SETFD, std.os.FD_CLOEXEC) ?? 0 }
         }
     }
+    fn speak_into(fd: i32) { for to in [1i32, 2] { let _ = C.dup2(fd, to) } }
     fn share(fd: i32, with_children: bool) {
         let flags = if with_children { 0 } else { std.os.FD_CLOEXEC }
         let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, flags) ?? 0

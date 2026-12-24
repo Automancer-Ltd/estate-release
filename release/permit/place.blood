@@ -64,9 +64,9 @@ priv fn basis_of(r: release.Record) -> Basis fails { Inconsistent } {
 pub fn place_of(r: release.Record) -> Place fails { Inconsistent } {
     let stage = stage_of(r)?
     let c = r.context
-    let migrating = r.issue(.Migrate) is .Some(_)
-    let uploading = r.issue(.Upload) is .Some(_)
-    let returning = r.issue(.Rollback) is .Some(_)
+    let migrating = r.has_issued(.Migrate)
+    let uploading = r.has_issued(.Upload)
+    let returning = r.has_issued(.Rollback)
     if stage < .Returning && returning { fail Inconsistent { why: "a rollback that was saved too early" } }
     if stage < .Uploading && uploading { fail Inconsistent { why: "an upload that was saved too early" } }
     if stage is .Preparing && migrating { fail Inconsistent { why: "a migration that was saved too early" } }

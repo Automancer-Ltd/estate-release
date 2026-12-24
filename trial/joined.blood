@@ -2,6 +2,7 @@
 /// shows in a release that goes well, so each has a trial here that fails when the rule is not used.
 namespace trial
 
+@derive(Copy)
 pub enum Rule {
     /// The approval is gone between `check` and the first `do`.
     Approval
@@ -36,6 +37,13 @@ priv fn Project.ship_and_meanwhile(p: Project, change: str) -> Ran needs { Outsi
     p.run_with(["/bin/sh", "./meanwhile", p.program[0].clone()], [], Map.new())
 }
 
+/// Ships, which has to go well, and answers the release.
+priv fn Project.shipped(p: Project) -> str needs { Outside } fails { std.sys.IoError } {
+    let ran = p.run(["ship"], Map.new())
+    if ran.code != 0 || text_of(ran.line, "state") != "live" { fail std.sys.IoError { kind: .Other { code: 0 }, path: "a ship that ended with ${ran.code}: ${ran.line}" } }
+    text_of(ran.line, "release")
+}
+
 priv fn Project.wrote_nothing(p: Project) -> Option<str> needs { std.sys.Fs } {
     let writes = p.lines("writes.log")
     if writes.is_empty() { .None } else { .Some("it wrote: ${std.text.join(writes, ", ")}") }
@@ -62,9 +70,9 @@ priv fn part(text: str, before: str) -> str {
 
 priv fn out_of_order(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     let old = p.git(["rev-parse", "HEAD"])
-    let first = text_of(p.run(["ship"], Map.new()).line, "release")
+    let first = p.shipped()?
     let new = p.commit()
-    let second = text_of(p.run(["ship"], Map.new()).line, "release")
+    let second = p.shipped()?
     // As if the clock had gone back between the two, and an older version had saved them, without numbers.
     let at = "\"writeStartedAt\":\""
     for id in [first.clone(), second.clone()] {
@@ -81,12 +89,12 @@ priv fn out_of_order(p: Project) -> Option<str> needs { Outside } fails { std.sy
     if refused.code != 10 || text_of(refused.line, "reason") != "release-superseded" { return .Some("the first: ${refused.line}") }
     p.git(["checkout", "--quiet", "--detach", new])
     let back = p.run(["rollback"], Map.new())
-    if text_of(back.line, "state") != "rolledBack" || text_of(back.line, "release") != second { return .Some("the second: ${back.line}") }
+    if back.code != 0 || text_of(back.line, "state") != "rolledBack" || text_of(back.line, "release") != second { return .Some("the second: ${back.line}") }
     .None
 }
 
 priv fn elsewhere(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
-    let _ = p.run(["ship"], Map.new())
+    let _ = p.shipped()?
     let writes = p.lines("writes.log")
     let theirs = std.text.repeat("b", 40)
     p.controls("{\"live_commit\":\"$theirs\"}")?
@@ -97,7 +105,7 @@ priv fn elsewhere(p: Project) -> Option<str> needs { Outside } fails { std.sys.I
     let named = text_of(held.line, "next").split("To take it away all the same: release ")
     if named.len() != 2 { return .Some("no command in ${held.line}") }
     let taken = p.run(named[1].split(" "), Map.new())
-    if text_of(taken.line, "state") == "rolledBack" && p.lines("writes.log").len() == 3 { .None } else { .Some("${named[1]}: ${taken.line}") }
+    if taken.code == 0 && text_of(taken.line, "state") == "rolledBack" && p.lines("writes.log").len() == 3 { .None } else { .Some("${named[1]}: ${taken.line}") }
 }
 
 /// What v1.3.12 does not have, or answers less well.
@@ -121,7 +129,7 @@ priv fn only_here(p: Project) -> Option<str> needs { Outside } fails { std.sys.I
     if no_day.code != 10 || text_of(no_day.line, "reason") != "invalid-arguments" { return .Some("30 February: ${no_day.line}") }
 
     // A record that cannot be true: it failed, but in no phase.
-    let id = text_of(p.run(["ship"], Map.new()).line, "release")
+    let id = p.shipped()?
     let path = "${p.dir}/.release-records/$id.json"
     let calls = p.lines("calls.jsonl").len()
     std.sys.write_text(path, (std.sys.Fs.read_text(path) ?? "").replace("\"state\":\"live\"", "\"state\":\"failed\""))?
@@ -163,12 +171,15 @@ priv fn Project.tries(p: Project) -> u64 needs { std.sys.Fs } { [l.len() for l i
 pub fn Project.copied_to(p: Project, dir: str) -> Project needs { Outside } fails { std.sys.IoError } {
     let command = std.sys.command("cp")
     for a in ["-Rp", p.dir.clone(), dir.clone()] { std.sys.arg(mut command, a) }
-    let _ = std.sys.run_bytes(command, 1000)?
+    let copied = std.sys.run_bytes(command, 1000)?
+    if !(copied.status is .Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: dir.clone() } }
     Project { dir: dir.clone(), machine: p.machine.clone(), program: p.program.clone(), github: p.github }
 }
 
 priv fn rehearsed_elsewhere(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
-    let id = text_of(p.run(["rehearse"], Map.new()).line, "release")
+    let rehearsed = p.run(["rehearse"], Map.new())
+    if rehearsed.code != 0 || text_of(rehearsed.line, "state") != "rehearsed" { return .Some("rehearse: ${rehearsed.line}") }
+    let id = text_of(rehearsed.line, "release")
     let tried = p.tries()
     let here = part(std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "", "\"rehearsedOn\":\"")
     if tried == 0 || here != p.here()? { return .Some("tried $tried times on $here, not on ${p.here()?}") }

@@ -36,10 +36,11 @@ pub fn bodies_in(text: str) -> Vec<Body> {
     let bodies: Vec<Body> = []
     let blocks = text.replace("\\r", "\n").replace("\\n", "\n").split("-----BEGIN ")
     for i in 1..blocks.len() {
+        // The body stands between the end of this line and the next dashes.
         let after = blocks[i].split("-----")
-        if after.len() < 2 { continue }
+        let body = if after.len() > 1 { after[1].clone() } else { "" }
         let letters: Vec<u8> = []
-        for line in after[1].lines() {
+        for line in body.lines() {
             // `Proc-Type: 4,ENCRYPTED` and the like.
             if line.contains(":") { continue }
             for c in std.bytes.of_str(line) { if is_letter(c) { letters.push(c) } }
@@ -64,17 +65,11 @@ priv fn Body.of(move letters: Vec<u8>) -> Body {
 @derive(Copy)
 priv struct Part { end: u64, count: u64, open: bool }
 
-/// What may stand between two pieces of a body: blanks, line breaks, also as `\n`, and what puts lines
-/// into a list.
+/// What may stand between two pieces of a body: blanks, line breaks, and what puts lines into a list. A break
+/// that is written as `\n` is one by the time this is asked, because the text is read through its escapes.
 priv fn past_breaks(bytes: [u8], from: u64) -> u64 {
     let i = from
-    while i < bytes.len() {
-        let c = bytes[i]
-        if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '"' || c == '\'' || c == ',' { i += 1; continue }
-        if c != '\\' { return i }
-        while i < bytes.len() && bytes[i] == '\\' { i += 1 }
-        if i < bytes.len() && (bytes[i] == 'n' || bytes[i] == 'r' || bytes[i] == 't') { i += 1 }
-    }
+    while i < bytes.len() && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\n' || bytes[i] == '\r' || bytes[i] == '"' || bytes[i] == '\'' || bytes[i] == ',') { i += 1 }
     i
 }
 

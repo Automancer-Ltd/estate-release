@@ -36,7 +36,7 @@ pub enum Last {
 pub struct Began { pub id: str, pub at: Option<Moment>, pub seq: Option<u64> }
 
 /// Whether the release got as far as its writing phases.
-pub fn Record.began(r: Record) -> bool { r.context.write_started_at is .Some(_) || r.has_issued() }
+pub fn Record.began(r: Record) -> bool { r.context.write_started_at is .Some(_) || r.has_issued_any() }
 
 pub fn Began.of(r: Record) -> Began { Began { id: r.id.clone(), at: r.context.write_started_at, seq: r.context.write_seq } }
 

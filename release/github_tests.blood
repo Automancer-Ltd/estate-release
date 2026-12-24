@@ -41,10 +41,10 @@ priv fn why_no_tags() -> Option<Unfetched> needs { http.Client } {
 }
 
 /// Every way of not getting something, how it is told, and whether to ask again.
-priv const ANSWERS: [(u16, str, bool); 9] = [
+priv const ANSWERS: [(u16, str, bool); 11] = [
     (404, "GitHub has no THING (status 404)", false), (401, "GitHub did not give THING (status 401): the token may not read it", false)
     (403, "GitHub did not give THING (status 403): the token may not read it", false), (410, "GitHub did not give THING (status 410)", false), (429, "GitHub did not give THING (status 429)", true)
-    (500, "GitHub did not give THING (status 500)", true), (502, "GitHub did not give THING (status 502)", true), (503, "GitHub did not give THING (status 503)", true), (304, "GitHub did not give THING (status 304)", false)
+    (500, "GitHub did not give THING (status 500)", true), (502, "GitHub did not give THING (status 502)", true), (503, "GitHub did not give THING (status 503)", true), (304, "GitHub did not give THING (status 304)", false), (300, "GitHub did not give THING (status 300)", false), (499, "GitHub did not give THING (status 499)", false)
 ]
 
 test "GitHub has none, will not say, and could not be asked are three answers, and nobody is sent a token for a public file" {
@@ -105,7 +105,7 @@ priv fn order_file(ids: Vec<str>) -> (str, str) { (writers_name(ROUTE), std.json
 
 /// Answers from the same made-up GitHub as everything else, which also keeps what it was asked.
 layer Api.Stubbed: Api needs { http.Client } {
-    fn get(url: str, token: Option<str>) -> Got fails { Unfetched } {
+    fn get(url: str, token: Option<str>, _seconds: u64) -> Got fails { Unfetched } {
         let request = http.ClientRequest.get(url)
         if token is .Some(t) { request = request.with_bearer(t) catch { _ => fail Unfetched.NoAnswer { why: "token" } } }
         let answer = http.Client.execute(request) catch { _ => fail Unfetched.NoAnswer { why: "nobody there" } }
@@ -157,6 +157,55 @@ test "each way that a list of journals can fail is told apart, and waited for on
     }
 }
 
+/// A GitHub that answers with one full page after another, each `after` so many seconds. After 55 it says
+/// that it cannot, and with more than it is given it says nothing.
+layer Api.Slow(after: u64): Api needs { std.sys.Clock } {
+    fn get(_url: str, _token: Option<str>, seconds: u64) -> Got fails { Unfetched } {
+        std.sys.Clock.sleep(std.time.seconds(std.num.min(after, seconds).to_i64()))
+        if after > seconds || after == 55 { fail Unfetched.NoAnswer { why: "after $seconds s" } }
+        let one = "{\"id\":1,\"name\":\"logs\",\"created_at\":\"2026-01-01T00:00:00Z\"}"
+        Got { status: 200, next: "", body: [b for b in std.bytes.of_str("{\"artifacts\":[${std.text.join([one.clone() for _ in 0u64..100], ",")}]}")] }
+    }
+}
+
+test "what is a tag, a full page, an answer and a redirect is told at its edges" {
+    let short = A[0..39].clone()
+    let all = tags_in("$A refs/tags/v3.0.0\n$short refs/tags/v4.0.0\n0$A refs/tags/v5.0.0\n")
+    assert all.len() == 2 && all.contains(("v3.0.0", A)) && all.contains(("v5.0.0", A))
+    // Only a page of 100 can have another one after it.
+    for c in [(99u64, 6u64), (100, 12)] {
+        let listing = [listed(i, "logs", 1, false) for i in 1..c.0 + 1]
+        provide { Job, Api.Stubbed, http.Client.Stub(github_of([page(1, listing), page(2, [])])) } { assert restoring(asking("verify", .Some(ID1), "8")).1 == c.1 }
+    }
+    let other = "https://files.example/x"
+    let to = http.ClientHeaders.new()
+    to.set("Location", other)?
+    // A status, how it is read, and how often anybody is asked.
+    for c in [(299u16, 1u64), (300, 2), (399, 2), (400, 1)] {
+        let first = http.StubRoute { method: .Some(.Get), matcher: .Url { url: "https://api.github.com/x" }, reply: .Ok { status: c.0, headers: to.clone(), body: [b for b in std.bytes.of_str("first")] } }
+        let second = http.StubRoute { method: .Some(.Get), matcher: .Url { url: other.clone() }, reply: .Ok { status: 200, body: [b for b in std.bytes.of_str("second")] } }
+        provide { Job, Api.Stubbed, http.Client.Stub(github_of([first, second])) } {
+            let got = std.text.from_utf8_lossy(ask_api("x", .None, 100_000_000_000) ?? [])
+            assert "${c.0} $got ${http.ClientStubCtrl.request_count()}" == "${c.0} ${match c.0 { 299 => "first", 400 => "", _ => "second" }} ${c.1}"
+        }
+    }
+}
+
+test "taking a journal over ends after five minutes, however many answers are slow" {
+    // Five times 55 seconds and the pauses between them are 290, and the next pause would end after 300.
+    for c in [(1000u64, 300_000u64), (50, 300_000), (55, 290_000)] {
+        provide { Job, Api.Slow(c.0) } {
+            let from = Moment.now()
+            let came = asking("verify", .Some(ID1), "8").restore()
+            let spent = Moment.now().after(from)
+            // The last question gets what is left, and no more. A pause that would end too late is not made.
+            assert came is .Failed { .. } && spent == c.1
+            // No single answer gets more than a minute.
+            assert c.0 == 50 || std.sys.Stdio.CaptureControl.stderr_text()?.contains("after 60 s")
+        }
+    }
+}
+
 test "the token stays with GitHub when an artifact is handed out from another host" {
     let r = at_save(ID1, .Live, 5)
     let to = http.ClientHeaders.new()
@@ -173,7 +222,7 @@ test "the token stays with GitHub when an artifact is handed out from another ho
 }
 
 priv fn why_not(url: str, token: Option<str>) -> Option<Unfetched> needs { Api } {
-    let _ = Api.get(url, token) catch { u => return .Some(u) }
+    let _ = Api.get(url, token, 60) catch { u => return .Some(u) }
     .None
 }
 
@@ -188,11 +237,11 @@ test "curl is given the address and the token on its standard input only, and no
         stand_in(at, "curl", CURL)?
         provide { Api.Curl("$at/curl") } {
             std.sys.write_text("$at/curl.does", "printf 'a body'; printf '\\nestate-release-report 302 https://files.example/x?sig=1' >&2")?
-            let a = Api.get("https://api.github.com/x?page=1", .Some("ghs_token.with-odd_characters~+/="))?
+            let a = Api.get("https://api.github.com/x?page=1", .Some("ghs_token.with-odd_characters~+/="), 37)?
             assert a.status == 302 && a.next == "https://files.example/x?sig=1" && std.text.from_utf8_lossy(a.body) == "a body"
             assert std.sys.Fs.read_text("$at/curl.args")? == "-q\n--config\n-\n"
-            assert std.sys.Fs.read_text("$at/curl.stdin")? == "url = \"https://api.github.com/x?page=1\"\nproto = \"=https\"\nsilent\nshow-error\nconnect-timeout = 10\nmax-time = 60\nmax-filesize = 64000000\nuser-agent = \"estate-release\"\noutput = \"-\"\nwrite-out = \"%{stderr}\\nestate-release-report %{http_code} %{redirect_url}\"\nheader = \"Authorization: Bearer ghs_token.with-odd_characters~+/=\"\n"
-            let _ = Api.get("https://api.github.com/x", .None)?
+            assert std.sys.Fs.read_text("$at/curl.stdin")? == "url = \"https://api.github.com/x?page=1\"\nproto = \"=https\"\nsilent\nshow-error\nconnect-timeout = 10\nmax-time = 37\nmax-filesize = 64000000\nuser-agent = \"estate-release\"\noutput = \"-\"\nwrite-out = \"%{stderr}\\nestate-release-report %{http_code} %{redirect_url}\"\nheader = \"Authorization: Bearer ghs_token.with-odd_characters~+/=\"\n"
+            let _ = Api.get("https://api.github.com/x", .None, 60)?
             assert !std.sys.Fs.read_text("$at/curl.stdin")?.contains("Authorization")
             for c in [
                 ("echo 'curl: (6) Could not resolve host: https://files.example/x?sig=1' >&2; exit 6", "curl ended with 6: curl: (6) Could not resolve host: https://files.example"), ("kill -9 $$$$", "curl was killed")
@@ -203,7 +252,7 @@ test "curl is given the address and the token on its standard input only, and no
                 assert told.ends_with(c.1) && !told.contains("the-token")
             }
             std.sys.Fs.remove("$at/curl.args")?
-            for bad in [("http://api.github.com/x", "t"), ("https://a/\"\nproto = \"=http", "t"), ("https://a/x", "t\"\nurl = \"https://b"), ("https://a/x", "t\\"), ("https://a/ x", "t"), ("file:///etc/passwd", "t")] {
+            for bad in [("http://api.github.com/x", "t"), ("https://a/\"\nproto = \"=http", "t"), ("https://a/x", "t\"\nurl = \"https://b"), ("https://a/x", "t\\"), ("https://a/ x", "t"), ("https://a/x", "t\u{7F}"), ("file:///etc/passwd", "t")] {
                 // It is not even started.
                 assert why_not(bad.0, .Some(bad.1.clone())) is .Some(_) && !std.sys.Fs.exists("$at/curl.args")?
             }
@@ -273,7 +322,7 @@ test "a journal that lags behind is waited for, and one state is not another's s
     ] {
         let r = at_save(ID1, c.1, 5)
         let routes: Vec<http.StubRoute> = [page(1, [listed(1, "release-record-$ID1-ship-1", 1, false)]), zipped(1, [file_of(r)])?]
-        provide { Job, Api.Stubbed, http.Client.Stub(github_of(routes.clone())) } {
+        provide { Job, Api.Stubbed, http.Client.Stub(github_of(routes)) } {
             let (came, _) = restoring(asking(c.0, .Some(ID1), "8"))
             assert "${c.0} ${c.1}: ${came is .Taken}" == "${c.0} ${c.1}: ${c.2}"
             if !c.2 { assert came == .Missing("the journal of run 7 is not the latest yet") }

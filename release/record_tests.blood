@@ -60,3 +60,9 @@ test "a moment keeps its milliseconds, whatever offset it was given in" {
     for text in ["2026-01-02T03:04:05.678Z", "1999-12-31T23:59:59.000Z", "2026-12-23T20:29:56.022Z"] { assert Moment.parse(text)?.text() == text }
     assert Moment.parse("2026-01-02T03:04:05+01:00")?.text() == "2026-01-02T02:04:05.000Z"
 }
+
+test "a commit has 40 or 64 digits, and a release ID its 40 characters" {
+    for n in 0u64..70 { assert is_commit(std.text.repeat("a", n)) == (n == 40 || n == 64) }
+    let id = "rel_00000000-0000-4000-8000-000000000001"
+    assert is_release_id(id) && !is_release_id("${id}1") && !is_release_id(id[0..39].clone()) && !is_release_id("rel-${id[4..40].clone()}")
+}

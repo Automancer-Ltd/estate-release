@@ -115,8 +115,17 @@ priv fn Session.find(s: Session, id: str) -> Record needs { std.sys.Fs } fails {
     s.journal.read(id)? ?? fail Refusal.new("release-not-found", "release status")
 }
 
+/// `deploy.json`, or nothing if it is no file or cannot be read.
+pub fn deploy_text(folder: str) -> str needs { std.sys.Fs } { std.text.from_utf8(read_plain(std.path.join(folder, "deploy.json")) ?? []) ?? "" }
+
 priv fn Session.deploy(s: Session) -> Option<Deploy> needs { std.sys.Fs } {
-    Deploy.parse(std.sys.Fs.read_text(std.path.join(s.folder, "deploy.json")) ?? "")
+    Deploy.parse(deploy_text(s.folder))
+}
+
+/// Says which settings nobody reads. Only commands that run steps ask, so that `status` stays quiet.
+priv fn Session.name_unknown_settings(s: Session) needs { std.sys.Fs, std.sys.Stdio } {
+    let unknown = unknown_settings(deploy_text(s.folder))
+    if !unknown.is_empty() { complain("release: deploy.json has settings that mean nothing here and are ignored: ${std.text.join(unknown, ", ")}\n") }
 }
 
 priv fn no_config() -> Refusal { Refusal.new("invalid-or-missing-deploy.json", "release plan") }
@@ -135,6 +144,7 @@ priv fn Session.obey(mut s: Session, mut acked: bool) -> Answered needs { Workin
     let saved: Option<Record> = if id is .Some(text) { .Some(s.find(text)?) } else { .None }
     if saved is .Some(r) && env is .Some(e) && r.env != e { fail Refusal.new("release-environment-mismatch", "release ${command.name()} ${r.id}") }
     if command is .Status { route, wait, .. } { return s.status(saved, route, wait, env)? }
+    if s.worker is .None { s.name_unknown_settings() }
     let deploy = s.deploy() ?? fail no_config()
     // A command by ID uses the environment the release was started with.
     let named: Option<str> = if saved is .Some(r) { if deploy.environments is .Some(_) { .Some(r.env.clone()) } else { .None } } else { env }
@@ -172,7 +182,7 @@ priv fn Session.status(mut s: Session, saved: Option<Record>, route: Option<str>
 priv fn Session.site(s: Session, p: Project, next: str) -> Site needs { std.sys.Env, std.sys.Fs, keep.Keep } {
     Site {
         config: p.config.clone(), journal: Journal { dir: s.journal.dir.clone(), github: s.journal.github }, checkout: s.folder.clone()
-        environment: StepEnvironment.read(p.config), here: s.here(p.config), next: next.clone()
+        environment: StepEnvironment.read(p.config), here: here_of(p.config, s.folder), next: next.clone()
     }
 }
 
@@ -180,12 +190,12 @@ priv fn Session.site(s: Session, p: Project, next: str) -> Site needs { std.sys.
 /// or with a step that has been changed since, does not count. What a step calls in turn is not
 /// looked at. Empty when the system will not say what it is, or when a step cannot be read: nobody can
 /// say then that it is still the same.
-pub fn Session.here(s: Session, c: Config) -> str needs { std.sys.Fs, keep.Keep } {
+pub fn here_of(c: Config, folder: str) -> str needs { std.sys.Fs, keep.Keep } {
     let system = keep.Keep.here()
     if system.is_empty() { return "" }
-    let parts: Vec<str> = [system, s.folder.clone()]
+    let parts: Vec<str> = [system, folder.clone()]
     for path in c.step_files() {
-        let bytes: Vec<u8> = if path.is_empty() { [] } else { std.sys.Fs.read(std.path.join(s.folder, path)) catch { std.sys.IoError { .. } => return "" } }
+        let bytes: Vec<u8> = if path.is_empty() { [] } else { read_plain(std.path.join(folder, path)) catch { std.sys.IoError { .. } => return "" } }
         parts.push("$path ${std.enc.hex_32(std.crypto.sha256(bytes))}")
     }
     std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(std.json.encode(parts))))
@@ -195,7 +205,7 @@ pub fn Session.here(s: Session, c: Config) -> str needs { std.sys.Fs, keep.Keep 
 priv fn Session.name_unreadable(s: Session, c: Config) needs { std.sys.Fs, std.sys.Stdio } {
     for path in c.step_files() {
         if path.is_empty() { continue }
-        let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(std.path.join(s.folder, path))
+        let read: Result<Vec<u8>, std.sys.IoError> = try read_plain(std.path.join(s.folder, path))
         if read is .Err(e) { complain("release: the step $path cannot be read (${e.kind}), so no earlier rehearsal counts for it, and this one will not count later.\n") }
     }
 }
@@ -206,11 +216,12 @@ pub fn Config.step_files(c: Config) -> [str; 7] {
     [p.identify.clone(), p.plan.clone(), p.migrate.clone() ?? "", p.upload.clone(), p.read_live.clone(), p.verify.clone(), p.rollback.clone()]
 }
 
-priv fn Session.fresh(s: Session, p: Project, command: Command) -> Record needs { std.sys.Random } fails { std.sys.IoError } {
+priv fn Session.fresh(s: Session, p: Project, command: Command) -> Record needs { std.sys.Random, std.sys.Env } fails { std.sys.IoError } {
     let ship = command is .Ship { .. }
     let context = Context { goal: if ship { .Ship } else { .Rehearse } }
     if command is .Ship { reference, asked_at, .. } {
-        context.instruction_ref = reference.clone()
+        // Whoever writes the workflow types it, and may have put a variable into it.
+        context.instruction_ref = if reference is .Some(said) { .Some(StepEnvironment.read(p.config).redactor().clean(said).text) } else { .None }
         context.instruction_at = .Some(asked_at.clone() ?? s.started_at.text())
     }
     Record {
@@ -273,7 +284,7 @@ pub fn Session.release(mut s: Session, command: Command, saved: Option<Record>, 
     if command is .Supersede { .. } && final.context.superseded_by is .Some(_) { code = 0 }
     if !on_github && final.state is .Live && (command is .Ship { .. } || command is .Resume { .. }) {
         let log = "${s.journal.dir}/${final.id}.verify.log"
-        s.start_child(["verify", final.id.clone()], log, p.config.detach, false)?
+        s.start_child(["verify", final.id.clone()], log, p.config, false)?
         out.verify_log = .Some(log)
     }
     Answered { code, output: out }
@@ -370,7 +381,7 @@ priv fn Session.begin(mut s: Session, command: Command, current: Option<Record>,
 /// A finished rehearsal, or a ship that only its rehearsal stopped.
 priv fn is_staged(r: Record, c: Config) -> bool {
     if r.state is .Rehearsed && has_probes(r, c) { return true }
-    r.context.goal is .Ship && !r.has_issued() && r.context.failure is .Some(f) && f.at.is_probe()
+    r.context.goal is .Ship && !r.has_issued_any() && r.context.failure is .Some(f) && f.at.is_probe()
 }
 
 priv fn has_probes(r: Record, c: Config) -> bool {
@@ -519,7 +530,7 @@ priv fn Session.tell(mut s: Session, c: Config, out: Output) needs { Working } {
     let state = State.from_name(out.state)
     let matters = out.state == "crash" || match state {
         .Some(.Failed | .Held | .RollbackFailed | .Crashed { .. }) => true,
-        .Some(.Refused) => r.has_issued(),
+        .Some(.Refused) => r.has_issued_any(),
         .Some(.Live) => r.over_ceiling,
         _ => false,
     }
@@ -562,20 +573,23 @@ priv fn Session.hand_over(mut s: Session, r: Record, p: Project) -> Answered nee
     let argv: Vec<str> = ["--release-worker", r.id.clone(), "${r.seq}"]
     for a in s.argv { if a != "--detach" { argv.push(a.clone()) } }
     let log = "${s.journal.dir}/${r.id}.run.log"
-    s.start_child(argv, log, p.config.detach, true)? ?? return s.crashed("the command that was to go on did not start; see $log")
+    s.start_child(argv, log, p.config, true)? ?? return s.crashed("the command that was to go on did not start; see $log")
 }
 
 /// Starts this program again so that it outlives the caller, and waits until it says that it is
-/// under way. `launcher` is the project's own way to do that; it must run the command it is given.
-priv fn Session.start_child(s: Session, argv: Vec<str>, log: str, launcher: Option<str>, is_worker: bool) -> Option<Answered>
+/// under way. The project's `detach` hook is its own way to do that; it must run the command it is given.
+priv fn Session.start_child(s: Session, argv: Vec<str>, log: str, c: Config, is_worker: bool) -> Option<Answered>
     needs { Working } fails { std.sys.IoError } {
     // The log may exist, but must be a plain file that only this user reads.
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(log), .ReadWriteCreateNoFollow, 0o600)?
-    let made: Result<(), std.sys.IoError> = try std.sys.set_file_mode(fd, 0o600)
+    let made: Result<(), std.sys.IoError> = try {
+        if !(std.sys.Fs.stat_fd(fd)?.kind is .File) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "$log, which is no file" } }
+        std.sys.set_file_mode(fd, 0o600)?
+    }
     std.sys.Fs.close_quiet(move fd)
     made?
-    if launcher is .Some(hook) {
-        if s.launch(.Some(hook.clone()), argv, log)? is .Some(a) { return .Some(a) }
+    if c.detach is .Some(hook) {
+        if s.launch(.Some(Hook { words: [std.path.join(s.folder, hook)], log: log.clone(), hidden: StepEnvironment.read(c).hidden }), argv, log)? is .Some(a) { return .Some(a) }
         // A worker may already hold the release, so only a check that writes nothing starts again.
         if is_worker { return .None }
         complain("release: $hook did not start the child; starting it here\n")
@@ -583,12 +597,18 @@ priv fn Session.start_child(s: Session, argv: Vec<str>, log: str, launcher: Opti
     s.launch(.None, argv, log)?
 }
 
-priv fn Session.launch(s: Session, launcher: Option<str>, argv: Vec<str>, log: str) -> Option<Answered> needs { Working } fails { std.sys.IoError } {
+priv fn Session.launch(s: Session, launcher: Option<Hook>, argv: Vec<str>, log: str) -> Option<Answered> needs { Working } fails { std.sys.IoError } {
     let ack = "${s.journal.dir}/.ack-${new_id()?}"
     let me = std.sys.Process.self_path()?
-    let command = std.sys.command(if launcher is .Some(hook) { std.path.join(s.folder, hook) } else { me.clone() })
-    if launcher is .Some(_) { std.sys.arg(mut command, me) }
-    for a in argv { std.sys.arg(mut command, a) }
+    let command = std.sys.command(me)
+    let told = ""
+    if launcher is .Some(hook) {
+        std.sys.arg(mut command, LISTEN)
+        let order = hook.clone()
+        order.words.push(me.clone())
+        for a in argv { order.words.push(a.clone()) }
+        told = std.json.encode(order)
+    } else { for a in argv { std.sys.arg(mut command, a) } }
     std.sys.in_dir(mut command, s.folder)
     let env: Vec<str> = []
     for v in std.sys.Env.vars() { if !v.0.starts_with("ESTATE_RELEASE_CHILD_") && v.0 != "RELEASE_JOURNAL_DIR" && v.0 != CHOSEN { env.push("${v.0}=${v.1}") } }
@@ -598,8 +618,12 @@ priv fn Session.launch(s: Session, launcher: Option<str>, argv: Vec<str>, log: s
     env.push("ESTATE_RELEASE_CHILD_ACK=$ack")
     command.env = .Some(env)
     let file = std.sys.Stream.File { path: log.clone(), append: true }
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: file, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: true }
+    let options = std.sys.SpawnOptions { stdin: if told.is_empty() { .Null } else { .Pipe }, stdout: file, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: true }
     let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => return .None }
+    if !told.is_empty() {
+        let _ = try child.write_all(std.bytes.of_str(told))
+        child.close_stdin()
+    }
     let answer = wait_for_ack(mut child, ack)
     let_go(move child)
     remove_quiet(ack)

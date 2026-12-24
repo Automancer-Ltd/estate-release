@@ -123,6 +123,14 @@ test "every step's write is remembered of an old release" {
     let r = a_record("rel_00000000-0000-4000-8000-000000000001")
     for step in [WritingStep.Migrate, .Upload, .Rollback] { r.set_issue(step, Issue { count: 2, at: Moment { ms: 5 }, on: .None, until: .None, ended: .None }) }
     assert ["${c.name[41..c.name.len()].clone()} ${c.confirmed}" for c in Past.of(r).calls] == ["migrate.2 true", "upload.2 false", "rollback.2 false"]
+    // Each part of when and where counts for itself.
+    r.set_issue(.Upload, Issue { count: 3, at: Moment { ms: 5 }, on: .Some("here"), until: .Some(Moment { ms: 6 }), ended: .Some(Moment { ms: 7 }), evidence: "{}" })
+    assert r.last_call(.Upload) is .Some(c) && c.count == 3 && c.made.at.ms == 5 && c.made.on == .Some("here") && c.made.until == .Some(Moment { ms: 6 }) && c.made.ended == .Some(Moment { ms: 7 })
+    // A bare count is as old as the last save, also after the next one.
+    r.updated_at = Moment { ms: 40 }
+    r.context.do_issued = .Some(Issues { rollback: .Some(.Count { count: 2 }) })
+    r.touch(Moment { ms: 90 })
+    assert r.updated_at.ms == 90 && r.last_call(.Rollback) is .Some(c) && c.count == 2 && c.made.at.ms == 40
 }
 
 test "an old record that is put into the journal later does not own the route" {
@@ -152,4 +160,29 @@ test "the order is kept under any route's name, holds the route, and forgets rec
         }
     }
     assert with_last(.Some(Writers { route: "r", order: ["gone", "here"] }), "r", [Began { id: "here", at: .None, seq: .None }], "new").order == ["here", "new"]
+}
+
+/// What this program allocates while it reads a route of 50 releases whose steps answered with `letters`.
+priv fn kept_of(letters: u64) -> (u64, u64) fails { std.sys.IoError, Unreadable } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/j")?
+        for n in 10..60 {
+            let r = a_record("rel_00000000-0000-4000-8000-0000000000$n")
+            for step in [WritingStep.Migrate, .Upload, .Rollback] { r.set_issue(step, Issue { count: 1, at: Moment { ms: 5 }, on: .Some("boot/space"), until: .None, ended: .None, evidence: "{\"data\":\"${std.text.repeat("x", letters)}\"}" }) }
+            std.sys.write_text("/j/${r.id}.json", std.json.encode(r))?
+        }
+        let route = Journal { dir: "/j", github: true }.route(a_record("rel_00000000-0000-4000-8000-000000000001").route)?
+        let from = (std.perf.heap_allocs(), std.perf.heap_bytes())
+        // A copy of all that is kept in mind shows how much that is.
+        let copy = [p.clone() for p in route]
+        let to = (std.perf.heap_allocs(), std.perf.heap_bytes())
+        if copy.len() != 50 || copy[0].calls.len() != 3 { return (0, 0) }
+        (to.0 - from.0, to.1 - from.1)
+    }
+}
+
+test "what is kept in mind of a route does not grow with what its steps once answered" {
+    let short = kept_of(8)?
+    dbg("50 releases, 150 calls: ${short.0} allocations, ${short.1} bytes")
+    assert kept_of(20_000)? == short && short.1 > 0
 }

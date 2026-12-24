@@ -199,8 +199,8 @@ priv fn Names.plain(n: Names, text: str) -> str {
 }
 
 /// Plays every scenario side by side.
-pub fn play_all(program: Vec<str>, m: Machine, only: str) -> Vec<str> needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let picked = [s.clone() for s in load()? if s.name.contains(only)]
+pub fn play_all(program: Vec<str>, m: Machine, cases: Cases) -> Vec<str> needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let picked = [s.clone() for s in load()? if cases.has(s.name)]
     in_order(std.tasks.run_workers(AT_ONCE, { w => [picked[i].play(m, i, program) for i in 0..picked.len() if i % AT_ONCE == w] }))
 }
 

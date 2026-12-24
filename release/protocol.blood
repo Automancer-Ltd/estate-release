@@ -31,6 +31,14 @@ priv struct StepInput {
     attempt: u64
 }
 
+/// What `read_live` is told when it is asked what is live at all, and not whether an upload has arrived:
+/// which release asks, and what it deploys. With the upload's evidence a step might wait for that.
+pub fn Record.bare_input(r: Record, attempt: u64) -> str {
+    let evidence = Evidence { identify: r.context.artifact.clone(), plan: .None, migrate: .None, upload: .None, verify: .None, read_live: .None }
+    let input = StepInput { release: r.id.clone(), project: r.project.clone(), env: r.env.clone(), commit: r.commit.clone(), artifact: r.context.artifact.clone(), evidence, issued: .None, rehearsal: .None, attempt }
+    "${std.json.encode(input)}\n"
+}
+
 /// What a step reads on its stdin.
 pub fn Record.input(r: Record, step: Step, attempt: u64, issue: Option<Issue>, rehearsal: bool) -> str {
     let c = r.context
@@ -134,7 +142,7 @@ pub fn interpret_rehearsal(step: Step, ending: Ending) -> Result<Reply, Stop> {
     if code == 0 && reply is .Some(r) { return .Ok(r.clone()) }
     if code == 10 && diagnostic is .Some(d) { return .Err(.Refused { reason: d.reason.clone(), next: d.fix.clone() }) }
     if code == 75 && (said is .Nothing || speaks) { return .Err(temporary(name, diagnostic)) }
-    if code != 0 && code != 10 && code != 75 && speaks { return .Err(failed(name, code, diagnostic)) }
+    if code != 0 && code != 10 && speaks { return .Err(failed(name, code, diagnostic)) }
     .Err(invalid)
 }
 

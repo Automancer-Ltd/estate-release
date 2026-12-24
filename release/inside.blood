@@ -99,6 +99,22 @@ priv fn passwords_in(text: str) -> Vec<str> {
     found
 }
 
+/// The user and the password that a text holds as one word of Base64, as a `Basic` header and the settings of
+/// Docker and npm do: both together, and the password alone. A value that is packed as a whole counts too.
+pub fn packed_logins(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for word in text.replace("\"", " ").replace("'", " ").replace(",", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ").split(" ") {
+        if word.len() < SHORTEST { continue }
+        let login = std.text.from_utf8(std.enc.base64_decode_vec_with(std.bytes.of_str(word), .Standard, .Lenient) ?? []) ?? ""
+        let colon = std.text.find(login, ":") catch { std.NotFound {} => continue }
+        // Whatever else decodes by chance has letters that nobody types.
+        if colon == 0 || std.bytes.of_str(login).any({ b => b < ' ' || b == 127 }) { continue }
+        found.push(login.clone())
+        found.push(login[colon + 1..login.len()].clone())
+    }
+    found
+}
+
 priv fn without_percent(text: str) -> str {
     let bytes = std.bytes.of_str(text)
     let out: Vec<u8> = []
@@ -289,6 +305,7 @@ priv fn pieces_of(text: str, place: str) -> Vec<Inner> {
     let all = [Inner { text: p.clone(), place: "$place/password" } for p in passwords_in(text)]
     let lines = lines_of(text)
     for i in 0..lines.len() { all.push(Inner { text: lines[i].clone(), place: "$place/line${i + 1}" }) }
+    for login in packed_logins(text) { all.push(Inner { text: login.clone(), place: "$place/login" }) }
     all
 }
 

@@ -1,0 +1,151 @@
+/// Many commands of the built program at the same moment, in one checkout with one journal. What counts is
+/// how each release really ended and what the provider got from it, and not only what a caller was told.
+namespace trial
+
+/// Every step of a project with many environments. Each answer names the environment that was asked for,
+/// and each write leaves the release's ID with the provider: in `wrote.ENV` and `back.ENV`.
+priv const ANY_STEP: str = "#!/bin/sh\ngiven=$$(cat); step=$$(basename \"$$0\")\nenv=$${given#*'\"env\":\"'}; env=$${env%%'\"'*}; id=$${given#*'\"release\":\"'}; id=$${id%%'\"'*}; commit=$${given#*'\"commit\":\"'}; commit=$${commit%%'\"'*}\nold=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; done=true\necho \"$$step of-$$env.\" >&2\nif [ \"$$step $$1\" = \"upload do\" ]; then\n  [ -e \"stop.$$env\" ] && { echo '{\"reason\":\"told-to-stop\",\"fix\":\"release resume\"}'; exit 1; }\n  echo \"begins $$id\" >> \"span.$$env\"; sleep 0.2; echo \"$$id\" >> \"wrote.$$env\"; echo \"ends $$id\" >> \"span.$$env\"\nfi\n[ \"$$step $$1\" = \"rollback do\" ] && echo \"$$id\" >> \"back.$$env\"\ncase $$step in\n  identify) says='\"commit\":\"'$$commit'\",\"digest\":\"of-'$$env.'\",\"location\":\"here\"' ;;\n  plan) says='\"hash\":\"of-'$$env.'\",\"change\":\"update\",\"schema\":\"none\"' ;;\n  migrate) says='\"migrations\":[]' ;;\n  upload) says='\"deployments\":{\"of-'$$env.'\":\"'$$id'\"}'; grep -q \"$$id\" \"wrote.$$env\" 2> /dev/null || done=false ;;\n  rollback) says='\"restored\":{\"of-'$$env.'\":\"'$$old'\"}'; grep -q \"$$id\" \"back.$$env\" 2> /dev/null || done=false ;;\n  read_live) at=$$old; live=first\n    [ -e \"wrote.$$env\" ] && [ ! -e \"back.$$env\" ] && { at=$$commit; live=$$(tail -n 1 \"wrote.$$env\"); }\n    [ -e \"newer.$$env\" ] && { at=$$(cat \"newer.$$env\"); live=newer; }\n    says='\"services\":{\"of-'$$env.'\":{\"commit\":\"'$$at'\",\"deployment\":\"'$$live'\",\"activatedAt\":\"2026-01-01T00:00:00Z\"}}' ;;\n  verify) says='\"checks\":{\"of-'$$env.'\":\"ok\"}' ;;\nesac\necho '{\"done\":'$$done',\"evidence\":{'$$says'}}'\n"
+
+/// A command that is to run, and how it has to end: the release's state, the exit code, and which releases
+/// uploaded and went back. `ID` stands for its own.
+priv struct Part { env: str, words: str, state: release.State, id: str = "", wrote: str = "", back: str = "" }
+
+/// Runs the program with each of these words at the same moment, and leaves what each says and its exit
+/// code in files with its name.
+pub fn Project.run_all(p: Project, all: Vec<(str, str)>) needs { Outside } fails { std.sys.IoError } {
+    let lines = ["(\"$$@\" ${one.1} > out.${one.0} 2> err.${one.0}; echo $$? > code.${one.0}) &" for one in all]
+    let command = p.command(["/bin/sh", "-c", "${std.text.join(lines, "\n")}\nwait", "sh"], p.program, Map.new())
+    std.sys.timeout(mut command, 60_000_000_000)
+    let out = std.sys.run_bytes(command, 65_536)?
+    if !(out.status is .Code { code: 0 }) || out.timed_out { fail std.sys.IoError { kind: .TimedOut, path: "the commands" } }
+}
+
+/// What one of them said.
+priv fn Project.said(p: Project, name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${p.dir}/out.$name") ?? "" }
+
+/// A project with these environments, each with a route of its own.
+priv fn with_environments(m: Machine, at: str, program: Vec<str>, github: bool, names: Vec<str>) -> Project needs { Outside } fails { std.sys.IoError } {
+    let blocks = ["\"$name\":{BLOCK,\"route\":\"acme/web:$name\"}" for name in names]
+    let p = Project.make(m, at, program, github, "", "{\"project\":\"acme/web\",\"environments\":{${std.text.join(blocks, ",")}}}")?
+    let deploy = std.sys.Fs.read_text("${p.dir}/deploy.json") ?? ""
+    std.sys.write_text("${p.dir}/deploy.json", deploy.replace("\"route\":\"acme/web:test\",", ""))?
+    for step in STEPS { std.sys.write_text("${p.dir}/$step", ANY_STEP)? }
+    p
+}
+
+/// Whether a release ended as it should: its record, and the exact list of what the provider got for it.
+priv fn Project.ended(p: Project, env: str, id: str, state: release.State, wrote: str, back: str) -> Option<str> needs { std.sys.Fs } {
+    let record = std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? ""
+    let now = release.State.from_name(text_of(record, "state"))
+    if text_of(record, "id") != id || text_of(record, "env") != env || now != .Some(state) {
+        return .Some("$env ended as ${if now is .Some(s) { s.name() } else { "nothing" }} and not as ${state.name()}: ${text_of(record, "id")} of ${text_of(record, "env")}")
+    }
+    for c in [("wrote", wrote.clone()), ("back", back.clone())] {
+        let got = std.text.join(p.lines("${c.0}.$env"), " ")
+        if got != c.1.replace("ID", id) { return .Some("$env: the provider has [$got] in ${c.0}, and not [${c.1.replace("ID", id)}]") }
+    }
+    .None
+}
+
+pub fn at_once(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let stopped = started_at_once(m, "$at-stopped", program, "three")?
+    if !(stopped is .Some(why) && why.starts_with("three ended as failed and not as verified")) { return .Some("a start that the provider refused was not missed: ${stopped ?? "nothing was wrong"}") }
+    for wrong in [each_command(m, at, program)?, started_at_once(m, "$at-started", program, "")?, on_one_route(m, "$at-route", program)?] { if wrong is .Some(_) { return wrong.clone() } }
+    .None
+}
+
+/// Every command twice, each for an environment of its own. Alone each ends with 0, so it has to here, and
+/// nothing that it says or saves may be about another one.
+priv fn each_command(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let all: Vec<Part> = []
+    for i in 1u64..3 {
+        all.append_move([
+            Part { env: "$i-supersede", words: "supersede ID", state: .Failed }, Part { env: "$i-plan", words: "plan --env ENV", state: .Candidate }, Part { env: "$i-rehearse", words: "rehearse --env ENV", state: .Rehearsed }
+            Part { env: "$i-ship", words: "ship --env ENV", state: .Live, wrote: "ID" }, Part { env: "$i-resume", words: "resume ID", state: .Live, wrote: "ID" }, Part { env: "$i-status", words: "status ID", state: .Live, wrote: "ID" }
+            Part { env: "$i-verify", words: "verify ID", state: .Verified, wrote: "ID" }, Part { env: "$i-rollback", words: "rollback ID", state: .RolledBack, wrote: "ID", back: "ID" }
+        ])
+    }
+    let p = with_environments(m, at, program, true, [c.env.clone() for c in all])?
+    // A release that has failed is overtaken by a newer commit. The others are all of that commit.
+    for newer in [false, true] {
+        for i in 0..all.len() {
+            let c = all[i].clone()
+            if !c.words.contains("ID") || c.words.starts_with("supersede") == newer { continue }
+            let fails_first = c.words.starts_with("supersede") || c.words.starts_with("resume")
+            if fails_first { std.sys.write_text("${p.dir}/stop.${c.env}", "")? }
+            let before = p.run(["ship", "--env", c.env.clone()], Map.new())
+            if (before.code == 0) == fails_first { return .Some("${c.env} before: ${before.code}: ${before.line}") }
+            if fails_first { std.sys.Fs.remove("${p.dir}/stop.${c.env}")? }
+            all[i].id = text_of(before.line, "release")
+        }
+        if !newer {
+            let commit = p.commit()
+            for c in all { if c.words.starts_with("supersede") { std.sys.write_text("${p.dir}/newer.${c.env}", commit)? } }
+        }
+    }
+    p.run_all([(c.env.clone(), c.words.replace("ID", c.id).replace("ENV", c.env)) for c in all])?
+    for c in all {
+        let line = p.said(c.env)
+        let id = text_of(line, "release")
+        let code = std.text.join(p.lines("code.${c.env}"), "")
+        if code != "0" || (!c.id.is_empty() && id != c.id) { return .Some("${c.env}: exit $code: $line") }
+        let is_plan = c.words.starts_with("plan")
+        if is_plan { if text_of(line, "state") != "planned" { return .Some("${c.env}: $line") } } else if p.ended(c.env, id, c.state, c.wrote, c.back) is .Some(why) { return .Some(why) }
+        let record = if is_plan { "" } else { std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "" }
+        if c.words.starts_with("supersede") && !record.contains("\"supersededBy\"") { return .Some("${c.env}: the route was not freed: $record") }
+        let everything = "$line$record${std.sys.Fs.read_text("${p.dir}/err.${c.env}") ?? ""}"
+        if !everything.contains("of-${c.env}.") { return .Some("${c.env} says nothing of its own: $everything") }
+        for other in all { if other.env != c.env && everything.contains("of-${other.env}.") { return .Some("${c.env} says something of ${other.env}: $everything") } }
+    }
+    .None
+}
+
+/// Releases that start in the background at the same moment: each caller is told of its own, and each one
+/// ends verified, with one upload. The provider refuses the one that is named by `stopped`.
+priv fn started_at_once(m: Machine, at: str, program: Vec<str>, stopped: str) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let names: Vec<str> = ["one", "two", "three", "four", "five", "six"]
+    let p = with_environments(m, at, program, false, names)?
+    if !stopped.is_empty() { std.sys.write_text("${p.dir}/stop.$stopped", "")? }
+    p.run_all([(name.clone(), "ship --detach --env $name") for name in names])?
+    let wrong: Option<str> = .None
+    for name in names {
+        let line = p.said(name)
+        let id = text_of(line, "release")
+        if text_of(line, "state") != "started" { return .Some("$name was told: $line") }
+        // It is live before it is verified, and `status --wait` ends there.
+        let until = std.sys.Clock.now() + 30_000_000_000
+        loop {
+            let seen = p.run(["status", id.clone(), "--wait", "30"], Map.new())
+            if seen.code != 0 || text_of(seen.line, "release") != id { return .Some("$name: exit ${seen.code}: ${seen.line}") }
+            if !(release.State.from_name(text_of(seen.line, "state")) is .Some(.Live | .Doing { phase: .Verifying })) || std.sys.Clock.now() >= until { break }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        if p.ended(name, id, .Verified, "ID", "") is .Some(why) && wrong is .None { wrong = .Some(why) }
+    }
+    wrong
+}
+
+/// Four releases for one route: whoever does not get it says so and writes nothing, and no two uploads
+/// overlap.
+priv fn on_one_route(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let p = with_environments(m, at, program, true, ["same"])?
+    p.run_all([("$i", "ship --env same") for i in 0u64..4])?
+    let live: Vec<str> = []
+    for i in 0u64..4 {
+        let line = p.said("$i")
+        match "${std.text.join(p.lines("code.$i"), "")} ${text_of(line, "state")}" {
+            "0 live" => live.push(text_of(line, "release")),
+            "75 busy" => (),
+            _ => return .Some("one of four on a route: $line"),
+        }
+    }
+    let wrote = p.lines("wrote.same")
+    live.sort()
+    let sorted = wrote.clone()
+    sorted.sort()
+    if live.is_empty() || sorted != live { return .Some("on one route ${std.text.join(live, " ")} went live, and the provider has ${std.text.join(wrote, " ")}") }
+    let spans: Vec<str> = []
+    for id in wrote { spans.push("begins $id"); spans.push("ends $id") }
+    if p.lines("span.same") != spans { return .Some("two uploads on one route overlap: ${std.text.join(p.lines("span.same"), ", ")}") }
+    .None
+}

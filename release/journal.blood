@@ -103,12 +103,7 @@ priv fn Journal.hold_soon(j: Journal, name: str) -> Held needs { std.sys.Fs, std
 
 pub fn Journal.read(j: Journal, id: str) -> Option<Record> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
     let path = j.path_of(id)
-    let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { kind: .NotFound, .. } => return .None,
-        std.Malformed { .. } => fail Unreadable { path },
-        std.sys.IoError { kind: .IsDir, .. } => fail Unreadable { path },
-        std.sys.IoError { kind, path: at } => fail std.sys.IoError { kind, path: at },
-    }
+    let text = read_if_there(path)? ?? return .None
     let r = std.json.decode<Record>(text) catch { std.json.Bad { .. } => fail Unreadable { path } }
     if r.id != id || r.seq >= MOST || (r.context.write_seq ?? 0) >= MOST { fail Unreadable { path } }
     .Some(r)

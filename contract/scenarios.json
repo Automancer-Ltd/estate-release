@@ -113,5 +113,8 @@
   {"name": "fleet: detached ship that cannot start", "github": false, "runs": [{"args": ["ship"], "controls": {"behaviour": {"uploading": "failed with a reason"}}}, {"args": ["ship", "--detach"]}]},
   {"name": "fleet: a detach hook that starts nothing", "github": false, "release": {"detach": "broken-detach"}, "runs": [{"args": ["ship", "--detach"]}]},
   {"name": "fleet: a detach hook", "github": false, "release": {"detach": "detach"}, "runs": [{"args": ["ship"], "until": "verified"}, {"args": ["rollback", "--detach"], "until": "rolledBack"}]},
-  {"name": "fleet: wrong place", "github": false, "release": {"runs_in": "github-actions"}, "runs": [{"args": ["ship"]}]}
+  {"name": "fleet: wrong place", "github": false, "release": {"runs_in": "github-actions"}, "runs": [{"args": ["ship"]}]},
+  {"name": "the same commit again, a failed verification, and back", "runs": [{"args": ["ship"]}, {"args": ["ship"]}, {"args": ["verify", "@2"], "controls": {"health": "failed"}}, {"args": ["status"]}]},
+  {"name": "the same commit again, and back by hand, twice", "runs": [{"args": ["ship"]}, {"args": ["ship"]}, {"args": ["rollback", "@2"]}, {"args": ["ship"]}, {"args": ["rollback"]}]},
+  {"name": "the same commit again, its upload fails, and it is resumed", "runs": [{"args": ["ship"]}, {"args": ["ship"], "controls": {"behaviour": {"uploading": "failed with a reason"}}}, {"args": ["resume", "@2"], "controls": {}}, {"args": ["verify", "@2"]}]}
 ]

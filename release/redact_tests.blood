@@ -75,6 +75,16 @@ test "a value written in two ways is told of once" {
     assert clean.text == "[redacted] [redacted] [redacted]" && clean.found == ["TOKEN"]
 }
 
+test "a letter of any width is known by its code" {
+    for c in [
+        ("caf\u{E9}-secret", "caf\\u00e9-secret"), ("20\u{20AC}-secret", "20\\u20ac-secret"), ("\u{D55C}\u{AE00}-secret", "\\ud55c\\uae00-secret")
+        ("\u{FFFD}\u{7FF}\u{800}-secret", "\\ufffd\\u07ff\\u0800-secret"), ("\u{1F511}\u{10FFFF}-secret", "\\ud83d\\udd11\\udbff\\udfff-secret"), ("\u{10000}\u{D7FF}\u{E000}-secret", "\\ud800\\udc00\\ud7ff\\ue000-secret"), ("a\u{7F}\u{80}b-secret", "a\\u007f\\u0080b-secret")
+        ("tab\tline\nback\rslash/quote\"both\\bell\u{8}page\u{C}end", "tab\\tline\\nback\\rslash\\/quote\\\"both\\\\bell\\bpage\\fend")
+    ] { assert Redactor.new([("A", c.0.clone())]).clean("x ${c.1} y").text == "x [redacted] y" }
+    // A number of eight digits is long enough, one of seven is not.
+    assert Redactor.new([("A", "12345678.0")]).clean("n 12345678 x").text == "n [redacted] x" && Redactor.new([("A", "1234567.0")]).clean("n 1234567 x").text == "n 1234567 x"
+}
+
 test "a value of eight characters is hidden, and one of seven is left alone" {
     assert Redactor.new([("A", "12345678")]).clean("12345678").text == "[redacted]"
     let short = Redactor.new([("A", "1234567")]).clean("1234567 MTIzNDU2Nw==")
@@ -287,15 +297,132 @@ test "a hidden name says which secret it is, whatever else is listed, changed or
 
 test "two names that hide different secrets stay two, and the place never shows a third" {
     let listed: Vec<(str, str)> = [("A", "firstSecret1"), ("B", "secondSecret2"), ("C", "thirdSecret3"), ("D", "{\"firstSecret1\":{\"deep\":\"fourthSecret4aZ9\"}}")]
-    assert label(listed.clone(), "firstSecret1-secondSecret2") == "[redacted]-[redacted] A, B"
-    assert label(listed.clone(), "firstSecret1-thirdSecret3") == "[redacted]-[redacted] A, C"
-    assert label(listed.clone(), "fourthSecret4aZ9") == "[redacted] D.[redacted].deep"
+    assert label(listed, "firstSecret1-secondSecret2") == "[redacted]-[redacted] A, B"
+    assert label(listed, "firstSecret1-thirdSecret3") == "[redacted]-[redacted] A, C"
+    assert label(listed, "fourthSecret4aZ9") == "[redacted] D.[redacted].deep"
     assert label(listed, "none of them") == "none of them"
     // One that is made of others is one.
     assert label([("A", "firstSecret1-and-secondSecret2"), ("B", "firstSecret1"), ("C", "secondSecret2")], "firstSecret1-and-secondSecret2") == "[redacted] A"
+    // Without a name it is told by its line, or by which quoted text it is.
+    assert label([("FILE", "- oneSecret1234\n- Xw42yTrOLD5g8Jp6\n")], "Xw42yTrOLD5g8Jp6") == "[redacted] FILE.2" && label([("FILE", "a\n[\"Xw42yTrOLD5g8Jp6\"]\n")], "Xw42yTrOLD5g8Jp6") == "[redacted] FILE.2.1"
+    assert label([("FILE", "call(\"one\", \"Xw42yTrOLD5g8Jp6\")")], "Xw42yTrOLD5g8Jp6") == "[redacted] FILE.1/part"
     // A name that is a secret itself is told by its number.
     assert label([("FILE", "{\"a\":1,\"Zq81xWvNEW7f3Kq9\":{\"deep\":\"Xw42yTrOLD5g8Jp6\"}}")], "Xw42yTrOLD5g8Jp6") == "[redacted] FILE.2.deep"
     // Two of the same name in one value are not the same.
     let twice: Vec<(str, str)> = [("FILE", "NAME=Zq81xWvNEW7f3Kq9\nNAME=Xw42yTrOLD5g8Jp6\n")]
-    assert label(twice.clone(), "Zq81xWvNEW7f3Kq9") == "[redacted] FILE.NAME" && label(twice, "Xw42yTrOLD5g8Jp6") == "[redacted] FILE.NAME#2"
+    assert label(twice, "Zq81xWvNEW7f3Kq9") == "[redacted] FILE.NAME" && label(twice, "Xw42yTrOLD5g8Jp6") == "[redacted] FILE.NAME#2"
+}
+
+test "what the README says stays readable does: four encodings one inside the other, and lines of 19 letters" {
+    let r = Redactor.new([("A", "plainSecret/99")])
+    let text = "plainSecret/99"
+    for depth in 1u64..5 {
+        text = text.replace("%", "%25").replace("/", "%2F")
+        assert (r.clean("x $text").text == "x $HIDDEN") == (depth <= 3)
+    }
+    let long = std.text.repeat("plainSecretValue99", 4)
+    let packed = std.enc.base64_str(std.bytes.of_str(long), .Standard)
+    for width in [19u64, 20, 21] { assert is_left(Redactor.new([("A", long.clone())]).clean(broken(packed, width, "")).text, packed) == (width < 20) }
+}
+
+test "a value is found in every nesting of three encodings with Base64 among them, whole and cut" {
+    let value = "p@ss/w0rd \"Zebra\" \\ +kite&42\u{E9}"
+    let r = Redactor.new([("A", value.clone())])
+    let wrong: Vec<str> = []
+    let ways: Vec<Vec<str>> = [[]]
+    for _ in 0u64..3 {
+        for way in ways.clone() { for how in ["json", "percent", "form", "base64"] { let more = way.clone(); more.push(how.clone()); if !ways.contains(more) { ways.push(more) } } }
+    }
+    let tried: u64 = 0
+    for way in ways {
+        if way.len() == 0 || way.len() > 3 || [h.len() for h in way if h == "base64"].len() > 1 { continue }
+        tried += 1
+        let text = value.clone()
+        for how in way { text = written_as(how, text) }
+        let line = "sent ${text} on\n"
+        // Base64 has no quotes or blanks around it that could be mistaken, whatever else the spelling has.
+        if r.clean(line).text.contains(text) { wrong.push(std.text.join(way, " in ")) }
+        if way.contains("base64") { for cut in 1..line.len() { if line.byte(cut) < 128 && in_two(r, line, cut).contains(text) { wrong.push("${std.text.join(way, " in ")} cut at $cut"); break } } }
+    }
+    assert tried == 73 && std.text.join(wrong, "; ") == ""
+    // Where a form has nothing to write but its blanks.
+    let blanks = std.enc.base64_str(std.bytes.of_str("three+plain+words"), .Standard)
+    assert Redactor.new([("A", "three plain words")]).clean("sent $blanks on").text == "sent $HIDDEN on"
+    // As every program sends a login whose password had to be written in an address.
+    let login = std.enc.base64_str(std.bytes.of_str("app:${written_as("percent", value)}"), .Standard)
+    assert r.clean("Basic $login on, $login.").text == "Basic $HIDDEN on, $HIDDEN."
+    for width in [20u64, 21, 40, 76] {
+        let text = "log\n${broken(login, width, "")}\nlog\n"
+        let whole = r.clean(text).text
+        assert !is_left(whole, login[8..login.len() - 4].clone())
+        for cut in 1..text.len() { assert in_two(r, text, cut) == whole }
+    }
+}
+
+priv fn written_as(how: str, text: str) -> str {
+    match how {
+        "json" => { let quoted = std.json.encode(text); quoted[1..quoted.len() - 1].clone().replace("/", "\\/") },
+        "base64" => std.enc.base64_str(std.bytes.of_str(text), .Standard),
+        _ => {
+            let out = ""
+            for b in std.bytes.of_str(text) {
+                if is_digit(b) || (b | 0x20 >= 'a' && b | 0x20 <= 'z') { out.push(std.text.from_utf8_lossy([b])) } else if b == ' ' && how == "form" { out.push("+") } else { out.push("%${std.enc.hex_str([b])}") }
+            }
+            out
+        },
+    }
+}
+
+test "a value that a stopped step had begun to write is hidden as far as it came" {
+    let value = "made+Up/Secret&Value99"
+    let r = Redactor.new([("A", value)])
+    for how in ["", "percent", "json", "base64"] {
+        let text = if how.is_empty() { "made+Up/Secret&Value99" } else { written_as(how, "made+Up/Secret&Value99") }
+        for cut in 1..text.len() + 1 {
+            let s = Redactor.Stream.new()
+            let out = s.push(r, std.bytes.of_str("log\nsent ${text[0..cut]}"))
+            out.push(s.finish(r))
+            // Eleven letters of Base64 are the first to hold eight of the value.
+            let shown = out[9..out.len()].clone()
+            let readable = if how == "base64" { shown.len() * 3 / 4 } else { shown.len() }
+            if cut == text.len() || shown.contains(HIDDEN) { assert "$how $cut: $shown" == "$how $cut: $HIDDEN" } else { assert readable < if how == "percent" { 14 } else { 10 } }
+        }
+    }
+    // The same without any letter that would need a code, and with a user before it.
+    let plain = Redactor.new([("A", "plainSecretValue99")])
+    for user in ["", "u:", "me:"] {
+        let packed = std.enc.base64_str(std.bytes.of_str("${user}plainSecretValue99"), .Standard)
+        for cut in 1..packed.len() + 1 {
+            let s = Redactor.Stream.new()
+            let out = s.push(plain, std.bytes.of_str("Basic ${packed[0..cut]}"))
+            out.push(s.finish(plain))
+            let known = std.num.max((cut * 3 / 4).to_i64() - user.len().to_i64(), 0)
+            assert "$user$cut: ${out.contains(HIDDEN)}" == "$user$cut: ${known >= 8 && cut >= 11}"
+        }
+    }
+    // A shorter beginning is no more than any other word, and in the middle of a text it may be one.
+    let s = Redactor.Stream.new()
+    let out = s.push(r, std.bytes.of_str("made+Up/Secret&Value9 goes on, made+Up"))
+    out.push(s.finish(r))
+    assert out == "made+Up/Secret&Value9 goes on, made+Up"
+}
+
+test "whatever follows Authorization is hidden, listed or not, as curl and JSON show it" {
+    let r = Redactor.new([("TOKEN", "fake >>>? dummy!!")])
+    for c in [
+        ("> Authorization: Bearer an-unlisted-token", "> Authorization: Bearer [redacted]"), ("authorization: basic c29tZW9uZTp1bmxpc3RlZA==", "authorization: basic [redacted]"), ("Proxy-Authorization:\tkey 12, x: y", "Proxy-Authorization:\t[redacted], x: y")
+        ("{\"authorization\":\"Bearer abcdef\",\"x\":1}", "{\"authorization\":\"Bearer [redacted]\",\"x\":1}"), ("{\"Authorization\" : \"a\\\"b\", \"x\":1}", "{\"Authorization\" : \"[redacted]\", \"x\":1}"), ("curl -H 'Authorization: Token abc def' x", "curl -H 'Authorization: Token [redacted]' x")
+        ("h=Authorization%3A%20Bearer%20abcdef", "h=Authorization%3A%20Bearer%20[redacted]"), ("\"Authorization\\u003a Bearer abc\"", "\"Authorization\\u003a Bearer [redacted]\""), ("Authorization: x\nplain", "Authorization: [redacted]\nplain")
+        ("Authorization: Basic ZmFrZSA+Pj4/IGR1bW15ISE=", "Authorization: Basic [redacted]")
+    ] {
+        assert r.clean(c.0).text == c.1
+        // Once hidden it stays as it is, and wherever a write ends in the middle it is hidden too.
+        assert r.clean(c.1).text == c.1
+        for cut in 1..c.0.len() { assert in_two(r, "${c.0}\n", cut) == "${c.1}\n" }
+    }
+    for left in ["Authorization:", "Authorization: ", "no authorization needed", "Authorization is on", "authorizationMode: x"] { assert r.clean(left).text == left && r.clean(left).found.is_empty() }
+    assert Redactor.new([]).clean("Authorization: Bearer x").text == "Authorization: Bearer x"
+    assert r.clean("Authorization: Bearer x").found == ["an Authorization header"]
+    let answer = said.hear("{\"evidence\":{\"Authorization\":\"a b\",\"list\":[{\"authorization\":\"[redacted]\"}],\"note\":\"Authorization: Bearer x\"}}", r)
+    assert answer.said.object() == .Some("{\"evidence\":{\"Authorization\":\"[redacted]\",\"list\":[{\"authorization\":\"[redacted]\"}],\"note\":\"Authorization: Bearer [redacted]\"}}") && answer.found == ["an Authorization header"]
 }

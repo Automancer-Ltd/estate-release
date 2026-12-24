@@ -19,13 +19,13 @@ v1.3.5 and the new program against it, so it cannot drift into a description.
 | # | Promise |
 |---|---|
 | P1 | One write step is applied once, whatever is killed and whenever. [DESIGN.md](DESIGN.md#what-can-be-promised) gives the exact terms |
-| P2 | Nothing is written before every configured step has been tried in rehearsal, on this machine, recently |
-| P3 | Nothing is written if the plan changed since it was read, or needs approval |
-| P4 | The rollback point is read just before the first write, and a rollback is proved by reading back |
+| P2 | Nothing is written before every configured step has been tried in rehearsal, on this machine, recently, and a forward write is made only by the step files that the command began with |
+| P3 | The plan is read again at the last moment before the first write of a release. Nothing is written if it changed since the rehearsal, or needs approval. After the first write the release goes on with the plan that was approved: stopping between the migration and the upload would leave a migrated database with the old program |
+| P4 | The rollback point is read just before the first write, and a rollback is proved by asking the provider afterwards, by commit and by deployment |
 | P5 | One release at a time owns a route. A newer release is never rolled back by an older one |
 | P6 | A listed credential never reaches the journal, the result, the logs, the artifact or the notify hook |
-| P7 | A command prints exactly one line of JSON and ends with a documented exit code |
-| P8 | Only a program built by this repository's own publish workflow, from a numbered tag, is ever run |
+| P7 | A command that comes to its end prints exactly one line of JSON and ends with a documented exit code. One that is ended by a signal prints none, and its release can be resumed |
+| P8 | Unless somebody changes the cache in the user's own folder, only a program built by this repository's own publish workflow, from a numbered tag, is ever run |
 
 ## Commands
 
@@ -104,13 +104,13 @@ the next write until the step and everything it started have ended.
 | Line | Proof |
 |---|---|
 | P1 | Tests "no write lands twice", "a ship cut at any disk operation", "a full disk", "a keeper says that it starts", "an answer counts from", "a new release writes only once", "a rollback writes only once"; `trial kill` |
-| P2 | Tests "a rehearsal is reused", "the product permits exactly", "whatever changes while"; scenarios "rehearsal ..." |
+| P2 | Tests "what writes is what was rehearsed", "a rehearsal is reused", "the product permits exactly", "whatever changes while"; scenarios "rehearsal ..." |
 | P3 | Tests "a plan that changed", "the product permits exactly", "whatever changes while"; scenarios "plan changed", "plan needs approval" |
-| P4 | Tests "a measured failure rolls back", "the product permits exactly", "whatever changes while", "what a first write rests on", "a rollback restored what was live"; scenario "rollback that restores something else" |
+| P4 | Tests "a change of settings only", "a release is taken back only if", "every mixture of old", "a measured failure rolls back", "the product permits exactly", "whatever changes while", "what a first write rests on", "a rollback restored what was live"; scenario "rollback that restores something else" |
 | P5 | Tests "no write lands twice", "a verification that fails after", "a verification that fails while", "only one of two commands", "nothing is written while the Node version"; scenario "a newer release takes over" |
-| P6, B9 | Tests "a listed value is hidden", "whatever program spelled a value", "a value behind other letters", "a value split", "a value of several lines", "a value across the cut", "a Basic token is looked into", "an answer with nothing to hide", "no listed value changes the form", "a secret alone is hidden"; scenarios "a credential ..."; `trial front`, which reads what the built program left with `jq` |
+| P6, B9 | Tests "a value is found in every nesting", "a value that a stopped step", "a listed value is hidden", "whatever program spelled a value", "a value behind other letters", "a value split", "a value of several lines", "a value across the cut", "a Basic token is looked into", "an answer with nothing to hide", "no listed value changes the form", "a secret alone is hidden"; scenarios "a credential ..."; `trial front`, which reads what the built program left with `jq` |
 | P7 | Tests "only the documented forms", "the result's fields"; every scenario compares exit code and line |
-| P8, W1, W4 | Tests "a pin becomes", "a program somebody else built", "gh is asked for exactly", "a bridge that does not match", "only a whole commit", "offline"; `PIN=v1 trial check` |
+| P8, W1, W4 | Tests "a pin becomes", "a program somebody else built", "gh is asked for exactly", "a bridge that does not match", "only a whole commit", "offline"; `trial check --pin v1` |
 | C1 to C9 | Scenarios, by command name |
 | B1, B2 | Scenarios "deploy.json: ...", "named environments"; tests "each number is taken", "every program is inside", "names of variables", "what is left out", "a command chooses", "a project is read" |
 | B3, B4, B5, B14 | Scenarios "identify: ..." to "rollback: ...", "two lines", "too much output", "a step out of time"; tests "each exit code", "a rehearsal names", "evidence with a part missing", "65,536 bytes", "the time limit counts from the start" |

@@ -192,32 +192,52 @@ priv fn Record.enter(mut r: Record, to: State, now: Moment) {
 }
 
 /// Counts a save that changes the record without moving it.
+///
+/// The oldest records hold a bare count of a step's writes, and the time of the last save stands for when
+/// the last of them was made. That time is written down before it is lost: otherwise each command would
+/// find a write that was made just now, and wait for it again.
 pub fn Record.touch(mut r: Record, now: Moment) {
+    for step in [WritingStep.Migrate, .Upload, .Rollback] {
+        if r.context.do_issued is .Some(all) && all.of(step) is .Some(.Count { .. }) && r.issue(step) is .Some(issue) { r.set_issue(step, issue) }
+    }
     r.seq += 1
     r.updated_at = now
 }
 
-/// The last `do` of `step`. A bare count is taken to have been made when the record was last saved.
+/// What is saved of the last `do` of `step`.
+pub fn Issues.of(all: Issues, step: WritingStep) -> view Option<SavedIssue> {
+    match step { .Migrate => all.migrate, .Upload => all.upload, .Rollback => all.rollback }
+}
+
+/// The last `do` of `step` with its answer, as the step's next `check` is told of it.
 pub fn Record.issue(r: Record, step: WritingStep) -> Option<Issue> {
     let .Some(issues) = r.context.do_issued else { return .None }
-    let saved = match step { .Migrate => issues.migrate, .Upload => issues.upload, .Rollback => issues.rollback }
-    match saved.clone()? {
-        .Count { count } => .Some(Issue { count, at: r.updated_at, on: .None, until: .None, ended: .None }),
-        .Issue { issue } => .Some(issue),
+    let saved = issues.of(step)
+    match saved {
+        .None => .None,
+        .Some(.Count { count }) => .Some(Issue { count, at: r.updated_at, on: .None, until: .None, ended: .None }),
+        .Some(.Issue { issue }) => .Some(issue.clone()),
     }
 }
 
 pub fn Record.set_issue(mut r: Record, step: WritingStep, move issue: Issue) {
-    let all = r.context.do_issued.clone() ?? Issues {}
+    let all = std.mem.take(mut r.context.do_issued) ?? Issues {}
     let saved: Option<SavedIssue> = .Some(.Issue(move issue))
     match step { .Migrate => all.migrate = move saved, .Upload => all.upload = move saved, .Rollback => all.rollback = move saved }
     r.context.do_issued = .Some(move all)
 }
 
-pub fn Record.has_issued(r: Record) -> bool {
-    for step in [WritingStep.Migrate, .Upload, .Rollback] { if r.issue(step) is .Some(_) { return true } }
-    false
+/// Adds what became of the last `do` of `step`.
+pub fn Record.answer_call(mut r: Record, step: WritingStep, ended: Option<Moment>, move evidence: Option<str>) {
+    let .Some(issue) = r.issue(step) else { return }
+    if ended is .Some(_) { issue.ended = ended }
+    if move evidence is .Some(said) { issue.evidence = said }
+    r.set_issue(step, move issue)
 }
+
+pub fn Record.has_issued(r: Record, step: WritingStep) -> bool { r.context.do_issued is .Some(all) && all.of(step) is .Some(_) }
+
+pub fn Record.has_issued_any(r: Record) -> bool { [WritingStep.Migrate, .Upload, .Rollback].any({ step => r.has_issued(step) }) }
 
 /// Whether `check` has confirmed the step's last write.
 pub fn Record.confirmed(r: Record, step: WritingStep) -> bool {
@@ -244,40 +264,85 @@ pub fn Record.settled(r: Record) -> bool {
     }
 }
 
-/// What a rollback finds live.
-pub enum Outside {
-    /// Every service is where the release began.
-    Back { restored: Restored }
-    /// Each is either there or what this release deployed, which is what a deployment leaves that was
-    /// cut off half-way. One that is gone altogether is nobody's.
-    Ours
-    /// These are neither.
-    Foreign { services: Vec<(str, Service)> }
-}
-
-/// Compares what is live with what this release deployed and with where it began.
-pub fn Record.what_is_live(r: Record, live: Live) -> Outside {
-    let before = r.context.rollback_point.clone() ?? Live { services: Map.new() }
+/// Compares what is live with what this release deployed and with where it began, by commit and by
+/// deployment: a change of settings only has the commit that was live before. Answers the services that are
+/// neither. One that is gone altogether is nobody's.
+pub fn Record.foreign_in(r: Record, live: Live) -> Vec<(str, Service)> {
     let foreign: Vec<(str, Service)> = []
-    let restored: Map<str, str> = Map.new()
     for entry in live.services.entries() {
         let now = entry.1.clone()
-        if before.services.lookup(entry.0) is .Some(old) && old.commit == now.commit {
-            restored.insert(entry.0.clone(), now.commit.clone())
-        } else if !r.deployed(entry.0, now) { foreign.push((entry.0.clone(), now)) }
+        if r.began_with(entry.0, now) is .Same || r.deployed(entry.0, now) { continue }
+        // Once this release has begun to go back, a new deployment of the old commit may be its own doing.
+        if r.has_issued(.Rollback) && !(r.began_with(entry.0, now) is .Other) { continue }
+        foreign.push((entry.0.clone(), now))
     }
-    if foreign.len() > 0 {
-        foreign.sort_by { a, b => a.0.cmp(b.0) }
-        return .Foreign { services: foreign }
+    foreign.sort_by { a, b => a.0.cmp(b.0) }
+    foreign
+}
+
+/// How what is live now compares with what was live before the release.
+@derive(Copy, Eq, Show)
+pub enum Before {
+    /// That very deployment.
+    Same
+    /// Another deployment of the same commit.
+    Again
+    Other
+}
+
+pub fn Record.began_with(r: Record, name: str, now: Service) -> Before {
+    if r.context.rollback_point is .Some(point) && point.services.lookup(name) is .Some(old) && old.commit == now.commit {
+        return if old.deployment == now.deployment { .Same } else { .Again }
     }
-    if restored.len() == before.services.len() && live.services.len() == before.services.len() { .Back { restored: Restored { restored } } } else { .Ours }
+    .Other
 }
 
 /// Whether this release put `now` there. Until an upload is confirmed nobody knows its deployments, and
 /// only the commit can tell.
 priv fn Record.deployed(r: Record, name: str, now: Service) -> bool {
-    if r.context.live is .Some(seen) && seen.services.lookup(name) is .Some(s) && s.commit == now.commit && s.deployment == now.deployment { return true }
-    if now.commit != r.commit { return false }
-    let .Some(up) = r.context.upload else { return true }
-    up.deployments.lookup(name) == .Some(now.deployment.clone())
+    if r.is_ours(name, now) is .Some(known) { return known }
+    now.commit == r.commit
+}
+
+/// The same, or nothing if nobody can know it yet.
+pub fn Record.is_ours(r: Record, name: str, now: Service) -> Option<bool> {
+    if r.context.live is .Some(seen) && seen.services.lookup(name) is .Some(s) && s.commit == now.commit && s.deployment == now.deployment { return .Some(true) }
+    if now.commit != r.commit { return .Some(false) }
+    let .Some(up) = r.context.upload else { return .None }
+    .Some(up.deployments.lookup(name) == .Some(now.deployment.clone()))
+}
+
+/// What is live after a rollback.
+pub enum Returned {
+    /// Every service of the rollback point is back. `notes` says what a reader could not know from that.
+    Back { notes: Vec<str> }
+    /// These are not: each with what is live there, or nothing.
+    Not { services: Vec<str> }
+}
+
+/// Reads off what is live whether the release was taken back. A provider may go back by deploying the old
+/// commit once more, so a deployment that nobody has seen counts as back, if it is not the one that this
+/// release made.
+pub fn Record.taken_back(r: Record, live: Live) -> Returned {
+    let point = r.context.rollback_point.clone() ?? Live { services: Map.new() }
+    let notes: Vec<str> = []
+    let not: Vec<str> = []
+    for old in point.services.entries() {
+        let name = old.0.clone()
+        let .Some(now) = live.services.lookup(name) else { not.push("$name=missing"); continue }
+        let is_ours = r.is_ours(name, now)
+        match r.began_with(name, now) {
+            .Same => if is_ours == .Some(true) { notes.push("$name runs ${now.deployment}, which read_live names for the time before this release and after it. So nobody can tell from it whether anything was taken back") },
+            .Again if is_ours != .Some(true) => notes.push(if now.commit != r.commit { "$name is back at its commit, as a new deployment: ${now.deployment}" } else {
+                "$name runs ${now.deployment}, which is not what was live before (${old.1.deployment}). It is the same commit, so nobody can tell from read_live whether it has the settings from before"
+            }),
+            _ => not.push("$name=${now.commit} (${now.deployment})"),
+        }
+    }
+    for now in live.services.entries() {
+        if !point.services.contains(now.0) && r.is_ours(now.0, now.1) == .Some(true) { notes.push("${now.0}, which this release introduced, is still live") }
+    }
+    not.sort()
+    notes.sort()
+    if not.is_empty() { .Back { notes } } else { .Not { services: not } }
 }

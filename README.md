@@ -40,7 +40,8 @@ Then run `release plan` from the project checkout. Whichever version is installe
 A pinned version is downloaded once to `~/.cache/estate-release/`. It is kept only if `gh attestation verify` says that
 this repository's publish workflow built it from its tag on a GitHub-hosted runner; otherwise the command is refused with
 `release-provenance-unverified`. That check needs `gh` signed in with `gh auth login`, or a `GH_TOKEN`. A kept copy runs
-only while it still matches the digest that was checked.
+only while it still matches the digest that was checked. The digest is kept beside it, so whoever can write in that folder
+can change both.
 
 Versions before 1.4.0 are Node programs, so a project that pins one needs Node.js 24 or later. **The older shell launcher
 still works.** It runs the same program through `release.mjs`, with Node, and can be replaced at any time. A result with
@@ -76,8 +77,8 @@ the release ID from the ship step's `json` output. See
 | `release status [ID \| --route ROUTE] [--wait SECONDS]` | Reads a saved release. Without an argument it reads the latest record for the configured route. |
 | `release resume ID [--detach]` | Continues from the saved checkpoint. A writing step starts with `check` again. If the checkpoint is `prepared`, it refreshes the plan and rollback point. |
 | `release supersede ID` | Frees the route from a failed write that a newer release has overtaken. Only a conclusive failure at `migrating`, `uploading`, `promoting` or `rollingBack` that is the latest writer qualifies, and only when every service `read_live` reports now serves a strict descendant of the failed commit (`git merge-base --is-ancestor`, run in the checkout). A write still running, crashed, held, temporary or with an uncertain dispatch is refused, so it keeps blocking `ship`. The record, its dispatch files and logs are kept; it gains `context.supersededBy`, and `resume`, `rollback` and `verify` on it are refused as `release-superseded`. Status on it reports reason `superseded`, `retrySafe: false` and next `release ship`. The checkout may be on any commit. It never writes to the provider. |
-| `release rollback [ID] [--detach] [--take-away DEPLOYMENT]` | Restores the rollback point for the most recently started deployment. It first reads what is live. If somebody else has deployed since, it changes nothing, holds the release with `live-version-changed-elsewhere` and says what is live; name that deployment with `--take-away` to replace it. It checks what was restored before reporting success. |
-| `release verify ID` | Runs post-deploy checks. Measured failure triggers rollback while this release still owns the route. An unknown result holds the release. A version that somebody else made live is left alone in the same way. |
+| `release rollback [ID] [--detach] [--take-away DEPLOYMENT]` | Restores the rollback point for the most recently started deployment. It first reads what is live. If somebody else has deployed since, it changes nothing, holds the release with `live-version-changed-elsewhere` and says what is live; name that deployment with `--take-away` to replace it. It reports success only once `read_live` shows that the old version is back: see [Going back](#what-counts-as-back). |
+| `release verify ID` | Runs post-deploy checks. `verified` says how those went, and not whose version is live by now. Measured failure triggers rollback while this release still owns the route. An unknown result holds the release. A version that somebody else made live is left alone in the same way. |
 
 Every command accepts `--env NAME`. When a rollback hits its wait deadline or
 exhausts temporary retries, the command running it exits 75 and saves
@@ -87,6 +88,26 @@ rollback saves `rollbackFailed` and the command exits 4. This applies to
 Both `release rollback ID` and `release resume ID` continue the rollback
 from a fresh `check` with the saved write evidence, and look at what is live
 once more before they write.
+
+#### What counts as back
+
+A commit does not say which deployment is live: a change of settings only has the commit that was live before. So the
+machine compares the deployment as well. When the `rollback` step says that it is done, `read_live` is asked, again and
+again until the wait for the phase is over:
+
+| `read_live` shows | The release ends as |
+| --- | --- |
+| The deployment that was live before | `rolledBack` |
+| Another deployment of the old commit, because the provider deploys again to go back | `rolledBack`, and stderr names what is live |
+| The same, but the release had that very commit too | `rolledBack`, and stderr says that nobody can tell from this whether the old settings are back |
+| The deployment that was to be taken away, another commit, or a service missing | `rollbackFailed`, exit 4, reason `still-live-after-rollback: SERVICE=COMMIT (DEPLOYMENT)` |
+| Nothing: the step fails or never answers | `rollbackFailed`, exit 75, reason `live-state-unreadable`. Nobody knows what is live |
+
+**What your own script should do with `rollbackFailed`:** treat it as "the bad version may still be live", and call a person.
+With exit 75, `release resume ID` asks once more. With exit 4 the `rollback` step has said that it was done and it was not,
+so asking again gives the same answer. Look at the provider, mend the step so that its `check` compares deployments, and
+then run `release resume ID`. A step's file may be changed for that at any time: the way back is checked as it is now, and
+never refused because it is not the one that was rehearsed.
 
 Pass the original request timestamp as ISO 8601 with a timezone if queue time
 should count. Otherwise the clock starts when `ship` starts. `toLiveMs` stops
@@ -98,7 +119,8 @@ towards the time to live.
 #### What a rehearsal proves
 
 A rehearsal counts for the running system, the checkout and the step files it was made with. If one of
-them has changed, `ship` and `resume` rehearse again. They do not look into scripts or tools that a step
+them has changed, `ship` and `resume` rehearse again. If a step file changes while a command runs, no forward write is made
+with it: the command ends as `step-changed` with exit 10, and `release resume ID` rehearses it first. They do not look into scripts or tools that a step
 calls in turn: after changing one of those, run `release rehearse` again. `rehearsal_max_age_seconds` is
 the limit for what nobody notices.
 
@@ -136,10 +158,13 @@ directory with mode `0600`. The usual journal locks still apply.
 | 1 | A named step failed. Fix it and resume. |
 | 2 | Verification measured a failure and rollback succeeded. |
 | 3 | Verification held the release. |
-| 4 | Rollback had a named failure, refused, or did not match its saved rollback point. |
+| 4 | Rollback had a named failure, refused, did not match its saved rollback point, or the bad version is still live. |
 | 5 | The machine or a named step crashed. |
 | 10 | The command or step refused. Read `reason` and run the command in `next`. |
 | 75 | The journal is busy, an earlier `do` may still be running, a step exhausted its temporary retries, or a status wait timed out. |
+
+A command that is ended by a signal, such as Ctrl-C, prints no line and has the shell's code for that signal. The
+release can be resumed like after any other interruption.
 
 A command rejected before execution leaves the journal untouched. A project step
 that refuses leaves the provider unchanged for that call. Its refusal is recorded
@@ -186,7 +211,10 @@ executable relative to the checkout. Set a shebang for a script. The machine
 starts it directly and adds one argument. The optional `migrate` step can be
 omitted. `verify_minutes` is 1 to 30. Optional `step_timeout_seconds` is 1 to
 600 and defaults to 120 seconds per non-verification command invocation.
-`step_wait_seconds` sets the total wait for a phase in one command. Its
+`step_wait_seconds` sets the total wait for a phase in one command: every
+`check`, `do` and pause, and also the last look at the plan and at what is
+live before a write. When the time is up before that write, nothing is
+written. A `do` that has to be ended may take five more seconds to end. Its
 optional keys are `migrate`, `upload`, `promoting`, and `rollback`, each
 between 1 and 600 seconds. Upload and promotion default to 300 seconds each.
 Migration and rollback default to 120 seconds each. Backoff doubles from
@@ -198,6 +226,9 @@ the wait, from the end of a `do`, before a check can authorise another one.
 release ID, including attempts that lost their reply.
 `rehearsal_max_age_seconds` defaults to 900. Set it to 0 to run probes again
 when starting or resuming a release that has yet to issue a write.
+
+A setting that the machine does not know is ignored, as it always was, but every command that runs steps names it on
+stderr. Read that line after a change to `deploy.json`: a misspelled setting does nothing.
 
 ### When nobody can say which release wrote last
 
@@ -393,25 +424,38 @@ credentials redacted, and stays out of the journal and JSON result.
 | Step | Evidence fields |
 | --- | --- |
 | `identify` | `commit`, `digest`, `location` strings. `commit` must match the checkout. |
-| `plan` | `hash` string, `change` of `no-op\|update\|needs-approval`, and `schema` of `none\|additive\|breaking`. Include deployment-affecting inputs in the hash. Changed plans or plans needing approval refuse before writes. |
+| `plan` | `hash` string, `change` of `no-op\|update\|needs-approval`, and `schema` of `none\|additive\|breaking`. Include deployment-affecting inputs in the hash. Changed plans or plans needing approval refuse before the first write: see [approval](#when-the-plan-is-read). |
 | `migrate` | `migrations`, an array of applied migration names. |
 | `upload` | `deployments`, a map from service name to expected live deployment ID. Submit activation here. A no-op can adopt a deployment already serving the expected commit. |
-| `read_live` | `services`, a map from service name to `{commit, deployment, activatedAt}`. Activation time is a timestamp. At promotion, return `done:false` while the expected deployment is pending. The machine polls until every expected ID and commit is live or the promotion wait expires. |
+| `read_live` | `services`, a map from service name to `{commit, deployment, activatedAt}`. Activation time is a timestamp. At promotion, return `done:false` while the expected deployment is pending. The machine polls until every expected ID and commit is live or the promotion wait expires. **`deployment` has to be another one after every upload, also after one that only changes settings,** and has to name what serves now. Right before and after a rollback the step is asked without `evidence.upload`, and then answers what is live, whatever that is. |
 | `verify` | `checks`, a map from check name to `ok\|failed\|unknown`. Exit 0 with `failed` for measured failure. An empty map or an unknown result holds unless another check measured failure. A name that is there twice is no answer: see below. |
-| `rollback` | `restored`, a map from service name to the restored commit. Read provider state and compare it to the rollback point before returning `done:true`. Include any required removal of newly introduced services in that check. |
+| `rollback` | `restored`, a map from service name to the restored commit. Read provider state and compare it to the rollback point, by deployment and not only by commit, before returning `done:true`. Include any required removal of newly introduced services in that check. |
 
 **A name that is there twice in the answer of `verify`** makes the whole answer worthless, because the two may contradict each
 other. The release then ends as crashed with exit 5 and does not roll back: a contradiction is no measured failure. Mend the
 step and run `release resume ID`. Versions before 1.4.0 took the last one, so a failure that stood first was lost.
 
+#### When the plan is read
+
+The plan carries the approval. It is read again at the last moment before the first write of a release. If it has changed
+or needs approval then, nothing is written. **After the first write it is not read again,** also not by `resume`: the release
+goes on with the plan that was approved, and the result shows that one. Stopping between the migration and the upload
+would leave a migrated database with the old program. To stop a release there, let the `upload` step refuse, and go back
+with `release rollback ID`.
+
 ### What is hidden and what is not
 
 This holds for every variable in `pass_env` and `pass_env_prefixes` with at least 8 characters, in stderr, evidence, the
-journal, the result and the notification.
+journal, the logs, the result and the notification, in what the `notify` and `detach` hooks write, and in
+`--instruction-ref`.
 
 - **Any 16 letters in a row of a private key,** or of another PEM block, wherever its lines are broken, joined or
   indented, and wherever stderr is cut. The key may be listed itself, inside a JSON document, or either of them in Base64.
   Sixteen letters are 96 bits, so no ordinary word is ever taken for a part of a key.
+- **The beginning of a listed value** at the very end of what a step writes, from 8 characters on, because a step that is
+  stopped at its time limit may be in the middle of it.
+- **Whatever follows `Authorization:`,** up to the end of the line or the quotation mark, and a text under that name in JSON,
+  whether it is listed or not, as soon as any variable is listed. The word for the kind stays, such as `Bearer`.
 - **A listed value of several lines** is hidden whole, and so is each of its lines with at least 8 characters, wherever it
   stands. The `-----BEGIN` and `-----END` lines of a key stay.
 - **Every text and long number inside a listed value,** wherever it stands alone: in a JSON document, also one that is
@@ -421,7 +465,8 @@ journal, the result and the notification.
   not open. The names of a word are `type`, `region`, `location`, `zone`, `environment`, `auth_uri`, `token_uri`,
   `auth_provider_x509_cert_url`, `client_x509_cert_url`, `universe_domain` and `storage_bucket`. Under these a text stays only
   if it is open: no user, no query, and no part that looks random. They count in any case, and with or without `_` or `-`.
-- **Of a hidden text, each part that looks random and each password in an address,** because an error often names only that. A
+- **Of a hidden text, each part that looks random, each password in an address, and each user and password packed as one
+  word of Base64,** as in a `Basic` header or Docker's `auth`, because an error often names only that. A
   part looks random with 8 digits, with 16 letters and digits in a row that mix cases or have a digit among them, or with 24
   of any kind. A name in a document that looks random is hidden as well.
 
@@ -434,7 +479,7 @@ that is resumed or rolled back still knows its own version. Two cases remain, an
 
 - **That very value is changed, moved to another place, or no longer listed while a release is on its way.** Then nobody can
   tell whether the version is its own. The release does not go live, writes nothing again and says what to run. List the
-  value as before, and `resume` goes on. The same holds for a release that v1.3.13 or earlier began with such an ID.
+  value as before, and `resume` goes on. The same holds for a release that v1.3.14 or earlier began with such an ID.
 - **Another ID takes its place in the same variable.** The two read the same, and only the commit tells them apart. So do
   not list deployment IDs as credentials.
 
@@ -448,7 +493,8 @@ become the same are numbered.
 - A part of a key with fifteen letters or fewer, unless it is a whole line with at least 8. So a last line of `Qw==` stays if
   it is printed alone. After the line before it, it goes.
 - A key in another form: its numbers as `openssl rsa -text` prints them, hexadecimal, or its raw bytes.
-- A key or a credential that is encrypted, compressed, reversed, or in Base64 twice.
+- A key or a credential that is encrypted, compressed, reversed, in hexadecimal, with HTML entities such as `&amp;`, or in
+  Base64 twice.
 - Base64 of a credential that is broken into lines of fewer than 20 letters.
 - A credential with other text in the middle of it, or inside more than three encodings.
 - A text in a listed value with fewer than 8 characters, or an identifier under a harmless name.
@@ -462,8 +508,9 @@ By default the machine starts that process in its own session. Some fleets
 wrap each command in a scope and stop everything in it when the command
 returns. Set `release.detach` to a repository-relative executable for those.
 The machine runs it with the full child command as its arguments and the same
-environment, log and working directory. It must `exec` that command in a
-place that outlives the caller, keeping the inherited file descriptors:
+environment and working directory. It must `exec` that command in a
+place that outlives the caller. The child opens its log itself. What the hook
+writes goes into that log too, without listed credentials:
 
 ```sh
 #!/bin/sh
@@ -560,7 +607,7 @@ earlier run's URL. The action saves the updated artifact to the current run.
 You can also restore a journal yourself and pass its `record-directory`.
 
 The action takes over a journal of up to 64 MB packed, 1 GB unpacked and 100,000 files.
-From a larger one it says so on stderr and runs nothing.
+From a larger one it says so on stderr and runs nothing. If GitHub is slow, it keeps trying for up to five minutes in all.
 A runner that dies before its artifact is uploaded takes the journal with it.
 The log keeps every saved record, but a new `ship` then has only `check` to
 tell it what the lost one did.
@@ -593,7 +640,9 @@ The program is written in [Blood](https://blood-lang.org) and pinned to one comp
   Without root, unpack the `musl-dev` package anywhere and point `BLOOD_MUSL_SYSROOT` at the folder that holds its
   `usr`. On a Mac, `BLOOD_CPU=generic` with the plain command is the published build.
 - `dist/trial check "$PWD/dist/release"` plays the commands in [scenarios.json](contract/scenarios.json) and compares
-  every answer with what v1.3.5 gave. `ONLY=verify` picks scenarios by name.
+  every answer with what v1.3.5 gave. `dist/trial check --only verify "$PWD/dist/release"` plays the scenarios
+  with that in their names; `front` and `kill` take the same option. Such a selection says that it is one, and `prove` never
+  counts it.
 - `dist/trial front "$PWD/dist/release"` tries what only counts when the built program uses it: credentials in every
   spelling (it needs `jq`), damaged journals, an approval that is withdrawn or a record that is saved by somebody else in
   the middle of a release, a journal restored through `curl`, and publishing with real `git`.

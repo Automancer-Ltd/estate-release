@@ -122,9 +122,22 @@ A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, whi
   From then on a write may have begun. If the program died in between, none has, but nobody can know that. Half a
   deployment is finished, or taken back to where it began.
 - **A rollback looks first.** Whatever it finds live it would replace, and the journal does not know who else deploys. A
-  service may be at the rollback point or at what this release deployed; anything else is somebody's, and the release is
-  held and says what is live. If everything is back already, nothing is written. If it cannot be read, it is held as well.
-  `--take-away DEPLOYMENT` lets a person replace a version by its name.
+  service may run the very deployment of the rollback point, or what this release deployed; anything else is somebody's, also
+  another deployment of the old commit, and the release is held and says what is live. If it cannot be read, it is held as
+  well. `--take-away DEPLOYMENT` lets a person replace a version by its name. Whether anything has to be taken back is for the
+  step's `check` to say: this look never overrules a `done:false`.
+- **What the tool says about the world comes from asking the provider after the act.** The step says that it is done, and then
+  `read_live` has to show it, by commit and by deployment (`Record.taken_back`, `Site.see_it_back`). Where two deployments
+  read the same, or a third one of the same commit is live, stderr says what nobody can know. Until late in the making of this
+  version the look before the write compared only the commit and could answer for the step. So a release that changed only
+  settings was "rolled back" without a write, while the version that had failed stayed live. v1.3.13 and v1.3.14 do this right. The
+  comparison missed it because every scenario and every kill made a new commit for each release; three scenarios and 16 kills
+  now release the same commit again, and every kill compares the end with what the provider serves.
+- **What writes is what was rehearsed.** The digest of the step files is taken once more right before each intent, and the
+  keeper looks at its own program again before it starts it. A forward write is refused if anything differs from when the
+  command began. The way back is not: a person may be mending it while a bad version is live. If its file changed since the
+  `check`, it is checked once more and then taken, by hand and after a failed verification alike, because leaving the bad
+  version live is worse than going back by a way that was not rehearsed.
 - **A rehearsal counts only where it was made.** The record keeps a digest of the running system, the checkout's path, the
   configured step paths and what is in those files. If anything differs, or an earlier version dropped it, the release
   rehearses again. So it does if a step's file cannot be read, and then stderr names the file. The release goes on, because
@@ -132,7 +145,7 @@ A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, whi
 - **The keeper takes nobody's word.** It is another process, so it reads the record itself, and runs the step only if this
   very intent is there, with the same number and time limit.
 - **A record that cannot be true** is refused before any step runs, with what is missing and what to do. No version can save
-  such a record: the state machines of v0.1.0 to v1.3.13 were walked through every event, and all 946 kinds of record that
+  such a record: the state machines of v0.1.0 to v1.3.14 were walked through every event, and all 946 kinds of record that
   they can leave are taken up.
 
 ### Who wrote last
@@ -199,6 +212,9 @@ trials always leave two such files open, and every step says which files it was 
 - **No listed value can turn an answer into none.** The form of an answer is never cleaned. The names of the protocol, its
   few words, a full commit and the time in `activatedAt` stay as they are, because an answer after a real write must not be
   lost. Names that become the same are numbered.
+- **A phase has one end.** Whatever is read inside a writing phase gets what is left of its time (`Site.read`, `by`), and so does
+  each download of a journal in the action. A limit of its own for each call would let many calls take many times as long.
+- **What is kept in mind of old calls is when and where they were made** (`Made`), and not what they were answered.
 - **What answers are compared by stays comparable.** A service's name or a deployment is hidden only if it was listed itself or
   looks random, and then it says which secret it was, by the variable and the place in it. No digest
   of the secret is kept, since a short one could be guessed from it. Two services never become one, and one never becomes another
@@ -217,7 +233,7 @@ trials always leave two such files open, and every step says which files it was 
 - **What is secret inside a listed value counts for itself** (`inside`): the texts of a document, the values of settings, a
   password in an address, and whatever looks random in any of them. A name proves only that a text is harmless, never that
   it is secret: 8 names for an identifier, and 11 for a word, which has to look like one. `trial front` prints every text of a
-  document with odd names and compares what is left with what v1.3.13 left (`contract/odd-names-v1.3.13.json`, written by
+  document with odd names and compares what is left with what v1.3.14 left (`contract/odd-names-v1.3.14.json`, written by
   `trial odd`). The [README](../../README.md#what-is-hidden-and-what-is-not) says what
   is not found.
 - **Phases come in six kinds, by the evidence that they need and leave.** `drive` has one function for each kind. A phase of
@@ -347,7 +363,7 @@ These behave differently on purpose:
 - **Part-way through a release:** stop the command, then `RELEASE_MACHINE_REF=v1.3.8 release resume ID`. If a `do` is
   still running, the Node version answers `release-journal-busy` until it ends, because the keeper holds its lock too.
 - **Two exceptions.** If the keeper was killed as well, Node cannot see the orphan. Wait out the step's time limit first.
-  And v1.3.11 to v1.3.13 do not roll back a release that was killed during an upload which landed all the same: they take
+  And v1.3.11 to v1.3.14 do not roll back a release that was killed during an upload which landed all the same: they take
   it for somebody else's, and stop with `rollbackFailed`. Nothing is lost: run `resume` with them, or `rollback` with 1.4.0.
 
 The same moves work forwards. `trial kill` stops a release at every stage with one version and finishes it with the other,
@@ -367,14 +383,14 @@ in both directions.
 | P1: what is known of a call | Every combination of its word, its lock, its place and the search: 162 | Only a saved word or a free lock says that it ended |
 | W3: restoring | Every way that GitHub can fail to answer; journals that lag, contradict or hold another release; a cut at every disk operation | Nothing here is lost, and each failure is told apart |
 | P2, P3, P4: what changes while a release is stopped | A simulated ship, killed after each of its 22 saves. Then the hash, the approval, the schema, the live version, the system, a step's file or the hour changes, and it is resumed | 176 cases: before the first write it reads again, after it keeps its way back |
-| P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back, or not told the truth; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 65 of 65 |
-| Going back and forth | `trial kill` with v1.3.13, and before it v1.3.12, v1.3.10 and v1.3.8, finishing what this began, and the other way round | 40 of 40, 36 of 36 |
+| P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back, or not told the truth; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 81 of 81 |
+| Going back and forth | `trial kill` with v1.3.14, and before it v1.3.13, v1.3.12, v1.3.10 and v1.3.8, finishing what this began, and the other way round | 56 of 56, 52 of 52 |
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
-| The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115, two of them on purpose different |
+| The contract | `trial check`: 118 scenarios, compared with what v1.3.5 answered | 118 of 118, two of them on purpose different |
 | P6 | Properties: no listed value survives in any form, split at any byte. 288 spellings of 8 values, written by Python, Node, jq, Perl and OpenSSL. Numbers that were rounded or have an exponent. Key files in other layouts, cut at every byte. Values of several lines, longer than what is held back, and across the cut in a very long line | None shown |
-| Each part is used | `trial front`: 32 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 32 of 32 |
-| P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 115 of 115 |
-| D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.13 can leave, each resumed | Same bytes; each taken up, none writes on what it has not read |
+| Each part is used | `trial front`: 35 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 35 of 35 |
+| P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 118 of 118 |
+| D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.14 can leave, each resumed | Same bytes; each ends where its state says that it should, after exactly the writes that were still missing |
 
 v1.3.5 fails five of the 33 kills it can be put through, all of them orphans that write twice or after a rollback.
 
@@ -397,7 +413,7 @@ P5 has been taken out, one at a time, to see something fail. The same was done w
 in `redact`, `key`, `inside`, `said`, `protocol`, `config`, `pin`, `github`, `checkout` and `steps`, and with every rule of `trial publish`. A new
 guard needs the same, and a warning from the linter does not count as noticing.
 
-On 24 December 2026 that was 730 mistakes, each planted alone. A test or trial noticed 724, and one of these, git's part in
+On 24 December 2026 that was 803 mistakes, each planted alone. A test or trial noticed 797, and one of these, git's part in
 a reftable repository, only where git is 2.45 or later. The other six change nothing that can be seen:
 
 - The age of a rehearsal compared in milliseconds and not in seconds: the largest age that `deploy.json` takes still fits.
@@ -407,6 +423,17 @@ a reftable repository, only where git is 2.45 or later. The other six change not
 - A record with the very last number that can be counted on from: it is refused when it is read, or by the next command.
 - The stop of a command that would rehearse a third time. Nothing can lead there. It is kept because another mistake then
   ends the command, and does not keep it busy for ever.
+
+**Every number in the program** was also made one higher and one lower, each alone: 435 of them, among them the limits, the
+defaults, the pauses and the exit codes. A unit such as a thousand was made ten times larger and smaller. What a person can
+rely on has a test at its exact edge, or the README names it and a test compares the two. These are the ones that nothing
+notices, and why that is no harm:
+
+- How long one look at a pipe or a process lasts before the next, and by how much a program that hangs is outwaited: `curl`,
+  `git`, `gh`, `ps`. A nanosecond or a millisecond more is not visible. The limits that a project sets are tested exactly.
+- What only macOS runs, in tests on Linux: the exit code of `lsof`.
+- Guards that stand before a stricter one, such as the length of a time that is then parsed.
+- How many letters are looked at before a private key is compared letter by letter. That only decides how fast it is.
 
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
 within the settle time, and an orphan that nobody can find ends by its time limit.
@@ -424,6 +451,7 @@ one at a time, and at least one trial of that program had to say so by its own m
 | Writing down who wrote last, and reading it | `front`: "the clock went back between two releases", "the order of writers is damaged" |
 | The look at what is live before a rollback | `front`: "somebody else's version is live at a rollback"; 13 scenarios |
 | The keeper's own look at the intent | `kill`: "a keeper without a saved record", "a keeper whose intent was saved with another limit" |
+| The end of a release that started in the background, or what the provider got from it | `front`: "every command at the same moment" makes one start fail, and fails itself if that is not seen |
 | Cleaning the answers | `front`: eight credentials in every spelling, and "a credential comes back as a number"; two scenarios |
 | The letters of a private key, or the texts of a listed document | `front`: "a private key in every layout", for the key and for its file; "a listed document with odd names" |
 | The lock of a route for itself, or a folder for each run of `trial` | `front`: "every command at the same moment"; "a commit is published with real git" |
@@ -431,6 +459,8 @@ one at a time, and at least one trial of that program had to say so by its own m
 | Keeping the form of an answer: the names of the protocol, or a commit | `front`: "listed values that are pieces of an answer" |
 | Cleaning stderr, and its last line without an end | The same trials of `front` |
 | Binding a rehearsal to the system, the checkout or the steps: each, and all | `front`: "a rehearsal of another checkout, system or step does not count" |
+| The look at what is live after a rollback, or the deployment in it | `front`: "a change of settings only"; two scenarios; the kills "the same commit again" |
+| Listening to the `detach` hook | `front`: "a detach hook writes a credential" |
 | `curl` in the action, and keeping the token from the next host | `front`: "the action goes on with a journal that another job kept" |
 
 The notification has no cleaning of its own: it is made from the record, which holds only cleaned answers. The trials read
@@ -449,16 +479,18 @@ Each of these would have been built in otherwise:
 Taking the guards out one at a time found one more: a process that could not be ended was written down as gone. Now it
 still counts as running, and the command stops by name.
 
+Saying for each of the 946 old records how it has to end found another. The oldest records hold a bare count, and the time of
+the last save stands for when the call was made. Each `resume` saves, so the call seemed new again each time, and a release
+that had stopped in the middle of a write was waited for without end. The time is now written down before it is lost.
+
 ### Not shown
 
-- **macOS.** No Mac has run this version. Without one, this is known: the macOS branches of the code pass the type check,
-  and an earlier state of this branch passed every proof on macOS 27 (Apple silicon). Not known is whether this version
-  builds, links and keeps its locks there. On a Mac with Blood 0.0.20, `git` and `jq`, somebody has to run
-  `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`,
-  on a machine that has 4 GB free. On Linux it takes 1.5 GB at its highest, while the compiler builds the program and
-  nothing else runs, and 1.1 GB with up to 48 trials beside the compiler's own tests. On a Mac it was never measured.
-- On GitHub, a candidate has been built on Linux x86-64, and the action has shipped in one job and gone on in the next, from
-  an earlier commit of this branch. Linux arm64, macOS and the `published` check have not run there.
+- **This very commit on GitHub, on macOS and on Linux arm64.** Commit `04e531b` of this branch passed every proof on GitHub,
+  on Linux x86-64, Linux arm64 and macOS on Apple silicon, and the action shipped in one job and went on in the next. What
+  came after it was proved on Linux x86-64 only, on machines of our own. On a Mac with Blood 0.0.20, `git` and `jq`, this
+  proves it: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`. On Linux that takes 1.5 GB
+  of memory at its highest.
+- The `published` check has not run on GitHub, because there is nothing to check yet.
 - Nothing has been published, so the new launcher has fetched v1.3.5 but not a Blood program from GitHub.
 - The simulated disk treats a new folder as safe at once, so it cannot test the loss of the journal folder itself. The
   program flushes the parent folder anyway, because POSIX does not promise it.
@@ -498,19 +530,23 @@ proof is skipped if it has already passed for exactly the code it protects. The 
 own, and lies in `dist/release` once it has passed. So two proofs in one checkout do not disturb each other; Blood's own
 commands take turns.
 
+Each suite ends with a line that says whether all of it was played, and only that line lets a proof be remembered
+(`trial/tally.blood`). A selection with `--only` ends well and says that it proves nothing of the rest. A turn that cannot be
+had, a warning or a line that is missing makes the proof fail.
+
 | Proof | What it protects | Pull request | `trial prove` | Candidate, 3 platforms |
 |---|---|---|---|---|
 | `blood check`, `blood lint` | Types, effects, linear locks; no warnings | Always | Yes | Yes |
 | Tests on the simulated world, disk and clock | P1 to P8 around the rules: saving, locks, who may write, records, credentials, pins | Always | Yes | Yes |
 | Model of the writes (`@tag("model")`) | P1, P5 and an end by name, in any order of events | When its code changed | Yes | Yes |
 | Model of the journey | P2, P4 | Always | Yes | Yes |
-| `trial check`, 115 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
-| `trial front`, 32 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
-| `trial kill`, 65 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
+| `trial check`, 118 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
+| `trial front`, 35 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
+| `trial kill`, 81 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
 | The action, in the job `self-test` | W2, W3 | When its code changed | No, only GitHub can | |
 | Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Always | Yes | Yes |
 | The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Linux x86-64 |
-| Mixed with v1.3.13, 40 and 36 kills | Going back and forth | | By hand: `trial kill A -- B` | |
+| Mixed with v1.3.14, 56 and 52 kills | Going back and forth | | By hand: `trial kill A -- B` | |
 | `published=REF` | The published file, how it is fetched and checked, and `v1` | | `release --fetch v1`, then `trial check` with that file | After publishing |
 | Secret scan | Nothing private in a public repository | Always | No | |
 

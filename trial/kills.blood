@@ -13,8 +13,9 @@ priv enum Victims {
     KeeperFrozen
 }
 
+/// With `again` that commit is live already, so the release only changes settings.
 /// `then` carries on with `resume`, or with a `rollback` that the old upload must not outlive.
-priv struct Kill { at: str, victims: Victims, command: str, then: str = "resume", ends: str, worker_seconds: u64 = 0 }
+priv struct Kill { at: str, victims: Victims, command: str, then: str = "resume", ends: str, worker_seconds: u64 = 0, again: bool = false }
 
 /// Every state in which a step runs, and for writes also just before and just after the write.
 priv fn every_kill(first: Version, second: Version) -> Vec<Kill> {
@@ -41,6 +42,11 @@ priv fn every_kill(first: Version, second: Version) -> Vec<Kill> {
     let ends = if first is .Blood && second is .Guarded { looks: true } { "rollbackFailed" } else { "rolledBack" }
     let back = Kill { then: "rollback", ends, ..Kill.new("uploading do", .Release) }
     kills.push(back)
+    // The commit is the same before and after, so only the deployment tells one from the other.
+    for at in ["uploading check", "promoting read", "verifying read", "rollingBack check"] { kills.push(Kill { again: true, ..Kill.new(at, .Release) }) }
+    for at in ["uploading do", "uploading did", "rollingBack do", "rollingBack did"] {
+        for victims in [Victims.Release, .ReleaseAndStep, .Step] { kills.push(Kill { again: true, ..Kill.new(at, victims) }) }
+    }
     if first is .Old { return kills }
     kills.push(Kill.new("uploading do", .ReleaseWhileHung))
     if first is .Guarded { .. } {
@@ -88,13 +94,16 @@ priv fn Project.route_is_closed_to_node(p: Project) -> bool needs { std.sys.Fs }
     if !(std.os.target() is .Linux) { return true }
     let key = "${std.path.resolve(p.dir)?}/.release-records/route/acme/web:test"
     let name = "@estate-release-${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(key)))}"
-    std.text.from_utf8_lossy(std.sys.Fs.read("/proc/net/unix")?).contains(name)
+    // The kind counts too: 0001 is a stream, and a name of another kind would not be in its way.
+    std.text.from_utf8_lossy(std.sys.Fs.read("/proc/net/unix")?).lines().any({ l => l.ends_with(name) && l.contains(" 0001 ") })
 }
+
+/// How many [[others]] there are. If one is lost, the suite is not whole.
+priv const OTHERS: u64 = 7
 
 /// What went wrong, if anything did.
 pub fn Kill.act_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } {
-    let wrong: Option<Option<str>> = try { k.try_out(m, at, first, second)? }
-    if wrong is .Some(w) { w.clone() } else { .Some("the trial itself broke") }
+    k.try_out(m, at, first, second) catch { std.sys.IoError { kind, path } => .Some("the trial itself broke: $path: $kind") }
 }
 
 pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
@@ -102,10 +111,14 @@ pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<s
     let health = if k.ends == "rolledBack" { "failed" } else { "ok" }
     p.controls("{}")?
     let words: Vec<str> = [k.command.clone()]
-    if k.command == "verify" {
+    // What is live before the release that is killed: what there was before any, or an earlier one.
+    let before_it = "first"
+    let ships: u64 = (if k.again { 1 } else { 0 }) + (if k.command == "verify" { 1 } else { 0 })
+    for i in 0..ships {
         let live = p.run(["ship"], Map.new())
-        if live.code != 0 { return .Some("the first ship did not go live: ${live.line}") }
-        words = ["verify", p.ids()[0].clone()]
+        if live.code != 0 { return .Some("an earlier ship did not go live: ${live.line}") }
+        let id = text_of(live.line, "release")
+        if i + 1 == ships && k.command == "verify" { words = ["verify", id] } else { before_it = id }
     }
     // Only Linux hands a keeper what its step left behind.
     let unmarked = k.victims is .Step && std.os.target() is .Linux
@@ -135,7 +148,7 @@ pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<s
     let killed_release = !(k.victims is .Keeper | .Step | .KeeperFrozen)
 
     // Whoever carries on starts while the old step still hangs, and must not write beside it.
-    let id = p.ids()[0].clone()
+    let id = p.ids()[p.ids().len() - 1].clone()
     let carrying: std.sys.IoChild = if killed_release {
         let _ = std.sys.IoChild.wait(move running)?
         if orphan_alive && k.victims is .Release && !is_node(first) && !p.route_is_closed_to_node()? {
@@ -157,13 +170,15 @@ pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<s
     for _ in 0..24 {
         if k.is_done(p, id) { break }
         std.sys.Clock.sleep(std.time.millis(500))
-        let _ = p.run_with(second, [k.then.clone(), id.clone()], Map.new())
+        let again = p.run_with(second, [k.then.clone(), id.clone()], Map.new())
+        if again.code >= 254 { return .Some("${k.then} did not end by itself: ${again.line}") }
     }
     let state = text_of(std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "", "state")
     if state != k.ends { return .Some("ended $state after $exit") }
     // Whatever the worker still means to do, it would have done by now.
     if k.worker_seconds > 0 { std.sys.Clock.sleep(std.time.seconds(k.worker_seconds.to_i64())) }
     let writes = p.lines("writes.log")
+    if k.again { writes = [w.clone() for w in writes if w.ends_with(id)] }
     let late = writes.find_index({ w => w.starts_with("late") })
     let last = writes.find_index({ w => w.starts_with("upload") })
     if late is .Some(l) && last is .Some(u) && l > u { return .Some("a worker of the killed step wrote after the next write") }
@@ -173,13 +188,24 @@ pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<s
         let expected: u64 = if name == "rollback" && k.ends != "rolledBack" { 0 } else { 1 }
         if count != expected { return .Some("$name was written $count times") }
     }
+    if writes.find({ w => !w.ends_with(id) && !w.starts_with("late") }) is .Some(other) { return .Some("the provider has a write that is not of $id: $other") }
     if k.ends == "rolledBack" && !writes[writes.len() - 1].starts_with("rollback") { return .Some("an older write landed after the rollback") }
+    // And what the provider serves in the end is what the release says.
+    let serves = p.lives()
+    if k.ends == "live" || k.ends == "verified" { if serves != id { return .Some("it says ${k.ends}, and $serves is live") } }
+    if k.ends == "rolledBack" && serves != before_it { return .Some("it says rolledBack, and $serves is live, not $before_it") }
     .None
 }
 
-priv fn Kill.is_done(k: Kill, p: Project, id: str) -> bool needs { std.sys.Fs } {
-    text_of(std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "", "state") == k.ends
+/// The deployment that the made-up provider serves.
+pub fn Project.lives(p: Project) -> str needs { std.sys.Fs } {
+    let live: Option<str> = try { std.json.Cursor.new(std.sys.Fs.read_text("${p.dir}/provider.json")?).field("live")?.field("deployment")?.as_str()? }
+    live ?? "first"
 }
+
+priv fn Project.state_of(p: Project, id: str) -> str needs { std.sys.Fs } { text_of(std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "", "state") }
+
+priv fn Kill.is_done(k: Kill, p: Project, id: str) -> bool needs { std.sys.Fs } { p.state_of(id) == k.ends }
 
 /// Calls that were not given the files they should have. A `do` gets its call's lock and nothing
 /// more, whatever the release itself was started with: see [[leave_files_open]].
@@ -227,15 +253,18 @@ priv fn overtaken(m: Machine, first: Vec<str>, second: Vec<str>) -> Option<str> 
     let shipping = p.start(second, ["ship"])?
     std.sys.Clock.sleep(std.time.millis(1500))
     let went = try std.sys.write_text("${p.dir}/go", "")
-    let _ = std.sys.IoChild.wait(move shipping)?
+    let shipped = std.sys.IoChild.wait(move shipping)?
     went?
+    if !(shipped is .Code { code: 0 | 75 }) { return .Some("the new release ended with $shipped") }
     let newer = p.ids()[p.ids().len() - 1].clone()
     for _ in 0..24 {
-        if text_of(std.sys.Fs.read_text("${p.dir}/.release-records/$newer.json") ?? "", "state") == "live" { break }
+        if p.state_of(newer) == "live" { break }
         std.sys.Clock.sleep(std.time.millis(500))
         let _ = p.run_with(second, ["resume", newer.clone()], Map.new())
     }
+    if newer == old || p.state_of(newer) != "live" { return .Some("the new release did not go live: ${p.state_of(newer)}") }
     let writes = p.lines("writes.log")
+    for id in [old.clone(), newer.clone()] { for name in ["migrate", "upload"] { if [w.len() for w in writes if w == "$name $id"].len() != 1 { return .Some("$name was not written once for $id: ${std.text.join(writes, ", ")}") } } }
     let late = writes.find_index({ w => w == "late upload $old" })
     let first_new = writes.find_index({ w => w.ends_with(newer) }) ?? return .Some("the new release never wrote")
     if late is .Some(l) && l > first_new { return .Some("the old upload landed on the new release") }
@@ -264,8 +293,9 @@ priv fn held_back(m: Machine, program: Vec<str>, name: str, saved: str, reply: s
     let order = "{\"journal\":\"$dir\",\"release\":\"$id\",\"step\":\"upload\",\"count\":1,\"call\":\"$call\",\"checkout\":\"$dir\",\"program\":\"step\",\"input\":\"{}\",\"until\":\"$until\",\"hidden\":[],\"address\":null}"
     let sent = try keeper.write_all(std.bytes.of_str(order))
     keeper.close_stdin()
-    let _ = std.sys.IoChild.wait(move keeper)?
+    let ended = std.sys.IoChild.wait(move keeper)?
     sent?
+    if !(ended is .Code { code: 0 }) { return .Some("the keeper ended with $ended") }
     let ran = std.sys.Fs.exists("$dir/ran")?
     if ran == runs { .None } else { .Some(if ran { "ran its step" } else { "did not run its step" }) }
 }
@@ -309,20 +339,18 @@ priv fn version_of(program: Vec<str>) -> Version needs { std.sys.Fs } {
     if text.contains("previous-write-not-cleared") { .Guarded { looks: text.contains("live-version-changed-elsewhere") } } else { .Old }
 }
 
-pub fn kill_all(programs: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn kill_all(programs: Vec<str>, m: Machine, cases: Cases) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
     let split = programs.find_index({ a => a == "--" }) ?? programs.len()
     let first = programs.slice(0, split)
     let second = if split < programs.len() { programs.slice(split + 1, programs.len()) } else { first.clone() }
-    let all: Vec<Kill> = []
-    for k in every_kill(version_of(first), version_of(second)) {
-        if "${k.at} ${k.victims} ${k.then}".contains(only) { all.push(k.clone()) }
-    }
+    let every = every_kill(version_of(first), version_of(second))
+    let all = [k.clone() for k in every if cases.has("${k.at} ${k.victims} ${k.then}${if k.again { " again" } else { "" }}")]
     let results = in_order(std.tasks.run_workers(AT_ONCE, { w => [all[i].act_out(m, i, first, second) for i in 0..all.len() if i % AT_ONCE == w] }))
     let wrong: u64 = 0
     for i in 0..results.len() {
         if results[i] is .Some(why) {
             wrong += 1
-            std.sys.Stdio.write_out("WRONG k$i ${all[i].at}, ${all[i].victims}, then ${all[i].then}: $why\n")?
+            std.sys.Stdio.write_out("WRONG k$i ${all[i].at}, ${all[i].victims}, then ${all[i].then}${if all[i].again { ", the same commit again" } else { "" }}: $why\n")?
         } else if !is_node(first) && !is_node(second) {
             let stray = Project { dir: "${m.base}/k$i", machine: m.clone(), program: [], github: true }.stray_files()
             if stray.len() > 0 {
@@ -331,17 +359,19 @@ pub fn kill_all(programs: Vec<str>, m: Machine, only: str) -> u8 needs { Outside
             }
         }
     }
-    let more: u64 = 0
-    if only.is_empty() && !is_node(first) && !is_node(second) {
+    // These are of another kind and have no such name, so a selection leaves them out.
+    let more: u64 = if is_node(first) || is_node(second) { 0 } else { OTHERS }
+    let played = all.len()
+    if cases is .All && more > 0 {
         for o in others(m, first, second) {
-            more += 1
+            played += 1
             if o.1 is .Some(why) {
                 wrong += 1
                 std.sys.Stdio.write_out("WRONG ${o.0}: $why\n")?
             }
         }
     }
-    let count = all.len() + more
-    std.sys.Stdio.write_out("${count - wrong} of $count kills carried on correctly\n")?
-    if wrong == 0 && count > 0 { 0 } else { 1 }
+    let t = Tally { suite: .Kills, cases: cases.clone(), played, all: every.len() + more, wrong }
+    std.sys.Stdio.write_out("${t.line()}\n")?
+    t.code()
 }

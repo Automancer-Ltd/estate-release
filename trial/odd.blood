@@ -1,4 +1,4 @@
-/// A listed document with names that nobody thought of. Whatever v1.3.13 hides of it is hidden here too, but
+/// A listed document with names that nobody thought of. Whatever v1.3.14 hides of it is hidden here too, but
 /// for the names that the README calls harmless.
 namespace trial
 
@@ -10,8 +10,8 @@ namespace trial
 
 priv const ODD: str = "contract/odd-names.json"
 
-/// What v1.3.13 left readable of it, written by `trial odd node release.mjs`.
-priv const LEFT_BEFORE: str = "contract/odd-names-v1.3.13.json"
+/// What v1.3.14 left readable of it, written by `trial odd node release.mjs`.
+priv const LEFT_BEFORE: str = "contract/odd-names-v1.3.14.json"
 
 /// Every text in the document, each line of it that could be recognised, and the numbers.
 priv fn pieces_of(v: std.json.Value, path: str) -> Vec<Piece> {
@@ -80,7 +80,7 @@ pub fn hides_as_much(m: Machine, at: str, program: Vec<str>) -> Option<str> need
     let before = std.json.decode<Vec<Piece>>(std.sys.Fs.read_text(LEFT_BEFORE)?)?
     let now = odd_names(m, at, program)?
     for left in now {
-        if !before.contains(left) && !odd.harmless.contains(left.path) { return .Some("readable, and v1.3.13 hides it: ${left.path}: ${left.text}") }
+        if !before.contains(left) && !odd.harmless.contains(left.path) { return .Some("readable, and v1.3.14 hides it: ${left.path}: ${left.text}") }
     }
     for path in odd.harmless { if !now.any({ l => l.path == path }) { return .Some("harmless, and gone: $path") } }
     .None

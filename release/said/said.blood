@@ -129,6 +129,12 @@ priv fn Cleaning.text(mut c: Cleaning, plain: str, at: u64, hide: release.Redact
     if c.under == "activatedAt" && (try release.Moment.parse(plain)) is .Ok(_) { return plain.clone() }
     if (c.under == "change" || c.under == "schema") && WORDS.any({ w => w == plain }) { return plain.clone() }
     if c.open.len() > 0 && c.open[c.open.len() - 1].under == "checks" && HEALTH.any({ w => w == plain }) { return plain.clone() }
+    // Whatever this holds is a credential, listed or not.
+    if std.text.ascii_lower_str(c.under) == "authorization" && hide.hides_anything() {
+        if plain == release.HIDDEN { return plain.clone() }
+        if !c.found.contains(release.HEADER) { c.found.push(release.HEADER.clone()) }
+        return release.HIDDEN.clone()
+    }
     let in_deployments = c.open.len() > 0 && c.open[c.open.len() - 1].under == "deployments"
     let kind: Kind = if in_deployments || c.under == "deployment" || c.under == "hash" { .Compared } else if c.under == "digest" || c.under == "location" { .Found } else { .Text }
     if at < c.document && kind is .Text { return release.HIDDEN.clone() }

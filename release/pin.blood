@@ -111,7 +111,7 @@ pub fn fetch_published(pin: str) -> str needs { http.Client, Provenance, std.sys
 /// The pin that applies: the override, or the one in the chosen environment of `deploy.json`.
 priv fn pin_for(argv: Vec<str>, folder: str, journal: Journal) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var_non_empty("RELEASE_MACHINE_REF") is .Some(pin) { return .Some(pin) }
-    let deploy = Deploy.parse(std.sys.Fs.read_text(std.path.join(folder, "deploy.json")) ?? "")?
+    let deploy = Deploy.parse(deploy_text(folder))?
     let wanted = Wanted.parse(argv)?
     let env = wanted.env.clone()
     if deploy.environments is .Some(_) && wanted.command.id() is .Some(id) {

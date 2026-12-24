@@ -44,6 +44,8 @@ pub fn Inputs.problem(i: Inputs) -> Option<str> {
 
 /// How long the list of artifacts may lag behind an upload that has just finished.
 priv const PAUSES: [i64; 6] = [0, 1, 2, 4, 8, 16]
+/// How long all of it may take, with every page, every download and every pause.
+priv const LONGEST_RESTORE_S: u64 = 300
 
 /// Whether a restored record is one this command can start from. The list can still show an
 /// earlier copy, saved while the release was moving, before the newest appears.
@@ -85,10 +87,12 @@ pub fn Inputs.may_start(i: Inputs, came: Handover) -> bool needs { std.sys.Fs } 
 pub fn Inputs.restore(i: Inputs) -> Handover needs { Api, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let token = std.sys.Env.var_non_empty("ESTATE_RELEASE_GH_TOKEN")
     let last = Handover.Missing { why: "" }
+    let by = std.sys.Clock.now() + LONGEST_RESTORE_S * 1_000_000_000
     for pause in PAUSES {
+        if std.sys.Clock.now() + pause.to_u64() * 1_000_000_000 >= by { return last }
         std.sys.Clock.sleep(std.time.seconds(pause))
         let may_pass = true
-        last = i.find(token) catch {
+        last = i.find(token, by) catch {
             u => {
                 may_pass = u.may_pass()
                 .Failed(u.told("the journals of run ${i.run}"))
@@ -104,11 +108,11 @@ pub fn Inputs.restore(i: Inputs) -> Handover needs { Api, std.sys.Env, std.sys.F
 }
 
 /// Looks once: the newest journal in which the release is, if it is one to start from.
-priv fn Inputs.find(i: Inputs, token: Option<str>) -> Handover needs { Api, std.sys.Fs } fails { Unfetched } {
-    let all = journals_of(i.repository, i.run, i.release, token)?
+priv fn Inputs.find(i: Inputs, token: Option<str>, by: u64) -> Handover needs { Api, std.sys.Fs, std.sys.Clock } fails { Unfetched } {
+    let all = journals_of(i.repository, i.run, i.release, token, by)?
     if all.is_empty() { return .Missing("run ${i.run} holds no journal${if i.release is .Some(id) { " of $id" } else { "" }} yet") }
     for artifact in all {
-        let kept = journal_in(i.repository, artifact, token)?
+        let kept = journal_in(i.repository, artifact, token, by)?
         let meant = [r.0.clone() for r in kept.records if i.release is .None || i.release == .Some(r.0.id.clone())]
         // The oldest name says nothing of which release is inside.
         if meant.is_empty() { continue }

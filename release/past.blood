@@ -14,8 +14,12 @@ pub struct Past {
     pub calls: Vec<Earlier>
 }
 
+/// When and where a call was made. That decides what may have become of it, and what it was answered does
+/// not, so the answer stays on the disk.
+pub struct Made { pub at: Moment, pub on: Option<str>, pub until: Option<Moment>, pub ended: Option<Moment> }
+
 /// A call on this route that may still matter.
-pub struct Earlier { pub name: str, pub step: WritingStep, pub issue: Issue, pub confirmed: bool }
+pub struct Earlier { pub name: str, pub step: WritingStep, pub count: u64, pub made: Made, pub confirmed: bool }
 
 pub fn Past.of(r: Record) -> Past {
     let began: Option<Began> = if r.began() { .Some(Began.of(r)) } else { .None }
@@ -26,9 +30,22 @@ pub fn Past.of(r: Record) -> Past {
 pub fn Record.calls(r: Record) -> Vec<Earlier> {
     let calls: Vec<Earlier> = []
     for step in [WritingStep.Migrate, .Upload, .Rollback] {
-        if move r.issue(step) is .Some(issue) { calls.push(Earlier { name: call_name(r.id, step, issue.count), step, issue, confirmed: r.confirmed(step) }) }
+        if move r.last_call(step) is .Some(call) { calls.push(call) }
     }
     calls
+}
+
+/// The last write that this step issued. A bare count is taken to have been made when the record was last
+/// saved.
+pub fn Record.last_call(r: Record, step: WritingStep) -> Option<Earlier> {
+    let .Some(issues) = r.context.do_issued else { return .None }
+    let saved = issues.of(step)
+    let (count, made): (u64, Made) = match saved {
+        .None => return .None,
+        .Some(.Count { count }) => (count, Made { at: r.updated_at, on: .None, until: .None, ended: .None }),
+        .Some(.Issue { issue }) => (issue.count, Made { at: issue.at, on: issue.on.clone(), until: issue.until, ended: issue.ended }),
+    }
+    .Some(Earlier { name: call_name(r.id, step, count), step, count, made, confirmed: r.confirmed(step) })
 }
 
 /// Every release of a route, the newest first.

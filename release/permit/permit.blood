@@ -100,7 +100,7 @@ pub fn Right.back(_route: Route, r: release.Record) -> Option<Right> fails { Inc
 pub linear struct Intent { priv order: release.Order }
 
 /// What a call needs beside the permit.
-pub struct Call { pub count: u64, pub limit_ms: u64, pub checkout: str, pub program: str, pub input: str, pub hidden: Vec<str> }
+pub struct Call { pub count: u64, pub limit_ms: u64, pub checkout: str, pub program: str, pub digest: str, pub input: str, pub hidden: Vec<str> }
 
 pub fn Permit.step(p: Permit) -> release.WritingStep { p.step }
 
@@ -117,7 +117,7 @@ pub fn Permit.intend(p: Permit, route: Route, j: release.Journal, mut r: release
     r.touch(release.Moment.now())
     j.save(r)?
     Intent { order: release.Order {
-        journal: j.dir.clone(), release: r.id.clone(), step: p.step, count: call.count, call: name, checkout: call.checkout.clone(), program: call.program.clone()
+        journal: j.dir.clone(), release: r.id.clone(), step: p.step, count: call.count, call: name, checkout: call.checkout.clone(), program: call.program.clone(), digest: call.digest.clone()
         input: call.input.clone(), until, hidden: call.hidden.clone(), address: route.held.address_fd()
     } }
 }

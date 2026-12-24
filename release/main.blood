@@ -15,6 +15,8 @@ pub fn main() -> u8 {
         } {
             if argv.len() == 1 && argv[0] == KEEP { return keep_as_told() }
             keep.Keep.keep_files_back()
+            if argv.len() == 1 && argv[0] == LISTEN { return listen_as_told() }
+            write_to_log()
             if argv.len() == 2 && argv[0] == FETCH { return show_published(argv[1]) }
             if argv.len() == 1 && argv[0] == ACTION { act(folder) } else { obey(argv, folder) }
         }
@@ -51,6 +53,16 @@ priv fn keep_as_told() -> u8 needs { Working } {
         keep_watch(std.json.decode_bytes<Order>(text)?)?
     }
     if kept is .Some(_) { 0 } else { 5 }
+}
+
+/// Listens to the hook that this program was told of.
+priv fn listen_as_told() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let text = std.bytes.Bytes.new()
+    let hook: Option<Hook> = try {
+        while std.sys.Stdio.read_in(mut text)? > 0 {}
+        std.json.decode_bytes<Hook>(text)?
+    }
+    if hook is .Some(h) && !h.words.is_empty() { h.listen() } else { 5 }
 }
 
 /// Runs one command and prints its one line.

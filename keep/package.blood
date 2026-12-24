@@ -4,5 +4,5 @@ Package {
     name: "keep"
     version: "1.4.0"
     caps: [.Fs, .Process, .Clock]
-    ffi: Ffi { symbols: ["fcntl", "socket", "bind", "prctl", "kill", "execve"] }
+    ffi: Ffi { symbols: ["fcntl", "socket", "bind", "prctl", "kill", "dup2", "execve"] }
 }

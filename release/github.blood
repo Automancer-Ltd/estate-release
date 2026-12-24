@@ -81,14 +81,17 @@ pub fn tags() -> Vec<(str, str)> needs { http.Client } fails { Unfetched } {
     all
 }
 
+priv const COMMIT_DIGITS: u64 = 40
+
 /// Each line is four hex digits of length, a commit, a space and a reference. An annotated tag has
 /// a second line, ending in `^{}`, with the commit it points to.
-priv fn tags_in(text: str) -> Vec<(str, str)> {
+pub fn tags_in(text: str) -> Vec<(str, str)> {
     let found: Map<str, str> = Map.new()
     for line in text.lines() {
         let at = std.text.find(line, " refs/tags/") catch { NotFound {} => continue }
-        if at < 40 { continue }
-        let commit = line[at - 40..at].clone()
+        // A commit has 40 digits, and what stands before it is the length.
+        if at < COMMIT_DIGITS { continue }
+        let commit = line[at - COMMIT_DIGITS..at].clone()
         let name = line[at + 11..line.len()].clone()
         let peeled = name.ends_with("^{}")
         if peeled { name = name[0..name.len() - 3].clone() }
@@ -121,11 +124,11 @@ pub fn numbered(tag: str) -> Option<semver.Version> {
 }
 
 /// More than any program or journal of this kind has.
-priv const MOST_BYTES: u64 = 64_000_000
+pub const MOST_BYTES: u64 = 64_000_000
 
 /// A journal has a file for each release and each route. It is unpacked in memory.
-priv const MOST_FILES: u64 = 100_000
-priv const MOST_UNPACKED: u64 = 1_000_000_000
+pub const MOST_FILES: u64 = 100_000
+pub const MOST_UNPACKED: u64 = 1_000_000_000
 
 // What is not public
 
@@ -133,21 +136,21 @@ priv const MOST_UNPACKED: u64 = 1_000_000_000
 pub struct Got { pub status: u16, pub next: str, pub body: Vec<u8> }
 
 /// Asks for what is not public. A redirect is not followed, so that whoever asks decides what goes
-/// along to the next host.
+/// along to the next host. It ends after `seconds`, with or without an answer.
 pub shareable service Api {
-    fn get(url: str, token: Option<str>) -> Got fails { Unfetched };
+    fn get(url: str, token: Option<str>, seconds: u64) -> Got fails { Unfetched };
 }
 
 /// Through the machine's own `curl`. The address and the token are given on its standard input, so
 /// neither is in the list of processes.
 pub layer Api.Curl(move curl: str): Api needs { std.sys.Process, std.sys.Clock } {
-    fn get(url: str, token: Option<str>) -> Got fails { Unfetched } {
-        let asked = curl_config(url, token)?
+    fn get(url: str, token: Option<str>, seconds: u64) -> Got fails { Unfetched } {
+        let asked = curl_config(url, token, seconds)?
         let command = std.sys.command(curl)
         // `-q` first, so that no file of the user's changes what follows.
         for a in ["-q", "--config", "-"] { std.sys.arg(mut command, a) }
         // `curl` keeps to its own limit. This is for one that does not.
-        let until = std.sys.Clock.now() + (LONGEST_S + 5) * 1_000_000_000
+        let until = std.sys.Clock.now() + (seconds + 5) * 1_000_000_000
         let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { kind, .. } => fail Unfetched.NoAnswer { why: "curl could not be started: $kind" } }
         let body = std.bytes.Bytes.new()
         let errors = std.bytes.Bytes.new()
@@ -178,12 +181,22 @@ pub layer Api.Curl(move curl: str): Api needs { std.sys.Process, std.sys.Clock }
     }
 }
 
+/// No single answer may take longer.
 priv const LONGEST_S: u64 = 60
+
+/// How long the next answer may take if everything has to be done `by` then.
+priv fn seconds_left(by: u64) -> u64 needs { std.sys.Clock } fails { Unfetched } {
+    let now = std.sys.Clock.now()
+    let left = if now >= by { 0 } else { (by - now) / 1_000_000_000 }
+    if left == 0 { fail Unfetched.NoAnswer { why: "there was no time left to ask" } }
+    std.num.min(left, LONGEST_S)
+}
+
 /// Sets apart what `curl` reports from what it complains of.
 priv const REPORT: str = "\nestate-release-report "
 
 /// What `curl` is told. Anything that could end a quoted value and begin another setting is refused.
-priv fn curl_config(url: str, token: Option<str>) -> str fails { Unfetched } {
+priv fn curl_config(url: str, token: Option<str>, seconds: u64) -> str fails { Unfetched } {
     let given: Vec<str> = [url.clone()]
     if token is .Some(t) { given.push(t.clone()) }
     for text in given {
@@ -193,7 +206,7 @@ priv fn curl_config(url: str, token: Option<str>) -> str fails { Unfetched } {
     }
     if !url.starts_with("https://") { fail Unfetched.NoAnswer { why: "the address is not https" } }
     let lines: Vec<str> = [
-        "url = \"$url\"", "proto = \"=https\"", "silent", "show-error", "connect-timeout = 10", "max-time = $LONGEST_S", "max-filesize = $MOST_BYTES"
+        "url = \"$url\"", "proto = \"=https\"", "silent", "show-error", "connect-timeout = 10", "max-time = $seconds", "max-filesize = $MOST_BYTES"
         "user-agent = \"estate-release\"", "output = \"-\"", "write-out = \"%{stderr}\\nestate-release-report %{http_code} %{redirect_url}\""
     ]
     if token is .Some(t) { lines.push("header = \"Authorization: Bearer $t\"") }
@@ -202,9 +215,9 @@ priv fn curl_config(url: str, token: Option<str>) -> str fails { Unfetched } {
 
 /// Asks with the token, and follows one redirect without it. An artifact is handed out that way: its
 /// address is signed, on another host, and lasts a minute.
-priv fn ask_api(path: str, token: Option<str>) -> Vec<u8> needs { Api } fails { Unfetched } {
-    let answer = Api.get("https://api.github.com/$path", token)?
-    if answer.status >= 300 && answer.status < 400 && !answer.next.is_empty() { answer = Api.get(answer.next, .None)? }
+pub fn ask_api(path: str, token: Option<str>, by: u64) -> Vec<u8> needs { Api, std.sys.Clock } fails { Unfetched } {
+    let answer = Api.get("https://api.github.com/$path", token, seconds_left(by)?)?
+    if answer.status >= 300 && answer.status < 400 && !answer.next.is_empty() { answer = Api.get(answer.next, .None, seconds_left(by)?)? }
     if answer.status == 404 { fail Unfetched.NotThere }
     if answer.status < 200 || answer.status > 299 { fail Unfetched.Refused { status: answer.status } }
     answer.body.clone()
@@ -219,11 +232,11 @@ pub struct Stored { pub id: u64, pub name: str, pub created_at: str, pub expired
 
 /// Every artifact of a run that may be a journal with the release in it and can still be had, the
 /// newest first.
-pub fn journals_of(repository: str, run: str, release: Option<str>, token: Option<str>) -> Vec<Stored> needs { Api } fails { Unfetched } {
+pub fn journals_of(repository: str, run: str, release: Option<str>, token: Option<str>, by: u64) -> Vec<Stored> needs { Api, std.sys.Clock } fails { Unfetched } {
     let found: Vec<Stored> = []
     let page: u64 = 1
     loop {
-        let body = ask_api("repos/$repository/actions/runs/$run/artifacts?per_page=100&page=$page", token)?
+        let body = ask_api("repos/$repository/actions/runs/$run/artifacts?per_page=100&page=$page", token, by)?
         let list = std.json.decode_bytes<StoredList>(body) catch { std.json.Bad { expected, .. } => fail Unfetched.Unreadable { why: "a list of artifacts without $expected" } }
         for a in list.artifacts { if !a.expired && holds_release(a.name, release) { found.push(a.clone()) } }
         if list.artifacts.len() < 100 { break }
@@ -245,8 +258,8 @@ pub struct Kept { pub records: Vec<(Record, str)>, pub writers: Vec<Writers> }
 
 /// Fetches one of [[journals_of]] and reads it whole. A file that is not what its name says spoils
 /// all of it. Files of any other name are left alone, so nothing in it can choose where it is written.
-pub fn journal_in(repository: str, artifact: Stored, token: Option<str>) -> Kept needs { Api } fails { Unfetched } {
-    let zipped = ask_api("repos/$repository/actions/artifacts/${artifact.id}/zip", token)?
+pub fn journal_in(repository: str, artifact: Stored, token: Option<str>, by: u64) -> Kept needs { Api, std.sys.Clock } fails { Unfetched } {
+    let zipped = ask_api("repos/$repository/actions/artifacts/${artifact.id}/zip", token, by)?
     let options = zip.Options { max_entries: MOST_FILES, max_inflated_bytes: MOST_UNPACKED, ..zip.Options.default() }
     let archive = zip.Archive.from_bytes_with(zipped, options) catch { e => fail Unfetched.Unreadable { why: "$e" } }
     let kept = Kept { records: [], writers: [] }

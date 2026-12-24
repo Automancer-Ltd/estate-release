@@ -1,0 +1,61 @@
+/// A change of settings only: the commit that is released is live already, so nothing but the deployment
+/// tells the new version from the old one. Tried through the built program, up to what the provider serves.
+namespace trial
+
+/// A `rollback` that says that it is done, whatever is so.
+priv const SAYS_DONE: str = "#!/bin/sh\ncat > /dev/null\necho '{\"done\":true,\"evidence\":{\"restored\":{\"web\":\"COMMIT\"}}}'\n"
+/// A `read_live` that has no answer once the rollback has been written.
+priv const FALLS_SILENT: str = "#!/bin/sh\ngrep -q '^rollback' writes.log && exit 75\nexec 'ME' step read_live \"$$1\"\n"
+
+pub fn settings_only(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    for way in ["by hand", "after verify", "the step lies", "nobody answers"] {
+        let p = Project.make(m, "$at-${way.replace(" ", "-")}", program, true, "\"step_wait_seconds\":{\"rollback\":3}", "")?
+        let first = p.goes_live()?
+        let second = p.goes_live()?
+        if p.lives() != second { return .Some("$way: $second went live, and the provider has ${p.lives()}") }
+        let words: Vec<str> = ["rollback", second.clone()]
+        let wanted = "0 rolledBack "
+        match way {
+            "after verify" => { p.controls("{\"health\":\"failed\"}")?; words = ["verify", second.clone()]; wanted = "2 rolledBack " },
+            "the step lies" => {
+                let commit = p.git(["rev-parse", "HEAD"])
+                std.sys.write_text("${p.dir}/rollback", SAYS_DONE.replace("COMMIT", commit))?
+                wanted = "4 rollbackFailed still-live-after-rollback: web=$commit ($second)"
+            },
+            "nobody answers" => {
+                std.sys.write_text("${p.dir}/read_live", FALLS_SILENT.replace("ME", std.sys.Process.self_path()?))?
+                wanted = "75 rollbackFailed live-state-unreadable"
+            },
+            _ => (),
+        }
+        let ended = p.run(words, Map.new())
+        let told = "${ended.code} ${text_of(ended.line, "state")} ${text_of(ended.line, "reason")}"
+        if told != wanted { return .Some("$way: $told, and not $wanted: ${ended.line}") }
+        let serves = if way == "the step lies" { second } else { first }
+        if p.lives() != serves { return .Some("$way: the provider has ${p.lives()}, and not $serves") }
+        if way == "nobody answers" && !p.lines("stderr.log").any({ l => l.contains("So nobody knows what is live now.") }) { return .Some("$way: nobody said it") }
+    }
+    two_at_once(m, at, program)?
+}
+
+/// Ships the commit that is checked out, and answers the release.
+priv fn Project.goes_live(p: Project) -> str needs { Outside } fails { std.sys.IoError } {
+    let ran = p.run(["ship"], Map.new())
+    if ran.code != 0 || text_of(ran.line, "state") != "live" { fail std.sys.IoError { kind: .Other { code: 0 }, path: "a ship that ended with ${ran.code}: ${ran.line}" } }
+    text_of(ran.line, "release")
+}
+
+/// Several changes of settings for one route at the same moment: what went live last is served, and its
+/// rollback brings back the one before it.
+priv fn two_at_once(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let p = Project.make(m, "$at-at-once", program, true, "", "")?
+    let served: Vec<str> = [p.goes_live()?]
+    p.run_all([("$i", "ship") for i in 0u64..3])?
+    for line in p.lines("writes.log") { if line.starts_with("upload ") && !served.contains(line[7..line.len()].clone()) { served.push(line[7..line.len()].clone()) } }
+    let last = served[served.len() - 1].clone()
+    if served.len() < 2 || p.lives() != last { return .Some("at once: ${std.text.join(served, " ")} were uploaded, and ${p.lives()} is live") }
+    let back = p.run(["rollback"], Map.new())
+    let before = served[served.len() - 2].clone()
+    if back.code != 0 || text_of(back.line, "release") != last || p.lives() != before { return .Some("at once, and back: ${p.lives()} is live, and not $before: ${back.line}") }
+    .None
+}

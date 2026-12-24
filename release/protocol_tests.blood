@@ -123,6 +123,10 @@ test "a step reads what the steps before it found, and the live state that is it
 
         assert r.input(.Verify, 1, .None, false).contains("\"deployment\":\"now\"")
         assert r.input(.Verify, 1, .None, true).contains("\"deployment\":\"before\"") && r.input(.Rollback, 1, .None, false).contains("\"deployment\":\"before\"")
+        // Outside any phase a step is told only which release asks, and what it deploys.
+        let bare = r.clone()
+        bare.context = Context { goal: r.context.goal, artifact: r.context.artifact.clone() }
+        assert r.bare_input(1) == bare.input(.ReadLive, 1, .None, false) && r.bare_input(3).contains("\"attempt\":3") && r.bare_input(1).contains("\"identify\":")
         r.context.rollback_point = .None
         assert r.input(.Upload, 1, .None, true).contains("\"deployment\":\"rehearsed\"")
     }
