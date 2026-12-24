@@ -116,6 +116,26 @@ function needleTexts(value: string, document: object | undefined): string[] {
   return [...needles].sort((a, b) => b.length - a.length)
 }
 
+// The middle windows of the value encoded as Base64 at each byte offset (a
+// value inside "user:value" lands at one of three alignments), in both
+// alphabets, with padding dropped, plus the whole encoding at each alignment.
+// A window is long enough (eight characters, six bytes) not to be ordinary
+// text. The whole encoding joins the forms, so a whole match goes first.
+const WINDOW = 8
+function base64Pieces(text: string): string[] {
+  const pieces = new Set<string>()
+  for (const pad of ["", "a", "ab"]) {
+    for (const encoded of [Buffer.from(pad + text).toString("base64"), Buffer.from(pad + text).toString("base64url")]) {
+      const plain = encoded.replace(/=+$/, "")
+      // The first group carries the pad bytes; a window starting in it may
+      // still carry value bytes, so every window from the start is kept.
+      for (let at = 0; at + WINDOW <= plain.length; at++) pieces.add(plain.slice(at, at + WINDOW))
+      if (pad === "") pieces.add(plain)
+    }
+  }
+  return [...pieces].sort((a, b) => b.length - a.length)
+}
+
 export function secretsFrom(env: Readonly<Record<string, string | undefined>>, names: Iterable<string>): Secret[] {
   const secrets: Secret[] = []
   for (const name of new Set(names)) {
@@ -124,10 +144,17 @@ export function secretsFrom(env: Readonly<Record<string, string | undefined>>, n
     const bytes = Buffer.from(value)
     const base64 = bytes.toString("base64")
     const urlSafe = bytes.toString("base64url")
-    const forms = [
+    const spellings = [
       value, JSON.stringify(value).slice(1, -1),
       new URLSearchParams({ v: value }).toString().slice("v=".length),
+      encodeURIComponent(value),
+    ]
+    const forms = [
+      ...spellings,
       base64, base64.replace(/=+$/, ""), urlSafe, urlSafe.padEnd(base64.length, "="),
+      // The value escaped first (JSON, URL forms), then Base64: alone it is a
+      // whole encoding; inside "user:value" only its middle blocks stay put.
+      ...spellings.flatMap(spelling => base64Pieces(spelling)),
     ]
     const document = jsonDocument(value)
     // Artifact links can put an already encoded value in a query parameter.
@@ -143,6 +170,13 @@ export function secretsFrom(env: Readonly<Record<string, string | undefined>>, n
 // Also recognise a header inside a URL. Only match escapes that can occur
 // in the Base64 alphabet, so decoding a malformed diagnostic cannot throw.
 const basic = /(Basic(?:[ \t]+|%20|\+))((?:[a-z0-9+/]|%2[bf])+(?:=|%3d){0,2})/gi
+// Whatever follows "Authorization:" is a credential by shape, listed or not:
+// curl -v prints the whole line. The value runs to the end of the line, or to
+// a quote, comma or bracket in a JSON rendering. A value that is only
+// "[redacted]" or empty is left as it is.
+const authorization = /(Authorization(?::|\\u003a|%3a)(?:[ \t]|%20|\\t|\\u0020|\\u0009)*)(?![ \t]*(?:Bearer |Basic |Digest |Negotiate |NTLM |Token |ApiKey )?\[redacted\])(?:[^\r\n"',\\{}[\]]+)/i
+// A JSON key: "Authorization": "Bearer ..." — the value is the next string.
+const authorizationKey = /("Authorization"\s*:\s*")([^"]*)(")/i
 
 type Span = { start: number; end: number; name: string }
 
@@ -329,18 +363,56 @@ function numberSpans(text: string, secrets: ReadonlyArray<Secret>): Span[] {
   return spans
 }
 
+// The text a Basic token stands for, with every spelling of the value removed:
+// the value itself, escaped before encoding, and at every byte offset.
+function decodedContains(text: string, secrets: ReadonlyArray<Secret>): string | undefined {
+  const variants = secrets.flatMap(secret => [
+    secret.value, secret.value.trim(),
+    JSON.stringify(secret.value).slice(1, -1),
+    new URLSearchParams({ v: secret.value }).toString().slice("v=".length),
+    encodeURIComponent(secret.value),
+  ])
+  const hit = variants.find(variant => variant && text.includes(variant))
+  if (!hit) return undefined
+  return secrets.find(secret =>
+    [secret.value, secret.value.trim(), JSON.stringify(secret.value).slice(1, -1),
+      new URLSearchParams({ v: secret.value }).toString().slice("v=".length),
+      encodeURIComponent(secret.value)].includes(hit),
+  )?.name
+}
+
+// Hide whatever follows "Authorization:". The scheme survives ("Basic ", a
+// leading space, an escaped colon), the credential becomes [redacted].
+function hideAuthorization(text: string): { text: string; hidden: boolean } {
+  let hidden = false
+  let clean = text.replace(authorization, (match, scheme: string) => {
+    hidden = true
+    return scheme + REDACTED
+  })
+  clean = clean.replace(authorizationKey, (match, before: string, _value: string, after: string) => {
+    hidden = true
+    return before + REDACTED + after
+  })
+  return { text: clean, hidden }
+}
+
 export function redactText(text: string, secrets: ReadonlyArray<Secret>) {
   const found: string[] = []
   if (!secrets.length) return { text, found }
   // Basic encodes the username and password together. Encoding the password
   // alone won't match when the username changes the Base64 alignment.
   let clean = text.replace(basic, (match, scheme: string, token: string) => {
-    const decoded = Buffer.from(decodeURIComponent(token), "base64").toString("utf8")
-    const secret = secrets.find(({ value }) => decoded.includes(value) || decoded.includes(value.trim()))
-    if (!secret) return match
-    if (!found.includes(secret.name)) found.push(secret.name)
+    let decoded = ""
+    try { decoded = Buffer.from(decodeURIComponent(token), "base64").toString("utf8") } catch { return match }
+    const name = decodedContains(decoded, secrets)
+    if (!name) return match
+    if (!found.includes(name)) found.push(name)
     return scheme + REDACTED
   })
+  // Every Authorization header, listed credential or not.
+  const { text: authorised, hidden } = hideAuthorization(clean)
+  clean = authorised
+  if (hidden) for (const secret of secrets) if (!found.includes(secret.name)) found.push(secret.name)
   // Longer forms first, so a value that contains another is removed whole.
   const forms = secrets.flatMap(secret => secret.forms.map(form => ({ name: secret.name, form })))
     .sort((a, b) => b.form.length - a.form.length)
@@ -427,8 +499,14 @@ function redactJson(value: unknown, secrets: ReadonlyArray<Secret>, found: strin
     for (const [key, entry] of Object.entries(value)) {
       const keyResult = redactText(key, secrets)
       for (const name of keyResult.found) if (!found.includes(name)) found.push(name)
+      // Whatever an Authorization member carries is a credential by shape.
+      const hidden = /^authorization$/i.test(key)
+      if (hidden && typeof entry === "string" && entry !== REDACTED) {
+        for (const secret of secrets) if (!found.includes(secret.name)) found.push(secret.name)
+      }
       Object.defineProperty(clean, keyResult.text, {
-        value: redactJson(entry, secrets, found),
+        value: hidden && typeof entry === "string" && entry !== REDACTED
+          ? REDACTED : redactJson(entry, secrets, found),
         enumerable: true,
         configurable: true,
         writable: true,
