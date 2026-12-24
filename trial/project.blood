@@ -3,10 +3,10 @@ namespace trial
 
 /// How much goes on at once. A trial mostly waits for its steps, so it can be more than there are
 /// processors. Worker `w` does every `AT_ONCE`-th piece from `w` on.
-const AT_ONCE: u64 = 16
+pub const AT_ONCE: u64 = 16
 
 /// Puts together what the workers did, in the order of the pieces.
-fn in_order<T: std.Clone>(shares: Vec<Vec<T>>) -> Vec<T> {
+pub fn in_order<T: std.Clone>(shares: Vec<Vec<T>>) -> Vec<T> {
     let all: Vec<T> = []
     for i in 0..shares[0].len() { for share in shares { if i < share.len() { all.push(share[i].clone()) } } }
     all
@@ -16,18 +16,18 @@ fn in_order<T: std.Clone>(shares: Vec<Vec<T>>) -> Vec<T> {
 bundle Outside = { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio }
 
 /// What the trials need to know of the machine they run on.
-struct Machine { path: str, host: str, base: str, pin: Option<str>, home: str, token: str }
+pub struct Machine { path: str, host: str, base: str, pin: Option<str>, home: str, token: str }
 
 
-struct Project { dir: str, machine: Machine, program: Vec<str>, github: bool }
+pub struct Project { dir: str, machine: Machine, program: Vec<str>, github: bool }
 
 /// What one command did.
-struct Ran { code: u8, line: str }
+pub struct Ran { code: u8, line: str }
 
-const STEPS: [str; 7] = ["identify", "plan", "migrate", "upload", "read_live", "verify", "rollback"]
+priv const STEPS: [str; 7] = ["identify", "plan", "migrate", "upload", "read_live", "verify", "rollback"]
 
 /// `release` is laid over the project's release block, key by key, as JSON.
-fn Project.make(m: Machine, name: str, program: Vec<str>, github: bool, release: str, whole: str) -> Project needs { Outside } fails { std.sys.IoError } {
+pub fn Project.make(m: Machine, name: str, program: Vec<str>, github: bool, release: str, whole: str) -> Project needs { Outside } fails { std.sys.IoError } {
     let dir = "${m.base}/$name"
     std.sys.Fs.make_dir_all(dir)?
     let me = std.sys.Process.self_path()?
@@ -53,13 +53,13 @@ fn Project.make(m: Machine, name: str, program: Vec<str>, github: bool, release:
     p
 }
 
-fn make_executable(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn make_executable(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadWrite)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.set_file_mode(fd, 0o755)?
 }
 
-fn Project.git(p: Project, args: Vec<str>) -> str needs { std.sys.Process } {
+pub fn Project.git(p: Project, args: Vec<str>) -> str needs { std.sys.Process } {
     let command = std.sys.command("git")
     for a in ["-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.com"] { std.sys.arg(mut command, a) }
     for a in args { std.sys.arg(mut command, a) }
@@ -68,13 +68,13 @@ fn Project.git(p: Project, args: Vec<str>) -> str needs { std.sys.Process } {
     std.text.from_utf8_lossy(out.stdout).trim()
 }
 
-fn Project.commit(p: Project) -> str needs { std.sys.Process } {
+pub fn Project.commit(p: Project) -> str needs { std.sys.Process } {
     let _ = p.git(["commit", "--quiet", "--allow-empty", "-m", "Fixture commit"])
     p.git(["rev-parse", "HEAD"])
 }
 
 /// The command that runs the release program here, with an environment that owes nothing to ours.
-fn Project.command(p: Project, program: Vec<str>, args: Vec<str>, env: Map<str, str>) -> std.sys.Command {
+pub fn Project.command(p: Project, program: Vec<str>, args: Vec<str>, env: Map<str, str>) -> std.sys.Command {
     let command = std.sys.command(program[0])
     for a in program.slice(1, program.len()) { std.sys.arg(mut command, a) }
     for a in args { std.sys.arg(mut command, a) }
@@ -94,9 +94,9 @@ fn Project.command(p: Project, program: Vec<str>, args: Vec<str>, env: Map<str, 
     command
 }
 
-fn Project.run(p: Project, args: Vec<str>, env: Map<str, str>) -> Ran needs { Outside } { p.run_with(p.program, args, env) }
+pub fn Project.run(p: Project, args: Vec<str>, env: Map<str, str>) -> Ran needs { Outside } { p.run_with(p.program, args, env) }
 
-fn Project.run_with(p: Project, program: Vec<str>, args: Vec<str>, env: Map<str, str>) -> Ran needs { Outside } {
+pub fn Project.run_with(p: Project, program: Vec<str>, args: Vec<str>, env: Map<str, str>) -> Ran needs { Outside } {
     let command = p.command(program, args, env)
     std.sys.timeout(mut command, 60_000_000_000)
     let out = std.sys.run_bytes(command, 1_000_000) catch { std.sys.IoError { .. } => return Ran { code: 255, line: "did not start" } }
@@ -106,7 +106,7 @@ fn Project.run_with(p: Project, program: Vec<str>, args: Vec<str>, env: Map<str,
 }
 
 /// Release IDs in the order they were made.
-fn Project.ids(p: Project) -> Vec<str> needs { Outside } {
+pub fn Project.ids(p: Project) -> Vec<str> needs { Outside } {
     let found: Vec<(str, str)> = []
     for entry in std.sys.Fs.list("${p.dir}/.release-records") ?? [] {
         if !entry.name.starts_with("rel_") || !entry.name.ends_with(".json") { continue }
@@ -117,12 +117,12 @@ fn Project.ids(p: Project) -> Vec<str> needs { Outside } {
     [f.1.clone() for f in found]
 }
 
-fn Project.lines(p: Project, name: str) -> Vec<str> needs { std.sys.Fs } {
+pub fn Project.lines(p: Project, name: str) -> Vec<str> needs { std.sys.Fs } {
     [l.clone() for l in (std.sys.Fs.read_text("${p.dir}/$name") ?? "").lines() if !l.is_empty()]
 }
 
 /// A field of a one-line JSON object, as text.
-fn text_of(line: str, key: str) -> str {
+pub fn text_of(line: str, key: str) -> str {
     let value: Option<str> = try { std.json.Cursor.new(line).field(key)?.as_str()? }
     value ?? ""
 }

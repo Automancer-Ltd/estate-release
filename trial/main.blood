@@ -57,25 +57,25 @@ pub fn main() -> u8 {
     }
 }
 
-fn usage() -> u8 needs { std.sys.Stdio } {
+priv fn usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("usage: trial prove [--changed], or trial check|record|front|kill PROGRAM... [-- OTHER...], or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
     2
 }
 
 /// A difference from v1.3.5 that is meant, and why. Its answers are in `meant.jsonl`.
-@derive(std.Json) struct Meant { scenario: str, why: str }
+@derive(std.Json) priv struct Meant { scenario: str, why: str }
 
-fn meant() -> Vec<Meant> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { std.json.decode<Vec<Meant>>(std.sys.Fs.read_text("contract/meant.json")?)? }
+priv fn meant() -> Vec<Meant> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { std.json.decode<Vec<Meant>>(std.sys.Fs.read_text("contract/meant.json")?)? }
 
 /// Writes down what a program answers where it is meant to differ.
-fn record_meant(program: Vec<str>, m: Machine) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn record_meant(program: Vec<str>, m: Machine) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let names = [one.scenario.clone() for one in meant()?]
     let lines = [line.clone() for line in play_all(program, m, "")? if names.contains(text_of(line, "scenario"))]
     std.sys.write_text("contract/meant.jsonl", "${std.text.join(lines, "\n")}\n")?
     0
 }
 
-fn check(program: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+pub fn check(program: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let expected: Map<str, str> = Map.new()
     for line in std.sys.Fs.read_text(EXPECTED)?.lines() { if !line.is_empty() { expected.insert(text_of(line, "scenario"), line.clone()) } }
     // `node` is an earlier version, which has nothing of its own to mean.

@@ -9,7 +9,10 @@ pub fn main() -> u8 {
         let argv = std.os.args()
         if help_for(argv) is .Some(text) { return say(text, 0) }
         let folder = std.path.resolve(".") ?? "."
-        provide { Steps.Live(folder.clone()), Keeper.Live, Checkout.Live(folder.clone()), Provenance.Live("gh", "node"), Api.Curl("curl"), http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        provide {
+            Steps.Live(folder.clone()), Keeper.Live, Checkout.Live(folder.clone()), Provenance.Live("gh", "node"), Api.Curl("curl")
+            http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default())
+        } {
             if argv.len() == 1 && argv[0] == KEEP { return keep_as_told() }
             keep.Keep.keep_files_back()
             if argv.len() == 2 && argv[0] == FETCH { return show_published(argv[1]) }

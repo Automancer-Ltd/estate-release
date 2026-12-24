@@ -1,17 +1,17 @@
 /// Publishing against a made-up GitHub, which can go away at any moment.
 namespace trial
 
-const OLD: str = "0000000000000000000000000000000000000001"
-const NEW: str = "0000000000000000000000000000000000000002"
-const LATER: str = "0000000000000000000000000000000000000003"
+priv const OLD: str = "0000000000000000000000000000000000000001"
+priv const NEW: str = "0000000000000000000000000000000000000002"
+priv const LATER: str = "0000000000000000000000000000000000000003"
 /// On `main` as well, before NEW.
-const OTHER: str = "0000000000000000000000000000000000000004"
-const TAG: str = "refs/tags/v1.4.0"
-const FROM: str = "refs/release/from/v1.4.0"
-const PROMOTED: str = "refs/release/promoted/0000000000000000000000000000000000000002"
-const ALL: [str; 4] = [TAG, FROM, V1, PROMOTED]
+pub const OTHER: str = "0000000000000000000000000000000000000004"
+priv const TAG: str = "refs/tags/v1.4.0"
+priv const FROM: str = "refs/release/from/v1.4.0"
+priv const PROMOTED: str = "refs/release/promoted/0000000000000000000000000000000000000002"
+priv const ALL: [str; 4] = [TAG, FROM, V1, PROMOTED]
 
-struct Github.State {
+priv struct Github.State {
     /// Every reference by its full name.
     refs: Map<str, str> = Map.new()
     /// How each required job of `main` stands: `success`, `failure`, `skipped`, `running` or `missing`.
@@ -49,7 +49,7 @@ shareable service Github {
     fn call(program: str, args: Vec<str>) -> Option<str>;
 }
 
-layer Github.Memory: Github {
+priv layer Github.Memory: Github {
     let state: std.sync.Shared<std.sync.Mutex<Github.State>> = std.sync.Shared.new_mutex<Github.State>(Github.State {})
     fn change(how: str, to: str) {
         std.sync.Shared.with_mutex(state) { mut s =>
@@ -76,7 +76,7 @@ layer Github.Memory: Github {
     }
 }
 
-fn Github.State.git(mut s: Github.State, args: Vec<str>) -> Option<str> {
+pub fn Github.State.git(mut s: Github.State, args: Vec<str>) -> Option<str> {
     let last = args[args.len() - 1].clone()
     match args[0] {
         "remote" => .Some("https://github.com/acme/tool.git"),
@@ -95,7 +95,7 @@ fn Github.State.git(mut s: Github.State, args: Vec<str>) -> Option<str> {
 }
 
 /// A push of several references. With `--atomic` either all of them change or none does.
-fn Github.State.push_refs(mut s: Github.State, args: Vec<str>) -> Option<str> {
+priv fn Github.State.push_refs(mut s: Github.State, args: Vec<str>) -> Option<str> {
     let at = args.find_index({ a => a == "origin" }) ?? return .None
     let all = [(a.split(":")[1].clone(), a.split(":")[0].clone()) for a in args.slice(at + 1, args.len())]
     let hit = all.any({ r => r.0 == s.troubled })
@@ -115,11 +115,11 @@ fn Github.State.push_refs(mut s: Github.State, args: Vec<str>) -> Option<str> {
     .Some("")
 }
 
-fn after(args: Vec<str>, name: str) -> str { if args.find_index({ a => a == name }) is .Some(i) { args[i + 1].clone() } else { "" } }
+pub fn after(args: Vec<str>, name: str) -> str { if args.find_index({ a => a == name }) is .Some(i) { args[i + 1].clone() } else { "" } }
 
-fn job(name: str, how: str) -> str { if how == "running" { "{\"name\":\"$name\",\"status\":\"in_progress\",\"conclusion\":\"\"}" } else { "{\"name\":\"$name\",\"status\":\"completed\",\"conclusion\":\"$how\"}" } }
+pub fn job(name: str, how: str) -> str { if how == "running" { "{\"name\":\"$name\",\"status\":\"in_progress\",\"conclusion\":\"\"}" } else { "{\"name\":\"$name\",\"status\":\"completed\",\"conclusion\":\"$how\"}" } }
 
-fn Github.State.gh(mut s: Github.State, args: Vec<str>) -> Option<str> {
+pub fn Github.State.gh(mut s: Github.State, args: Vec<str>) -> Option<str> {
     if after(args, "--repo") != "acme/tool" { return .None }
     let tagged = s.refs.contains(TAG)
     match "${args[0]} ${args[1]}" {
@@ -148,7 +148,7 @@ fn Github.State.gh(mut s: Github.State, args: Vec<str>) -> Option<str> {
     }
 }
 
-layer Forge.MadeUp: Forge needs { Github, std.sys.Fs } {
+priv layer Forge.MadeUp: Forge needs { Github, std.sys.Fs } {
     fn run(program: str, args: Vec<str>) -> str fails { Trouble } {
         let said = Github.call(program, args) ?? fail Trouble { why: "no answer" }
         if args.len() > 1 && args[1] == "download" {
@@ -165,9 +165,9 @@ layer Forge.MadeUp: Forge needs { Github, std.sys.Fs } {
 bundle Rehearsal = { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Github.Memory, Forge.MadeUp }
 
 /// Publishes NEW, and answers the exit code.
-fn published(wait: str) -> u8 needs { Rehearsal } fails { std.sys.IoError } { publish([NEW, "--wait", wait.clone()], "/published")? }
+pub fn published(wait: str) -> u8 needs { Rehearsal } fails { std.sys.IoError } { publish([NEW, "--wait", wait.clone()], "/published")? }
 
-fn started() needs { Github } { Github.change("start", ""); Github.change("lives", "") }
+pub fn started() needs { Github } { Github.change("start", ""); Github.change("lives", "") }
 
 test "a commit is tagged, checked, noted and served, each once, and doing it again changes nothing" {
     provide { Rehearsal } {
@@ -266,7 +266,7 @@ test "publishing that is cut off at any call is finished by the same command, an
 }
 
 /// How far a publication is: nothing, the numbered tag, or all of it.
-fn refs_now() -> Vec<str> needs { Github } { [n.clone() for n in ALL if Github.look().refs.lookup(n) is .Some(_) && !(n == V1 && Github.look().refs.lookup(n) != .Some(NEW))] }
+priv fn refs_now() -> Vec<str> needs { Github } { [n.clone() for n in ALL if Github.look().refs.lookup(n) is .Some(_) && !(n == V1 && Github.look().refs.lookup(n) != .Some(NEW))] }
 
 test "a retry after a lost answer never undoes a rollback, wherever it was cut off" {
     provide { Rehearsal } {

@@ -18,7 +18,8 @@ pub struct Past {
 pub struct Earlier { pub name: str, pub step: WritingStep, pub issue: Issue, pub confirmed: bool }
 
 pub fn Past.of(r: Record) -> Past {
-    Past { id: r.id.clone(), commit: r.commit.clone(), env: r.env.clone(), created_at: r.created_at, began: if r.began() { .Some(Began.of(r)) } else { .None }, calls: r.calls() }
+    let began: Option<Began> = if r.began() { .Some(Began.of(r)) } else { .None }
+    Past { id: r.id.clone(), commit: r.commit.clone(), env: r.env.clone(), created_at: r.created_at, began, calls: r.calls() }
 }
 
 /// The last write that each step issued.

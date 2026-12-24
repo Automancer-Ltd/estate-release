@@ -123,7 +123,10 @@ pub fn Output.of(r: Option<Record>, github: bool, state: Option<str>) -> Output 
     let superseded = c.superseded_by is .Some(_)
     let failure = c.failure
     let sent: Option<Sent> = if c.notifications is .Some(all) { all.lookup(shown) } else { .None }
-    let next: Option<str> = if superseded { .Some("release ship") } else if failure is .Some(f) { .Some(f.next.clone()) } else if record.state is .Live { .Some("release verify ${record.id}") } else { .None }
+    let next: Option<str> = if superseded { .Some("release ship") }
+        else if failure is .Some(f) { .Some(f.next.clone()) }
+        else if record.state is .Live { .Some("release verify ${record.id}") }
+        else { .None }
     Output {
         release: .Some(record.id.clone()), project: .Some(record.project.clone()), commit: .Some(record.commit.clone())
         failed_at: if failure is .Some(f) { .Some(f.at) } else { .None }

@@ -157,7 +157,9 @@ pub layer Api.Curl(move curl: str): Api needs { std.sys.Process, std.sys.Clock }
         }
         while (child.read_stdout_within(mut body, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
         while (child.read_stderr_within(mut errors, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
-        if exited is .Some(_) { let _ = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Unknown } } else { std.sys.IoChild.abort(move child) }
+        if exited is .Some(_) {
+            let _ = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+        } else { std.sys.IoChild.abort(move child) }
         let told = std.text.from_utf8_lossy(errors)
         match exited {
             .Some(.Code { code: 0 }) => (),
@@ -181,7 +183,9 @@ priv fn curl_config(url: str, token: Option<str>) -> str fails { Unfetched } {
     let given: Vec<str> = [url.clone()]
     if token is .Some(t) { given.push(t.clone()) }
     for text in given {
-        for c in std.bytes.of_str(text) { if c <= ' ' || c >= 127 || c == '"' || c == '\\' { fail Unfetched.NoAnswer { why: "the address or the token holds a character that cannot be sent" } } }
+        for c in std.bytes.of_str(text) {
+            if c <= ' ' || c >= 127 || c == '"' || c == '\\' { fail Unfetched.NoAnswer { why: "the address or the token holds a character that cannot be sent" } }
+        }
     }
     if !url.starts_with("https://") { fail Unfetched.NoAnswer { why: "the address is not https" } }
     let lines: Vec<str> = [

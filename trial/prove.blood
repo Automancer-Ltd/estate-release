@@ -6,12 +6,12 @@ namespace trial
 
 /// The slow proofs. The rest of `blood test` always runs.
 @derive(Copy, Eq)
-enum Proof { Models, Scenarios, Front, Kills, Action }
+priv enum Proof { Models, Scenarios, Front, Kills, Action }
 
-struct Ground { name: str, protects: str, leaves_out: Vec<str>, tests: str = "" }
+priv struct Ground { name: str, protects: str, leaves_out: Vec<str>, tests: str = "" }
 
 /// What each proof protects, and the only files that a change to cannot matter to it.
-fn Proof.ground(p: Proof) -> Ground {
+priv fn Proof.ground(p: Proof) -> Ground {
     match p {
         .Models => Ground {
             name: "models", protects: "no write twice or beside another, in any order of events", tests: "release/write_model_tests.blood"
@@ -24,10 +24,10 @@ fn Proof.ground(p: Proof) -> Ground {
     }
 }
 
-const PASSED: str = ".proofs"
+priv const PASSED: str = ".proofs"
 
 /// Every file that could matter to anything, in order.
-fn all_files() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn all_files() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let found: Vec<str> = []
     let folders: Vec<str> = ["."]
     while folders.len() > 0 {
@@ -44,7 +44,7 @@ fn all_files() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 /// Stands for the code a proof protects, the proof itself, and the compiler, which `workspace.blood` names.
-fn Ground.digest(g: Ground, files: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn Ground.digest(g: Ground, files: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let all = std.bytes.Bytes.new()
     for path in files {
         // Prose is no part of a program, and tests only of the proof that they are.
@@ -55,17 +55,17 @@ fn Ground.digest(g: Ground, files: Vec<str>) -> str needs { std.sys.Fs } fails {
 }
 
 /// One command of the proof, and how it is spoken of.
-struct Task { name: str, program: str, args: Vec<str>, env: Vec<str>, stamp: str = "" }
+priv struct Task { name: str, program: str, args: Vec<str>, env: Vec<str>, stamp: str = "" }
 
-struct Told { ok: bool, text: str }
+priv struct Told { ok: bool, text: str }
 
-fn seconds_since(from: u64) -> str needs { std.sys.Clock } {
+priv fn seconds_since(from: u64) -> str needs { std.sys.Clock } {
     let tenths = (std.sys.Clock.now() - from) / 100_000_000
     "${tenths / 10}.${tenths % 10} s"
 }
 
 /// Runs a command and answers its last line, or everything it said if it failed.
-fn Task.run(t: Task) -> Told needs { Outside } {
+pub fn Task.run(t: Task) -> Told needs { Outside } {
     let from = std.sys.Clock.now()
     let command = std.sys.command(t.program)
     for a in t.args { std.sys.arg(mut command, a) }
@@ -81,7 +81,7 @@ fn Task.run(t: Task) -> Told needs { Outside } {
 }
 
 /// Runs tasks one after another, and says at once how each went.
-fn run_in_turn(tasks: Vec<Task>) -> bool needs { Outside } {
+priv fn run_in_turn(tasks: Vec<Task>) -> bool needs { Outside } {
     for t in tasks {
         let told = t.run()
         let _ = try std.sys.Stdio.write_out("${told.text}\n")
@@ -91,7 +91,7 @@ fn run_in_turn(tasks: Vec<Task>) -> bool needs { Outside } {
 }
 
 /// `env` is this program's own environment, `outputs` the file GitHub reads a step's outputs from.
-fn prove(changed: bool, env: Vec<str>, outputs: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn prove(changed: bool, env: Vec<str>, outputs: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
     let from = std.sys.Clock.now()
     std.sys.Fs.make_dir_all(PASSED)?
     let files = all_files()?
@@ -135,4 +135,4 @@ fn prove(changed: bool, env: Vec<str>, outputs: str) -> u8 needs { Outside, std.
     if ok { 0 } else { 1 }
 }
 
-fn for_blood(verb: str, env: Vec<str>) -> Task { Task { name: verb.clone(), program: "blood", args: [verb.clone()], env: env.clone() } }
+priv fn for_blood(verb: str, env: Vec<str>) -> Task { Task { name: verb.clone(), program: "blood", args: [verb.clone()], env: env.clone() } }

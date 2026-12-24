@@ -11,19 +11,19 @@ namespace trial
 
 /// What `origin` has of one publication, read in one go.
 @derive(Eq)
-struct Standing { tag: Option<str>, from: Option<str>, v1: Option<str>, promoted: Option<str> }
+pub struct Standing { tag: Option<str>, from: Option<str>, v1: Option<str>, promoted: Option<str> }
 
 /// A reference, and what it should be after a push.
-struct Moving { name: str, to: str, was: str }
+priv struct Moving { name: str, to: str, was: str }
 
-fn Publication.tag_ref(p: Publication) -> str { "refs/tags/${p.tag}" }
-fn Publication.from_ref(p: Publication) -> str { "refs/release/from/${p.tag}" }
-fn Publication.promoted_ref(p: Publication) -> str { "refs/release/promoted/${p.commit}" }
+pub fn Publication.tag_ref(p: Publication) -> str { "refs/tags/${p.tag}" }
+pub fn Publication.from_ref(p: Publication) -> str { "refs/release/from/${p.tag}" }
+pub fn Publication.promoted_ref(p: Publication) -> str { "refs/release/promoted/${p.commit}" }
 
-const V1: str = "refs/tags/v1"
+pub const V1: str = "refs/tags/v1"
 
 /// The commits of these references at `origin`, by exact name.
-fn at_origin(names: Vec<str>) -> Map<str, str> needs { Forge } fails { Trouble } {
+priv fn at_origin(names: Vec<str>) -> Map<str, str> needs { Forge } fails { Trouble } {
     let args: Vec<str> = ["ls-remote", "origin"]
     for n in names { args.push(n.clone()) }
     let found: Map<str, str> = Map.new()
@@ -34,29 +34,29 @@ fn at_origin(names: Vec<str>) -> Map<str, str> needs { Forge } fails { Trouble }
     found
 }
 
-fn Publication.standing(p: Publication) -> Standing needs { Forge } fails { Trouble } {
+pub fn Publication.standing(p: Publication) -> Standing needs { Forge } fails { Trouble } {
     let all = at_origin([p.tag_ref(), p.from_ref(), V1, p.promoted_ref()])?
     Standing { tag: all.lookup(p.tag_ref()), from: all.lookup(p.from_ref()), v1: all.lookup(V1), promoted: all.lookup(p.promoted_ref()) }
 }
 
 /// Publishes the numbered tag, and with it where `v1` is.
-fn Publication.begin(p: Publication, v1: str) needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Halt } {
+pub fn Publication.begin(p: Publication, v1: str) needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Halt } {
     push_both([Moving { name: p.tag_ref(), to: p.commit.clone(), was: "" }, Moving { name: p.from_ref(), to: v1.clone(), was: "" }], "Nothing was published. The same command tries again.")?
 }
 
 /// Moves `v1`, and with it says that it was moved.
-fn Publication.move_v1(p: Publication, from: str) needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Halt } {
+pub fn Publication.move_v1(p: Publication, from: str) needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Halt } {
     push_both([Moving { name: V1, to: p.commit.clone(), was: from.clone() }, Moving { name: p.promoted_ref(), to: p.commit.clone(), was: "" }], p.by_hand(from))?
 }
 
 /// What a person can do when GitHub does not take the move.
-fn Publication.by_hand(p: Publication, from: str) -> str {
+priv fn Publication.by_hand(p: Publication, from: str) -> str {
     "v1 is still $from, and ${p.tag} is published and can be used by its number. The same command tries again. To move v1 by hand: git push --force-with-lease=$V1:$from origin ${p.commit}:$V1, then ${p.check_by_hand()}. To go back after that: git push --force-with-lease=$V1:${p.commit} origin $from:$V1"
 }
 
 /// Pushes two references in one go, each only if it is still what it was. What GitHub answers is not
 /// believed: both are read back. `untouched` is said when neither has moved.
-fn push_both(both: [Moving; 2], untouched: str) needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Halt } {
+priv fn push_both(both: [Moving; 2], untouched: str) needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Halt } {
     let args: Vec<str> = ["push", "--atomic"]
     for m in both { args.push("--force-with-lease=${m.name}:${m.was}") }
     args.push("origin")
@@ -81,7 +81,7 @@ fn push_both(both: [Moving; 2], untouched: str) needs { Forge, std.sys.Clock, st
 }
 
 /// Each reference, what it is and what it should be.
-fn told(both: [Moving; 2], seen: Option<Map<str, str>>) -> str {
+pub fn told(both: [Moving; 2], seen: Option<Map<str, str>>) -> str {
     let lines: Vec<str> = []
     for m in both {
         let is = if seen is .Some(all) { all.lookup(m.name) ?? "not there" } else { "unknown" }

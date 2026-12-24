@@ -1,7 +1,7 @@
 /// Puts the programs into the bridge: `trial pack OUT linux-x64=FILE ...`.
 namespace trial
 
-fn pack(out: str, given: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+pub fn pack(out: str, given: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let entries: Vec<str> = []
     for g in given {
         let parts = g.split("=")

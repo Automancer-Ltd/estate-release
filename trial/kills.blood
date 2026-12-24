@@ -3,7 +3,7 @@
 namespace trial
 
 @derive(Copy, Eq, Show)
-enum Victims {
+priv enum Victims {
     Release, ReleaseAndKeeper, ReleaseAndStep, All, Keeper, Step
     /// The release is killed and the step never ends by itself.
     ReleaseWhileHung
@@ -14,10 +14,10 @@ enum Victims {
 }
 
 /// `then` carries on with `resume`, or with a `rollback` that the old upload must not outlive.
-struct Kill { at: str, victims: Victims, command: str, then: str = "resume", ends: str, worker_seconds: u64 = 0 }
+priv struct Kill { at: str, victims: Victims, command: str, then: str = "resume", ends: str, worker_seconds: u64 = 0 }
 
 /// Every state in which a step runs, and for writes also just before and just after the write.
-fn every_kill(first: Version, second: Version) -> Vec<Kill> {
+priv fn every_kill(first: Version, second: Version) -> Vec<Kill> {
     let kills: Vec<Kill> = []
     for at in [
         "identifying read", "planning read", "readingRehearsalLive read", "checkingRehearsalMigrate check", "checkingRehearsalUpload check"
@@ -57,31 +57,31 @@ fn every_kill(first: Version, second: Version) -> Vec<Kill> {
     kills
 }
 
-fn Kill.new(at: str, victims: Victims) -> Kill {
+pub fn Kill.new(at: str, victims: Victims) -> Kill {
     let after_live = at.starts_with("verifying") || at.starts_with("rollingBack")
     let ends = if at.starts_with("rollingBack") { "rolledBack" } else if after_live { "verified" } else { "live" }
     Kill { at: at.clone(), victims, command: if after_live { "verify" } else { "ship" }, ends }
 }
 
-fn parent_of(pid: u64) -> u64 needs { std.sys.Process } {
+priv fn parent_of(pid: u64) -> u64 needs { std.sys.Process } {
     let command = std.sys.command("ps")
     for a in ["-o", "ppid=", "-p", "$pid"] { std.sys.arg(mut command, a) }
     let out = std.sys.run_bytes(command, 1000) catch { std.sys.IoError { .. } => return 0 }
     std.num.parse_u64(std.text.from_utf8_lossy(out.stdout).trim()) ?? 0
 }
 
-fn end_now(pid: u64) needs { std.sys.Process } { if pid > 1 { let _ = try std.sys.Process.kill(pid, 9) } }
+priv fn end_now(pid: u64) needs { std.sys.Process } { if pid > 1 { let _ = try std.sys.Process.kill(pid, 9) } }
 
-fn Project.controls(p: Project, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text("${p.dir}/controls.json", text)? }
+pub fn Project.controls(p: Project, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text("${p.dir}/controls.json", text)? }
 
 /// Starts a command without waiting for it.
-fn Project.start(p: Project, program: Vec<str>, args: Vec<str>) -> std.sys.IoChild needs { Outside } fails { std.sys.IoError } {
+priv fn Project.start(p: Project, program: Vec<str>, args: Vec<str>) -> std.sys.IoChild needs { Outside } fails { std.sys.IoError } {
     let log = std.sys.Stream.File { path: "${p.dir}/run.log", append: true }
     std.sys.spawn_io(p.command(program, args, Map.new()), .{ stdin: .Null, stdout: log, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })?
 }
 
 /// Whether the address that the Node version locks a route by is taken. Only Linux has such addresses.
-fn Project.route_is_closed_to_node(p: Project) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn Project.route_is_closed_to_node(p: Project) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     if !(std.os.target() is .Linux) { return true }
     let key = "${std.path.resolve(p.dir)?}/.release-records/route/acme/web:test"
     let name = "@estate-release-${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(key)))}"
@@ -89,12 +89,12 @@ fn Project.route_is_closed_to_node(p: Project) -> bool needs { std.sys.Fs } fail
 }
 
 /// What went wrong, if anything did.
-fn Kill.act_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } {
+pub fn Kill.act_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } {
     let wrong: Option<Option<str>> = try { k.try_out(m, at, first, second)? }
     if wrong is .Some(w) { w.clone() } else { .Some("the trial itself broke") }
 }
 
-fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     let p = Project.make(m, "k$at", first, true, "\"step_wait_seconds\":{\"upload\":8,\"migrate\":8,\"rollback\":8}", "")?
     let health = if k.ends == "rolledBack" { "failed" } else { "ok" }
     p.controls("{}")?
@@ -174,13 +174,13 @@ fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>)
     .None
 }
 
-fn Kill.is_done(k: Kill, p: Project, id: str) -> bool needs { std.sys.Fs } {
+priv fn Kill.is_done(k: Kill, p: Project, id: str) -> bool needs { std.sys.Fs } {
     text_of(std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "", "state") == k.ends
 }
 
 /// Calls that were not given the files they should have. A `do` gets its call's lock and nothing
 /// more, whatever the release itself was started with: see [[leave_files_open]].
-fn Project.stray_files(p: Project) -> Vec<str> needs { std.sys.Fs } {
+priv fn Project.stray_files(p: Project) -> Vec<str> needs { std.sys.Fs } {
     let stray: Vec<str> = []
     for l in p.lines("calls.jsonl") {
         let given = (try std.json.decode<Given>(l)).ok()
@@ -190,10 +190,10 @@ fn Project.stray_files(p: Project) -> Vec<str> needs { std.sys.Fs } {
     stray
 }
 
-@derive(std.Json) struct Given { files: Vec<str> }
+@derive(std.Json) priv struct Given { files: Vec<str> }
 
 /// Leaves two files open for every program started from now on, as a workflow runner does.
-fn leave_files_open(m: Machine) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+pub fn leave_files_open(m: Machine) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     for name in ["of-the-caller", "of-the-caller-too"] {
         let fd = std.os.into_raw(std.sys.Fs.open("${m.base}/$name", .ReadWriteCreate)?)
         let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, 0) ?? 0
@@ -202,7 +202,7 @@ fn leave_files_open(m: Machine) needs { std.sys.Fs, std.os.Libc } fails { std.sy
 
 /// An old release has gone live, but its killed upload hangs and will write once more. The next
 /// release must not write before that.
-fn overtaken(m: Machine, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+priv fn overtaken(m: Machine, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     let p = Project.make(m, "overtaken", first, true, "\"step_wait_seconds\":{\"upload\":8,\"migrate\":8}", "")?
     p.controls("{\"pause\":\"uploading did\",\"again\":true}")?
     let running = p.start(first, ["ship"])?
@@ -242,7 +242,7 @@ fn overtaken(m: Machine, first: Vec<str>, second: Vec<str>) -> Option<str> needs
 /// Hands the real keeper an order whose call is in the given state. It may run the step only when
 /// that very intent is in the saved record, nothing has been written about the call, and its limit
 /// has not passed.
-fn held_back(m: Machine, program: Vec<str>, name: str, saved: str, reply: str, until: str, runs: bool) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+priv fn held_back(m: Machine, program: Vec<str>, name: str, saved: str, reply: str, until: str, runs: bool) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     let dir = "${m.base}/$name"
     std.sys.Fs.make_dir_all(dir)?
     std.sys.write_text("$dir/step", "#!/bin/sh\ncat > /dev/null\necho ran >> ran\necho '{\"done\":true,\"evidence\":{}}'\n")?
@@ -268,12 +268,12 @@ fn held_back(m: Machine, program: Vec<str>, name: str, saved: str, reply: str, u
 }
 
 /// Records that v1.3.5 saved, one for each state.
-const RECORDS: str = "contract/node-records.jsonl"
-const LONG_AGO: str = "2026-01-01T00:00:00.000Z"
-const FAR_OFF: str = "2100-01-01T00:00:00.000Z"
+priv const RECORDS: str = "contract/node-records.jsonl"
+priv const LONG_AGO: str = "2026-01-01T00:00:00.000Z"
+priv const FAR_OFF: str = "2100-01-01T00:00:00.000Z"
 
 /// The trials that are not a matter of one kill, by name.
-fn others(m: Machine, first: Vec<str>, second: Vec<str>) -> Vec<(str, Option<str>)> needs { Outside } {
+priv fn others(m: Machine, first: Vec<str>, second: Vec<str>) -> Vec<(str, Option<str>)> needs { Outside } {
     let list: Vec<(str, Option<str>)> = []
     let tell = Option<str>.Some("the trial itself broke")
     list.push(("a new release after an old one whose upload still hangs", overtaken(m, first, second) catch { std.sys.IoError { .. } => tell.clone() }))
@@ -288,10 +288,10 @@ fn others(m: Machine, first: Vec<str>, second: Vec<str>) -> Vec<(str, Option<str
     list
 }
 
-fn is_node(program: Vec<str>) -> bool { program[0].ends_with("node") }
+priv fn is_node(program: Vec<str>) -> bool { program[0].ends_with("node") }
 
 @derive(Copy)
-enum Version {
+priv enum Version {
     /// v1.3.7 and before.
     Old
     /// v1.3.8: a supervisor, and a file that says when nothing of a `do` is left.
@@ -299,12 +299,12 @@ enum Version {
     Blood
 }
 
-fn version_of(program: Vec<str>) -> Version needs { std.sys.Fs } {
+priv fn version_of(program: Vec<str>) -> Version needs { std.sys.Fs } {
     if !is_node(program) { return .Blood }
     if (std.sys.Fs.read_text(program[program.len() - 1]) ?? "").contains("previous-write-not-cleared") { .Guarded } else { .Old }
 }
 
-fn kill_all(programs: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn kill_all(programs: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
     let split = programs.find_index({ a => a == "--" }) ?? programs.len()
     let first = programs.slice(0, split)
     let second = if split < programs.len() { programs.slice(split + 1, programs.len()) } else { first.clone() }

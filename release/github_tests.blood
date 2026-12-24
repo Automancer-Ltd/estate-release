@@ -10,7 +10,7 @@ test "only v1.2.3 is a numbered tag, and later ones come after earlier ones" {
     let tags = ["v0.0.1", "v0.0.999999", "v0.1.0", "v0.10.0", "v0.999999.999999", "v1.0.0", "v1.0.2", "v1.0.10", "v1.2.0", "v1.2.1000000", "v2.0.0"]
     let so_far: Vec<(str, str)> = []
     for tag in tags {
-        so_far.insert(so_far.len() / 2, (tag.clone(), A))
+        so_far.insert(so_far.len() / 2, (tag.clone(), A))?
         assert numbered_tag(so_far, A) == .Some(tag.clone())
     }
 }

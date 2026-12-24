@@ -78,7 +78,8 @@ pub fn last_of(file: Option<Writers>, began: Vec<Began>) -> Last {
     let here = ids_of([b.id.clone() for b in began])
     let recent: Option<str> = .None
     for id in w.order { if here.contains(id) { recent = .Some(id.clone()) } }
-    let known: Option<Began> = if recent is .Some(id) { began.find({ b => b.id == id }).cloned() } else { .None }
+    let known: Option<Began> = .None
+    if recent is .Some(id) && began.find({ b => b.id == id }) is .Some(b) { known = .Some(b.clone()) }
     let ordered = ids_of(w.order)
     let new = [b.clone() for b in began if !ordered.contains(b.id)]
     if new.is_empty() { return if known is .Some(k) { .Release { id: k.id.clone() } } else { .Nobody } }

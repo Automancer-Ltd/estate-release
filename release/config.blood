@@ -98,7 +98,8 @@ priv fn Config.is_valid(c: Config) -> bool {
     if !(may_be_command(s.migrate) && may_be_command(c.notify) && may_be_command(c.detach)) { return false }
     for name in c.pass_env { if !is_variable(name) { return false } }
     for name in c.pass_env_prefixes { if !is_variable(name) { return false } }
-    c.rehearsal_max_age_seconds <= MOST && c.write_attempt_limit <= MOST && !c.machine.is_empty() && !c.route.is_empty() && within(c.verify_minutes, 1, 30) && within(c.write_settle_ms, 1, 600_000)
+    c.rehearsal_max_age_seconds <= MOST && c.write_attempt_limit <= MOST && !c.machine.is_empty() && !c.route.is_empty()
+        && within(c.verify_minutes, 1, 30) && within(c.write_settle_ms, 1, 600_000)
         && c.write_attempt_limit >= 1 && within(c.retry_delay_ms, 10, 5000)
 }
 

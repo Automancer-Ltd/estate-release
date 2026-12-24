@@ -38,7 +38,10 @@ pub fn Record.input(r: Record, step: Step, attempt: u64, issue: Option<Issue>, r
     let input = StepInput {
         release: r.id.clone(), project: r.project.clone(), env: r.env.clone(), commit: r.commit.clone()
         artifact: c.artifact.clone()
-        evidence: Evidence { identify: c.artifact.clone(), plan: c.plan.clone(), migrate: c.migrate.clone(), upload: c.upload.clone(), verify: c.verify.clone(), read_live: live }
+        evidence: Evidence {
+            identify: c.artifact.clone(), plan: c.plan.clone(), migrate: c.migrate.clone()
+            upload: c.upload.clone(), verify: c.verify.clone(), read_live: live
+        }
         issued: if issue is .Some(i) { .Some(Issued { count: i.count, at: i.at, evidence: i.evidence.clone() }) } else { .None }
         rehearsal: if rehearsal { .Some(true) } else { .None }
         attempt

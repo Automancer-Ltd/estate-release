@@ -32,7 +32,9 @@ pub service Provenance {
 pub layer Provenance.Live(move gh: str, move node: str): Provenance needs { std.sys.Process, std.sys.Env } {
     fn is_ours(path: str, tag: str) -> bool {
         let command = std.sys.command(gh)
-        for a in ["attestation", "verify", path.clone(), "--repo", REPOSITORY, "--signer-workflow", "$REPOSITORY/.github/workflows/release.yml", "--source-ref", "refs/tags/$tag", "--deny-self-hosted-runners"] {
+        for a in [
+            "attestation", "verify", path.clone(), "--repo", REPOSITORY, "--signer-workflow", "$REPOSITORY/.github/workflows/release.yml", "--source-ref", "refs/tags/$tag", "--deny-self-hosted-runners"
+        ] {
             std.sys.arg(mut command, a)
         }
         command.env = .Some(gh_environment())

@@ -3,7 +3,7 @@
 namespace trial
 
 @derive(std.Json)
-struct Controls {
+priv struct Controls {
     /// What to do in a state: `temporary`, `failed`, `crash` and so on.
     behaviour: Map<str, str> = Map.new()
     plan_hash: str = "same-plan"
@@ -34,26 +34,26 @@ struct Controls {
     live_commit: str = ""
 }
 
-@derive(std.Json, Copy) struct Issued { count: u64 = 0 }
-@derive(std.Json) struct Service { commit: str, deployment: str, @std.Json(rename: "activatedAt") activated_at: str }
-@derive(std.Json) struct Services { services: Map<str, Service> }
-@derive(std.Json) struct EvidenceIn { read_live: Option<Services> }
-@derive(std.Json) struct Input { release: str, env: str, commit: str, attempt: u64, issued: Option<Issued>, rehearsal: Option<bool>, evidence: EvidenceIn }
-@derive(std.Json) struct SavedState { state: str }
+@derive(std.Json, Copy) priv struct Issued { count: u64 = 0 }
+@derive(std.Json) priv struct Service { commit: str, deployment: str, @std.Json(rename: "activatedAt") activated_at: str }
+@derive(std.Json) priv struct Services { services: Map<str, Service> }
+@derive(std.Json) priv struct EvidenceIn { read_live: Option<Services> }
+@derive(std.Json) priv struct Input { release: str, env: str, commit: str, attempt: u64, issued: Option<Issued>, rehearsal: Option<bool>, evidence: EvidenceIn }
+@derive(std.Json) priv struct SavedState { state: str }
 
 @derive(std.Json)
-struct Provider { written: Map<str, u64> = Map.new(), polls: Map<str, u64> = Map.new(), live: Option<Service> }
+priv struct Provider { written: Map<str, u64> = Map.new(), polls: Map<str, u64> = Map.new(), live: Option<Service> }
 
 @derive(std.Json)
-struct Line { step: str, mode: str, state: str, env: str, attempt: u64, issued: u64, rehearsal: bool, @std.Json(omit_empty: true) saw: Vec<str>, files: Vec<str> }
+priv struct Line { step: str, mode: str, state: str, env: str, attempt: u64, issued: u64, rehearsal: bool, @std.Json(omit_empty: true) saw: Vec<str>, files: Vec<str> }
 
-const OLD_COMMIT: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const OLD_COMMIT: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-fn read_or<T: std.Json>(path: str, otherwise: str) -> T needs { std.sys.Fs } fails { std.json.Bad } {
+priv fn read_or<T: std.Json>(path: str, otherwise: str) -> T needs { std.sys.Fs } fails { std.json.Bad } {
     std.json.decode<T>(std.sys.Fs.read_text(path) ?? otherwise)?
 }
 
-fn add_line(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn add_line(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Append)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.write_all(fd, std.bytes.of_str("$text\n"))?
@@ -61,7 +61,7 @@ fn add_line(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError }
 
 /// The files this process was given beside its three standard ones: `lock` for the lock of this
 /// very call, and what it is for any other.
-fn given_files(lock: str) -> Vec<str> needs { std.sys.Fs } {
+priv fn given_files(lock: str) -> Vec<str> needs { std.sys.Fs } {
     let open: Vec<str> = []
     let own: Option<(u64, u64)> = if (try std.sys.Fs.stat(lock)) is .Ok(s) { .Some((s.dev, s.inode)) } else { .None }
     for fd in std.sys.Fs.list("/dev/fd") ?? [] {
@@ -77,10 +77,10 @@ fn given_files(lock: str) -> Vec<str> needs { std.sys.Fs } {
     open
 }
 
-fn reply(done: bool, evidence: str) -> str { "{\"done\":$done,\"evidence\":$evidence}" }
+pub fn reply(done: bool, evidence: str) -> str { "{\"done\":$done,\"evidence\":$evidence}" }
 
 /// One call of one step: what it prints, and its exit code.
-fn step(name: str, mode: str) -> u8 needs { Outside, std.sys.Env } {
+pub fn step(name: str, mode: str) -> u8 needs { Outside, std.sys.Env } {
     let answered: Option<(str, u8)> = try { act(name, mode)? }
     let .Some(a) = answered else {
         std.sys.Stdio.eprintln("fixture step broke")
@@ -90,7 +90,7 @@ fn step(name: str, mode: str) -> u8 needs { Outside, std.sys.Env } {
     a.1
 }
 
-fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails { std.json.Bad, std.sys.IoError, std.Malformed } {
+pub fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails { std.json.Bad, std.sys.IoError, std.Malformed } {
     let text = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut text)? > 0 {}
     let input = std.json.decode_bytes<Input>(text)?
@@ -182,7 +182,7 @@ fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails {
     (reply(mode != "check" || written, "${evidence[0..evidence.len() - 1]}$more}"), 0)
 }
 
-fn start_worker(controls: Controls, release: str) needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn start_worker(controls: Controls, release: str) needs { std.sys.Process } fails { std.sys.IoError } {
     let command = std.sys.command(std.sys.Process.self_path()?)
     for a in ["later", "${controls.worker_seconds}", release.clone()] { std.sys.arg(mut command, a) }
     if controls.worker_unmarked { command.env = .Some([]) }
@@ -194,18 +194,18 @@ fn start_worker(controls: Controls, release: str) needs { std.sys.Process } fail
 }
 
 /// The worker: it closes every file it was given, waits, and writes.
-fn later(seconds: u64, release: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+pub fn later(seconds: u64, release: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
     for n in 3i32..256i32 { std.os.close_quiet(std.os.from_raw(n)) }
     std.sys.Clock.sleep(std.time.seconds(seconds.to_i64()))
     let _ = try add_line("writes.log", "late upload $release")
 }
 
-fn old_service() -> Service { Service { commit: OLD_COMMIT, deployment: "first", activated_at: "2026-01-01T00:00:00.000Z" } }
+priv fn old_service() -> Service { Service { commit: OLD_COMMIT, deployment: "first", activated_at: "2026-01-01T00:00:00.000Z" } }
 
-fn web(s: Service) -> str { "{\"services\":{\"web\":${std.json.encode(s)}}}" }
+pub fn web(s: Service) -> str { "{\"services\":{\"web\":${std.json.encode(s)}}}" }
 
 /// Says which process is here, and waits to be told to go on.
-fn wait_here() needs { Outside } fails { std.sys.IoError } {
+priv fn wait_here() needs { Outside } fails { std.sys.IoError } {
     if std.sys.Fs.exists("go")? { return }
     std.sys.write_text("paused", "${std.sys.Process.pid()}")?
     for _ in 0..3000 {

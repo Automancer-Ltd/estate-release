@@ -3,9 +3,9 @@
 namespace trial
 
 /// One case. It answers what went wrong, if anything did.
-struct Door { name: str, what: What }
+priv struct Door { name: str, what: What }
 
-enum What {
+pub enum What {
     /// A step says this credential in every spelling.
     Careless { value: str }
     /// A file of the journal is damaged. `advice` is part of what a person is told.
@@ -18,7 +18,7 @@ enum What {
     Publishing
 }
 
-fn doors() -> Vec<Door> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn doors() -> Vec<Door> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let all: Vec<Door> = [
         Door { name: "the order of writers is damaged", what: .Damaged { start: "writers-", advice: "It only says in which order releases wrote." } }
         Door { name: "a record is damaged", what: .Damaged { start: "rel_", advice: "check at the provider what that release did" } }
@@ -35,19 +35,19 @@ fn doors() -> Vec<Door> needs { std.sys.Fs } fails { std.sys.IoError, std.Malfor
 
 /// A credential as another program wrote it. `contract/spellings.jsonl` was made with Python, Node,
 /// jq, Perl and OpenSSL.
-@derive(std.Json) struct Spelling { value: str, written: str }
+@derive(std.Json) pub struct Spelling { value: str, written: str }
 
-const SPELLINGS: str = "contract/spellings.jsonl"
+priv const SPELLINGS: str = "contract/spellings.jsonl"
 
-fn spellings() -> Vec<Spelling> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+pub fn spellings() -> Vec<Spelling> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     [std.json.decode<Spelling>(l)? for l in std.sys.Fs.read_text(SPELLINGS)?.lines() if !l.is_empty()]
 }
 
 /// Evidence without a credential. Every byte of it has to arrive.
-const UNTOUCHED: str = "{\"z\":9007199254740993,\"a\":1.0, \"m\" : 1e3,\"-\":-0.10,\"text\":\"\\u00e4\\/{\\\"n\\\": 1.0}\"}"
+priv const UNTOUCHED: str = "{\"z\":9007199254740993,\"a\":1.0, \"m\" : 1e3,\"-\":-0.10,\"text\":\"\\u00e4\\/{\\\"n\\\": 1.0}\"}"
 
 /// What a careless step says: every spelling, as a value and as a name.
-fn careless(all: Vec<Spelling>) -> str {
+pub fn careless(all: Vec<Spelling>) -> str {
     let parts: Vec<str> = []
     for s in all {
         parts.push("{\"v\":${std.json.encode(s.written)}}")
@@ -57,12 +57,12 @@ fn careless(all: Vec<Spelling>) -> str {
 }
 
 /// Reads a text as deep as a person with jq would, and counts the strings that hold `$v`.
-const LOOK: str = "def deep(n): ., (if n == 0 then empty else ((fromjson? | strings, (.. | strings), (.. | objects | keys_unsorted[])), (\"\\\"\" + . + \"\\\"\" | fromjson?), ([scan(\"[A-Za-z0-9+/_-]{11,}\")][] | gsub(\"-\"; \"+\") | gsub(\"_\"; \"/\") | @base64d?)) | deep(n - 1) end); [inputs | deep(3) | select(contains($$v))] | length"
+priv const LOOK: str = "def deep(n): ., (if n == 0 then empty else ((fromjson? | strings, (.. | strings), (.. | objects | keys_unsorted[])), (\"\\\"\" + . + \"\\\"\" | fromjson?), ([scan(\"[A-Za-z0-9+/_-]{11,}\")][] | gsub(\"-\"; \"+\") | gsub(\"_\"; \"/\") | @base64d?)) | deep(n - 1) end); [inputs | deep(3) | select(contains($$v))] | length"
 
 /// Everything that is left of what the steps said, without the quotes and backslashes of an encoder.
-const LEFT: str = "[.. | objects | select(has(\"heard\")) | .heard[] | tojson | gsub(\"[\\\"\\\\\\\\]\"; \"\")] | unique | join(\" \")"
+priv const LEFT: str = "[.. | objects | select(has(\"heard\")) | .heard[] | tojson | gsub(\"[\\\"\\\\\\\\]\"; \"\")] | unique | join(\" \")"
 
-fn Project.jq(p: Project, args: Vec<str>) -> str needs { std.sys.Process } {
+priv fn Project.jq(p: Project, args: Vec<str>) -> str needs { std.sys.Process } {
     let command = std.sys.command("jq")
     for a in args { std.sys.arg(mut command, a) }
     std.sys.in_dir(mut command, p.dir)
@@ -72,7 +72,7 @@ fn Project.jq(p: Project, args: Vec<str>) -> str needs { std.sys.Process } {
 }
 
 /// The command says which file it cannot read, runs nothing, and its advice works.
-fn damaged(p: Project, start: str, advice: str) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+priv fn damaged(p: Project, start: str, advice: str) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     let first = p.run(["ship"], Map.new())
     let folder = "${p.dir}/.release-records"
     let file = (std.sys.Fs.list(folder)?.find({ e => e.name.starts_with(start) && e.name.ends_with(".json") }) ?? return .Some("no such file: ${first.line}")).name.clone()
@@ -88,14 +88,14 @@ fn damaged(p: Project, start: str, advice: str) -> Option<str> needs { Outside }
     if after.code == 0 && text_of(after.line, "state") == "live" { .None } else { .Some("the advice did not help: ${after.line}") }
 }
 
-fn wait_long(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+priv fn wait_long(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     p.controls("{\"pause\":\"uploading do\"}")?
     std.sys.write_text("${p.dir}/long", "#!/bin/sh\n\"$$1\" ship > /dev/null 2>&1 &\nuntil [ -s paused ]; do sleep 0.05; done\n(sleep 0.5; echo > go) &\nexec \"$$1\" status --wait 9007199254740991\n")?
     let status = p.run_with(["/bin/sh", "./long", p.program[0].clone()], [], Map.new())
     if status.code == 0 && text_of(status.line, "state") == "live" { .None } else { .Some("exit ${status.code}: ${status.line}") }
 }
 
-fn unread(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+priv fn unread(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     // The reader is gone before anything is written.
     std.sys.write_text("${p.dir}/unread", "#!/bin/sh\n(sleep 0.3; \"$$@\" status rel_00000000-0000-4000-8000-000000000001; echo $$? > code) | true\nsleep 1\n")?
     let _ = p.run_with(["/bin/sh", "./unread", p.program[0].clone()], [], Map.new())
@@ -109,9 +109,9 @@ fn unread(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError }
 
 /// Stands in for GitHub's API: it writes down what it is asked, says one artifact, and gives it from
 /// another address, as GitHub does.
-const CURL: str = "#!/bin/sh\nasked=$$(cat)\nprintf '%s\\n--- %s\\n' \"$$asked\" \"$$*\" >> curl.log\nsay() { printf '\\nestate-release-report %s' \"$$1\" >&2; }\ncase \"$$asked\" in\n  *'/zip\"'*) say '302 https://elsewhere.example/signed?sig=abc' ;;\n  *'elsewhere.example'*) cat journal.zip; say '200 ' ;;\n  *'/actions/runs/77/artifacts?'*) cat list.json; say '200 ' ;;\n  *) say '404 ' ;;\nesac\n"
+priv const CURL: str = "#!/bin/sh\nasked=$$(cat)\nprintf '%s\\n--- %s\\n' \"$$asked\" \"$$*\" >> curl.log\nsay() { printf '\\nestate-release-report %s' \"$$1\" >&2; }\ncase \"$$asked\" in\n  *'/zip\"'*) say '302 https://elsewhere.example/signed?sig=abc' ;;\n  *'elsewhere.example'*) cat journal.zip; say '200 ' ;;\n  *'/actions/runs/77/artifacts?'*) cat list.json; say '200 ' ;;\n  *) say '404 ' ;;\nesac\n"
 
-fn by_action(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+priv fn by_action(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     let shipped = p.run(["ship"], Map.new())
     let id = text_of(shipped.line, "release")
     let folder = "${p.dir}/.release-records"
@@ -156,11 +156,11 @@ fn by_action(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoErro
 }
 
 /// Answers as `gh` does for a release that is out and checks that have passed.
-const GH: str = "#!/bin/sh\necho \"$$*\" >> gh.log\ncase \"$$1 $$2\" in\n  'run list') case \"$$*\" in\n    *release.yml*) echo '[{\"databaseId\":2,\"status\":\"completed\",\"conclusion\":\"success\"}]' ;;\n    *'--event push'*) echo '[{\"databaseId\":1,\"status\":\"completed\"}]' ;;\n    *) cat checks.json ;;\n  esac ;;\n  'run view') echo '{\"jobs\":[{\"name\":\"check\",\"status\":\"completed\",\"conclusion\":\"success\"},{\"name\":\"self-test\",\"status\":\"completed\",\"conclusion\":\"success\"}]}' ;;\n  'workflow run') echo '[{\"databaseId\":9,\"status\":\"completed\",\"conclusion\":\"success\",\"displayTitle\":\"published v1 COMMIT\"}]' > checks.json ;;\n  'release view') echo '{\"isDraft\":false,\"body\":\"\",\"assets\":[{\"name\":\"release.mjs\"},{\"name\":\"release-linux-x64\"},{\"name\":\"release-linux-arm64\"},{\"name\":\"release-darwin-arm64\"},{\"name\":\"SHA256SUMS\"}]}' ;;\n  'release download') mkdir -p dist/published; echo bundle > dist/published/release.mjs; echo 'DIGEST  release.mjs' > dist/published/SHA256SUMS ;;\nesac\n"
+priv const GH: str = "#!/bin/sh\necho \"$$*\" >> gh.log\ncase \"$$1 $$2\" in\n  'run list') case \"$$*\" in\n    *release.yml*) echo '[{\"databaseId\":2,\"status\":\"completed\",\"conclusion\":\"success\"}]' ;;\n    *'--event push'*) echo '[{\"databaseId\":1,\"status\":\"completed\"}]' ;;\n    *) cat checks.json ;;\n  esac ;;\n  'run view') echo '{\"jobs\":[{\"name\":\"check\",\"status\":\"completed\",\"conclusion\":\"success\"},{\"name\":\"self-test\",\"status\":\"completed\",\"conclusion\":\"success\"}]}' ;;\n  'workflow run') echo '[{\"databaseId\":9,\"status\":\"completed\",\"conclusion\":\"success\",\"displayTitle\":\"published v1 COMMIT\"}]' > checks.json ;;\n  'release view') echo '{\"isDraft\":false,\"body\":\"\",\"assets\":[{\"name\":\"release.mjs\"},{\"name\":\"release-linux-x64\"},{\"name\":\"release-linux-arm64\"},{\"name\":\"release-darwin-arm64\"},{\"name\":\"SHA256SUMS\"}]}' ;;\n  'release download') mkdir -p dist/published; echo bundle > dist/published/release.mjs; echo 'DIGEST  release.mjs' > dist/published/SHA256SUMS ;;\nesac\n"
 
 /// Real git keeps the two promises that publishing rests on: a push of two references happens whole or
 /// not at all, and only from where they were.
-fn publish_for_real(dir: str, m: Machine) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+priv fn publish_for_real(dir: str, m: Machine) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     // `trial publish` finds the repository's name after this part of the address.
     let origin = "$dir/github.com/acme/tool.git"
     for f in [origin.clone(), "$dir/bin", "$dir/copy/release"] { std.sys.Fs.make_dir_all(f)? }
@@ -211,7 +211,7 @@ fn publish_for_real(dir: str, m: Machine) -> Option<str> needs { Outside } fails
     .None
 }
 
-fn Door.try_out(d: Door, m: Machine, at: u64, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+pub fn Door.try_out(d: Door, m: Machine, at: u64, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     match d.what {
         .Careless { value } => say_all(m, at, program, value)?,
         .Damaged { start, advice } => damaged(Project.make(m, "f$at", program, true, "", "")?, start, advice)?,
@@ -222,7 +222,7 @@ fn Door.try_out(d: Door, m: Machine, at: u64, program: Vec<str>) -> Option<str> 
     }
 }
 
-fn say_all(m: Machine, at: u64, program: Vec<str>, value: str) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+priv fn say_all(m: Machine, at: u64, program: Vec<str>, value: str) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     let p = Project.make(m, "f$at", program, true, "\"notify\":\"notify\",\"pass_env\":[\"ACME_TOKEN\"]", "")?
     let file = std.json.encode("${std.path.resolve(".")?}/$SPELLINGS")
     let env: Map<str, str> = Map.new()
@@ -267,7 +267,7 @@ fn say_all(m: Machine, at: u64, program: Vec<str>, value: str) -> Option<str> ne
     .None
 }
 
-fn front(program: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+pub fn front(program: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let picked = [d.clone() for d in doors()? if d.name.contains(only)]
     let answers = in_order(std.tasks.run_workers(AT_ONCE, { w => [picked[i].answer(m, i, program) for i in 0..picked.len() if i % AT_ONCE == w] }))
     let wrong: u64 = 0
@@ -280,7 +280,7 @@ fn front(program: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.ta
     if wrong == 0 && !picked.is_empty() { 0 } else { 1 }
 }
 
-fn Door.answer(d: Door, m: Machine, at: u64, program: Vec<str>) -> str needs { Outside } {
+priv fn Door.answer(d: Door, m: Machine, at: u64, program: Vec<str>) -> str needs { Outside } {
     let wrong: Option<Option<str>> = try { d.try_out(m, at, program)? }
     if wrong is .Some(w) { w.clone() ?? "" } else { "the trial itself broke" }
 }

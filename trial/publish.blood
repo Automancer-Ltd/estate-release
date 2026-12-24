@@ -7,20 +7,20 @@
 namespace trial
 
 /// A command that failed. Asking again may help.
-struct Trouble { why: str }
+pub struct Trouble { why: str }
 
 /// Publishing stops here, with this exit code.
-struct Halt { code: u8, why: str }
+pub struct Halt { code: u8, why: str }
 
-fn stop(why: str) -> Halt { Halt { code: 1, why: why.clone() } }
+pub fn stop(why: str) -> Halt { Halt { code: 1, why: why.clone() } }
 
 /// `git` and `gh`: the only ways this reaches GitHub.
-service Forge {
+pub service Forge {
     /// What the command printed.
     fn run(program: str, args: Vec<str>) -> str fails { Trouble };
 }
 
-layer Forge.Live: Forge needs { std.sys.Process } {
+pub layer Forge.Live: Forge needs { std.sys.Process } {
     fn run(program: str, args: Vec<str>) -> str fails { Trouble } {
         let command = std.sys.command(program)
         for a in args { std.sys.arg(mut command, a) }
@@ -32,9 +32,9 @@ layer Forge.Live: Forge needs { std.sys.Process } {
 }
 
 /// What a release has to hold before `v1` may stand for it.
-const PUBLISHED: [str; 5] = ["release.mjs", "release-linux-x64", "release-linux-arm64", "release-darwin-arm64", "SHA256SUMS"]
+pub const PUBLISHED: [str; 5] = ["release.mjs", "release-linux-x64", "release-linux-arm64", "release-darwin-arm64", "SHA256SUMS"]
 
-struct Publication {
+pub struct Publication {
     commit: str
     /// `git` and `gh` act on the same repository, so a copy never reaches the original.
     repo: str
@@ -46,39 +46,39 @@ struct Publication {
     until: u64
 }
 
-@derive(std.Json) struct RunSeen {
+@derive(std.Json) priv struct RunSeen {
     @std.Json(rename: "databaseId") id: u64
     status: str
     conclusion: str = ""
     @std.Json(rename: "displayTitle") title: str = ""
 }
-@derive(std.Json) struct JobSeen { name: str, status: str, conclusion: str = "" }
-@derive(std.Json) struct JobsSeen { jobs: Vec<JobSeen> }
-@derive(std.Json) struct AssetSeen { name: str }
-@derive(std.Json) struct ReleaseSeen { @std.Json(rename: "isDraft") draft: bool, body: str, assets: Vec<AssetSeen> }
+@derive(std.Json) priv struct JobSeen { name: str, status: str, conclusion: str = "" }
+@derive(std.Json) priv struct JobsSeen { jobs: Vec<JobSeen> }
+@derive(std.Json) priv struct AssetSeen { name: str }
+@derive(std.Json) priv struct ReleaseSeen { @std.Json(rename: "isDraft") draft: bool, body: str, assets: Vec<AssetSeen> }
 
-fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+pub fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
-fn git(args: Vec<str>) -> str needs { Forge } fails { Trouble } { Forge.run("git", args)? }
+pub fn git(args: Vec<str>) -> str needs { Forge } fails { Trouble } { Forge.run("git", args)? }
 
-fn is_ancestor(earlier: str, later: str) -> bool needs { Forge } {
+priv fn is_ancestor(earlier: str, later: str) -> bool needs { Forge } {
     (try git(["merge-base", "--is-ancestor", earlier.clone(), later.clone()])) is .Ok(_)
 }
 
-fn Publication.gh(p: Publication, args: Vec<str>) -> str needs { Forge } fails { Trouble } {
+pub fn Publication.gh(p: Publication, args: Vec<str>) -> str needs { Forge } fails { Trouble } {
     let all = args.clone()
     all.push("--repo")
     all.push(p.repo.clone())
     Forge.run("gh", all)?
 }
 
-fn Publication.ask<T: std.Json>(p: Publication, args: Vec<str>) -> T needs { Forge } fails { Trouble } {
+priv fn Publication.ask<T: std.Json>(p: Publication, args: Vec<str>) -> T needs { Forge } fails { Trouble } {
     let said = p.gh(args)?
     std.json.decode<T>(said) catch { std.json.Bad { .. } => fail Trouble { why: "gh ${args[0]} ${args[1]} answered something else" } }
 }
 
 /// Waits a little before asking again, or stops when the time for waiting is over.
-fn Publication.pause(p: Publication, what: str, trouble: str) needs { std.sys.Clock } fails { Halt } {
+pub fn Publication.pause(p: Publication, what: str, trouble: str) needs { std.sys.Clock } fails { Halt } {
     if std.sys.Clock.now() >= p.until {
         fail Halt { code: 75, why: "Still waiting for $what. Run the same command again.${if trouble.is_empty() { "" } else { " Last error: $trouble" }}" }
     }
@@ -86,7 +86,7 @@ fn Publication.pause(p: Publication, what: str, trouble: str) needs { std.sys.Cl
 }
 
 /// Reads who is asking for what, and refuses what must never be published.
-fn Publication.of(commit: str, wait_seconds: u64, folder: str) -> Publication needs { Forge, std.sys.Clock } fails { Trouble, Halt } {
+priv fn Publication.of(commit: str, wait_seconds: u64, folder: str) -> Publication needs { Forge, std.sys.Clock } fails { Trouble, Halt } {
     let origin = git(["remote", "get-url", "origin"])?
     let at = std.text.find(origin, "github.com") catch { NotFound {} => fail stop("Cannot tell which GitHub repository $origin is.") }
     let repo = origin[at + 11..origin.len()].clone()
@@ -99,16 +99,16 @@ fn Publication.of(commit: str, wait_seconds: u64, folder: str) -> Publication ne
     Publication { commit: commit.clone(), repo, tag: "v$version", merged: git(["show", "-s", "--format=%cI", commit.clone()])?, folder: folder.clone(), until: std.sys.Clock.now() + wait_seconds * 1_000_000_000 }
 }
 
-fn Publication.check_by_hand(p: Publication) -> str { "gh workflow run ci.yml --repo ${p.repo} --ref main -f published=v1 -f expected=${p.commit}" }
+pub fn Publication.check_by_hand(p: Publication) -> str { "gh workflow run ci.yml --repo ${p.repo} --ref main -f published=v1 -f expected=${p.commit}" }
 
 /// Seconds since the merge.
-fn Publication.elapsed(p: Publication) -> i64 needs { std.sys.Clock } {
+priv fn Publication.elapsed(p: Publication) -> i64 needs { std.sys.Clock } {
     let merged = std.time.parse_rfc3339(p.merged) catch { std.Malformed { .. } => return 0 }
     (std.sys.Clock.wall().ns - merged.ns) / 1_000_000_000
 }
 
 /// Whether both required jobs of `main`'s own run have passed for this very commit.
-fn Publication.is_checked(p: Publication) -> bool needs { Forge } fails { Trouble, Halt } {
+priv fn Publication.is_checked(p: Publication) -> bool needs { Forge } fails { Trouble, Halt } {
     let runs: Vec<RunSeen> = p.ask(["run", "list", "--workflow", "ci.yml", "--commit", p.commit.clone(), "--event", "push", "--branch", "main", "--limit", "1", "--json", "databaseId,status"])?
     if runs.is_empty() { return false }
     let run = runs[0]
@@ -125,10 +125,10 @@ fn Publication.is_checked(p: Publication) -> bool needs { Forge } fails { Troubl
     passed
 }
 
-fn Publication.release(p: Publication) -> ReleaseSeen needs { Forge } fails { Trouble } { p.ask(["release", "view", p.tag.clone(), "--json", "isDraft,body,assets"])? }
+pub fn Publication.release(p: Publication) -> ReleaseSeen needs { Forge } fails { Trouble } { p.ask(["release", "view", p.tag.clone(), "--json", "isDraft,body,assets"])? }
 
 /// Whether the numbered release is out, with everything it has to hold.
-fn Publication.is_out(p: Publication) -> bool needs { Forge } fails { Trouble, Halt } {
+priv fn Publication.is_out(p: Publication) -> bool needs { Forge } fails { Trouble, Halt } {
     let runs: Vec<RunSeen> = p.ask(["run", "list", "--workflow", "release.yml", "--branch", p.tag.clone(), "--limit", "1", "--json", "databaseId,status,conclusion"])?
     if runs.len() > 0 && runs[0].status == "completed" && runs[0].conclusion != "success" {
         fail stop("Publish run ${runs[0].id} ended ${runs[0].conclusion}. Fix it, run gh run rerun ${runs[0].id} --failed --repo ${p.repo}, then repeat this command.")
@@ -138,10 +138,10 @@ fn Publication.is_out(p: Publication) -> bool needs { Forge } fails { Trouble, H
     !r.draft
 }
 
-fn Publication.notes(p: Publication) -> Vec<str> needs { Forge } fails { Trouble } { [l.clone() for l in p.release()?.body.lines()] }
+priv fn Publication.notes(p: Publication) -> Vec<str> needs { Forge } fails { Trouble } { [l.clone() for l in p.release()?.body.lines()] }
 
 /// Adds a line to the release's own notes, where a later run or a rollback can read it.
-fn Publication.note(p: Publication, line: str) needs { Forge } fails { Trouble } {
+priv fn Publication.note(p: Publication, line: str) needs { Forge } fails { Trouble } {
     let notes = p.notes()?
     if notes.contains(line) { return }
     notes.push(line.clone())
@@ -149,7 +149,7 @@ fn Publication.note(p: Publication, line: str) needs { Forge } fails { Trouble }
 }
 
 /// Downloads what was published and checks its hash, and who built each file from what.
-fn Publication.inspect(p: Publication) needs { Forge, std.sys.Fs } fails { Trouble, Halt } {
+priv fn Publication.inspect(p: Publication) needs { Forge, std.sys.Fs } fails { Trouble, Halt } {
     let broken = stop("${p.tag}: release.mjs does not match SHA256SUMS. v1 was not moved.")
     let _ = p.gh(["release", "download", p.tag.clone(), "--dir", p.folder.clone(), "--clobber"])?
     let bytes = std.sys.Fs.read("${p.folder}/release.mjs") catch { std.sys.IoError { .. } => fail broken }
@@ -163,7 +163,7 @@ fn Publication.inspect(p: Publication) needs { Forge, std.sys.Fs } fails { Troub
 
 /// Moves `v1` once, from where it was when this publication was checked. Every run after that finds
 /// the receipt, whatever became of `v1` since.
-fn Publication.promote(p: Publication, from: str) needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
+priv fn Publication.promote(p: Publication, from: str) needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
     let now = p.standing()?
     let v1 = now.v1 ?? "gone"
     if now.promoted is .Some(_) {
@@ -183,13 +183,13 @@ fn Publication.promote(p: Publication, from: str) needs { Forge, std.sys.Fs, std
 }
 
 /// The runs of the published check for this commit, which `ci.yml` names after it.
-fn Publication.published_checks(p: Publication) -> Vec<RunSeen> needs { Forge } fails { Trouble } {
+priv fn Publication.published_checks(p: Publication) -> Vec<RunSeen> needs { Forge } fails { Trouble } {
     let all: Vec<RunSeen> = p.ask(["run", "list", "--workflow", "ci.yml", "--event", "workflow_dispatch", "--limit", "30", "--json", "databaseId,status,conclusion,displayTitle"])?
     [r.clone() for r in all if r.title == "published v1 ${p.commit}"]
 }
 
 /// Has the published pin tried, unless that has been done or is being done, and answers its run.
-fn Publication.confirm(p: Publication, rollback: str) -> u64 needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
+priv fn Publication.confirm(p: Publication, rollback: str) -> u64 needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
     let what = "the published v1 check to pass"
     let old = p.published_checks()?
     let going = old.find({ r => r.conclusion == "success" || r.status != "completed" })
@@ -210,7 +210,7 @@ fn Publication.confirm(p: Publication, rollback: str) -> u64 needs { Forge, std.
     }
 }
 
-fn Publication.publish(p: Publication) -> str needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
+priv fn Publication.publish(p: Publication) -> str needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
     tell("${p.tag} from ${p.commit} in ${p.repo}; the clock runs from the merge at ${p.merged}, ${p.elapsed()} s ago")
     let before = p.standing()?
     if before.tag is .Some(other) && other != p.commit { fail stop("${p.tag} already names $other. Numbered tags never move: raise the version.") }
@@ -245,7 +245,7 @@ fn Publication.publish(p: Publication) -> str needs { Forge, std.sys.Fs, std.sys
 }
 
 /// The command: `SHA [--wait SECONDS]`.
-fn publish(words: Vec<str>, folder: str) -> u8 needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn publish(words: Vec<str>, folder: str) -> u8 needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let seconds: Option<u64> = if words.len() == 1 { .Some(570) } else if words.len() == 3 && words[1] == "--wait" { try { std.num.parse_u64(words[2])? } } else { .None }
     let .Some(wait) = seconds else { tell("trial publish FULL-COMMIT-SHA [--wait SECONDS]"); return 1 }
     if words[0].len() != 40 || !std.enc.is_lower_hex(words[0]) { tell("trial publish FULL-COMMIT-SHA [--wait SECONDS]"); return 1 }

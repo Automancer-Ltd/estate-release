@@ -66,7 +66,9 @@ priv fn not_ready(step: Step, pending: bool) -> Stop { .Temporary { reason: "${s
 /// Asks a step to read until it is done, trying again when that can help. For `read_live` during
 /// promotion, `expected` holds the deployments that must be live first.
 priv fn Site.read(s: Site, r: Record, step: Step, expected: Option<Deployments>) -> Result<Reply, Stop> needs { Steps, std.sys.Clock } {
-    let wait_ms = if expected is .Some(_) { s.config.waits().promoting * 1000 } else if step is .Verify { s.config.verify_minutes * 60_000 } else { s.call_ms() * 3 + 30_000 }
+    let wait_ms = if expected is .Some(_) { s.config.waits().promoting * 1000 }
+        else if step is .Verify { s.config.verify_minutes * 60_000 }
+        else { s.call_ms() * 3 + 30_000 }
     let tries = s.tries(wait_ms)
     loop {
         let left = tries.left_ms()
@@ -123,7 +125,7 @@ priv fn Site.probe(s: Site, r: Record, step: Step) -> Result<Probed, Stop> needs
 
 /// Every other call on the route: this release's other steps, and all steps of earlier releases.
 priv fn Site.others(s: Site, r: Record, but: Option<WritingStep>) -> Vec<Earlier> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
-    let calls = [c for c in r.calls() if but != .Some(c.step)]
+    let calls = [c.clone() for c in r.calls() if but != .Some(c.step)]
     for old in move s.journal.route(r.route)? { if old.id != r.id { calls.append_move(move old.calls) } }
     calls
 }
@@ -137,7 +139,8 @@ pub fn Site.unclear_call(s: Site, r: Record) -> Option<WritingStep> needs { std.
     s.unclear_of(s.others(r, .None)?)?
 }
 
-priv fn Site.unclear_of(s: Site, calls: Vec<Earlier>) -> Option<WritingStep> needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
+priv fn Site.unclear_of(s: Site, calls: Vec<Earlier>) -> Option<WritingStep>
+    needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
     for c in calls {
         if !all_clear([Call { fate: s.fate_of(c)?, confirmed: c.confirmed }], Moment.now().ms, s.config.patience()) { return .Some(c.step) }
     }
@@ -150,7 +153,8 @@ pub fn Site.end_overdue_call(s: Site) -> Option<WritingStep> needs { std.sys.Fs,
     .None
 }
 
-priv fn Site.end_overdue_of(s: Site, calls: Vec<Earlier>) -> Option<WritingStep> needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
+priv fn Site.end_overdue_of(s: Site, calls: Vec<Earlier>) -> Option<WritingStep>
+    needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
     for c in calls {
         let .Running { until } = s.fate_of(c)? else { continue }
         if Moment.now().ms > until + s.config.patience().grace { end_call(s.journal.dir, c.name) }
@@ -210,7 +214,7 @@ priv fn Site.write(s: Site, route: permit.Route, mut right: permit.Right, mut r:
             },
             .Adopt => return if found is .Some(reply) { .Ok(reply.clone()) } else { .Err(.Crashed { reason: .None }) },
             .Wait(why) => {
-                let reason = if blocker is .Some(other) { "${other.name()}-still-running" } else if why is .StillRunning { "${step.name()}-still-running" } else { "${step.name()}-readback-pending" }
+                let reason = "${(blocker ?? step).name()}-${if blocker is .Some(_) || why is .StillRunning { "still-running" } else { "readback-pending" }}"
                 let most = if why is .Settling { until } { std.num.max(until - now.ms, 1).to_u64() } else { 0 }
                 if !tries.again(true, most) { return .Err(Stop.waiting(reason)) }
             },
@@ -257,7 +261,8 @@ priv fn Site.make_call(s: Site, route: permit.Route, p: permit.Permit, mut r: Re
     needs { Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy, Refusal } {
     let step = p.step()
     let input = r.input(step.step(), attempt, .None, false)
-    let intent = p.intend(route, s.journal, mut r, permit.Call { count, limit_ms, checkout: s.checkout.clone(), program: s.program(step.step()), input, hidden: s.environment.hidden.clone() })?
+    let call = permit.Call { count, limit_ms, checkout: s.checkout.clone(), program: s.program(step.step()), input, hidden: s.environment.hidden.clone() }
+    let intent = p.intend(route, s.journal, mut r, call)?
     Keeper.run(move intent, s.environment)
     s.recover_reply(mut r, step)?
 }

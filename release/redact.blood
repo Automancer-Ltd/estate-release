@@ -79,7 +79,8 @@ priv fn Encoding.at(e: Encoding, bytes: [u8], i: u64) -> (u64, Vec<u8>) {
     if next == 'u' {
         let .Some(first) = hex_at(bytes, i + 2, 4) else { return (0, none) }
         // A character beyond the first 65,536 is written as two halves.
-        if first >= 0xD800 && first < 0xDC00 && i + 7 < bytes.len() && bytes[i + 6] == '\\' && bytes[i + 7] == 'u' && hex_at(bytes, i + 8, 4) is .Some(second) && second >= 0xDC00 && second < 0xE000 {
+        if first >= 0xD800 && first < 0xDC00 && i + 7 < bytes.len() && bytes[i + 6] == '\\' && bytes[i + 7] == 'u'
+            && hex_at(bytes, i + 8, 4) is .Some(second) && second >= 0xDC00 && second < 0xE000 {
             return (12, utf8(0x10000 + (first - 0xD800) * 0x400 + (second - 0xDC00)))
         }
         return (6, utf8(first))
