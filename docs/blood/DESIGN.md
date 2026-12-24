@@ -127,7 +127,8 @@ A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, whi
   `--take-away DEPLOYMENT` lets a person replace a version by its name.
 - **A rehearsal counts only where it was made.** The record keeps a digest of the running system, the checkout's path, the
   configured step paths and what is in those files. If anything differs, or an earlier version dropped it, the release
-  rehearses again. It does not look into what a step calls in turn, so the age limit is still needed.
+  rehearses again. So it does if a step's file cannot be read, and then stderr names the file. The release goes on, because
+  a program may be allowed to run and not to be read. It does not look into what a step calls in turn, so the age limit is still needed.
 - **The keeper takes nobody's word.** It is another process, so it reads the record itself, and runs the step only if this
   very intent is there, with the same number and time limit.
 - **A record that cannot be true** is refused before any step runs, with what is missing and what to do. No version can save
@@ -466,8 +467,8 @@ and one `ship`.
 The rows with 10,000 releases come from two busier machines. Before old releases were cut down to what a command needs of
 them, that `ship` took 2,018 to 2,493 ms and 82 MB here.
 
-What a step writes to stderr is passed on at 36 to 71 MB each second with a listed key file and a listed number, and at 8 MB
-when every line is JSON full of escapes. v1.3.12 manages 17 to 23 MB in all of them.
+What a step writes to stderr is passed on at 30 to 70 MB each second with a listed key file and a listed number, and at 6 to 8
+MB when every line is JSON full of escapes. v1.3.12 manages 16 to 23 MB in all of them.
 
 HTTP, TLS and Git make up about half of the program. The source holds what shell scripts, `git`, `gh` and four libraries
 did.

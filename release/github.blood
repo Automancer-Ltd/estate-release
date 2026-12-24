@@ -142,13 +142,13 @@ pub layer Api.Curl(move curl: str): Api needs { std.sys.Process, std.sys.Clock }
         let command = std.sys.command(curl)
         // `-q` first, so that no file of the user's changes what follows.
         for a in ["-q", "--config", "-"] { std.sys.arg(mut command, a) }
+        // `curl` keeps to its own limit. This is for one that does not.
+        let until = std.sys.Clock.now() + (LONGEST_S + 5) * 1_000_000_000
         let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { kind, .. } => fail Unfetched.NoAnswer { why: "curl could not be started: $kind" } }
         let body = std.bytes.Bytes.new()
         let errors = std.bytes.Bytes.new()
         let _ = try child.write_all(std.bytes.of_str(asked))
         child.close_stdin()
-        // `curl` keeps to its own limit. This is for one that does not.
-        let until = std.sys.Clock.now() + (LONGEST_S + 5) * 1_000_000_000
         let exited: Option<std.sys.Exit> = .None
         while exited is .None && std.sys.Clock.now() < until {
             let more = child.read_stdout_within(mut body, 20_000_000) catch { std.sys.IoError { .. } => 0 }

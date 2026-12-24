@@ -71,6 +71,9 @@ test "every block of a list of keys counts, in either alphabet, and nothing besi
     assert first.contains("+") && first.contains("/")
     for body in [first.clone(), second.clone(), first.replace("+", "-").replace("/", "_")] { assert r.clean("see ${broken(body, 64, "")}.").text == "see [redacted]." }
     assert r.clean(head).text == head
+    // The same four letters twice in one key, and each time it goes on in another way.
+    let twice = Redactor.new([("KEY", "-----BEGIN $label\n${first[0..60].clone()}${first[0..4].clone()}${second[0..60].clone()}\n-----END $label")])
+    for part in [first[0..30].clone(), "${first[0..4].clone()}${second[0..30].clone()}"] { assert twice.clean("see $part.").text == "see [redacted]." }
     // A word that begins with the letter that the key would go on with is a word.
     for at in 20u64..60 {
         let word = "${first[at..at + 1].clone()}${if first[at + 1..at + 2] == "x" { "y" } else { "x" }}"
@@ -127,19 +130,19 @@ test "an ordinary log passes at once and as it is, with a key and a key file lis
 }
 
 test "of a listed document only the texts whose names say so are secrets of their own" {
-    let r = Redactor.new([("DOC", "{\"type\":\"made_up\",\"client_id\":\"public-client-0001\",\"client_secret\":\"first-hidden-value\",\"a\":[{\"refreshToken\":\"second-hidden-value\"}],\"API_KEYS\":[\"third-hidden-value\"],\"token_uri\":\"https://oauth.example/token\",\"publicKey\":\"known-to-everybody\",\"key_name\":\"called-like-this\",\"password\":\"short\",\"secret\":\"https://vault.example/path\",\"dsn\":\"postgres://app:fourth-hidden@db.example/main\",\"mail\":\"mailto://someone@mail.example\"}")])
-    for hidden in ["first-hidden-value", "second-hidden-value", "third-hidden-value", "fourth-hidden"] { assert r.clean("it is $hidden.").text == "it is [redacted]." && r.clean(hidden).found == ["DOC"] }
+    let r = Redactor.new([("DOC", "{\"type\":\"made_up\",\"client_id\":\"public-client-0001\",\"client_secret\":\"first-hidden-value\",\"a\":[{\"refreshToken\":\"second-hidden-value\"}],\"API_KEYS\":[\"third-hidden-value\"],\"token_uri\":\"https://oauth.example/token\",\"publicKey\":\"known-to-everybody\",\"key_name\":\"called-like-this\",\"password\":\"short\",\"secret\":\"https://vault.example/path\",\"dsn\":\"postgres://app:fourth-hidden@db.example/main\",\"hook\":\"https://app:fifth-hidden@hook.example/to@somebody\",\"mail\":\"mailto://someone@mail.example\"}")])
+    for hidden in ["first-hidden-value", "second-hidden-value", "third-hidden-value", "fourth-hidden", "fifth-hidden"] { assert r.clean("it is $hidden.").text == "it is [redacted]." && r.clean(hidden).found == ["DOC"] }
     for kept in ["made_up", "public-client-0001", "https://oauth.example/token", "known-to-everybody", "called-like-this", "short", "https://vault.example/path", "app", "db.example/main", "mailto://someone@mail.example"] { assert r.clean("it is $kept.").text == "it is $kept." }
     assert r.clean("postgres://app:fourth-hidden@db.example/main").text == "postgres://app:[redacted]@db.example/main"
 }
 
-test "the short last line of a key goes along inside a key file in Base64, wherever that is broken into lines" {
+test "the short last line of a key goes along inside another file in Base64, wherever that is broken into lines" {
     let (body, key) = made_key("six", 102)
     for before in 0u64..60 {
         let file = "{\"pad\":\"${std.text.repeat(".", before)}\",\"private_key\":${std.json.encode(key)}}"
         let packed = std.enc.base64_str(std.bytes.of_str(file), .Standard)
         let last = (std.text.find(file, body[128..136])? * 4 / 3) + 2
-        let clean = Redactor.new([("FILE", file)]).clean(broken(packed, 76, "")).text
+        let clean = Redactor.new([("KEY", key.clone())]).clean(broken(packed, 76, "")).text
         assert "$before ${is_left(clean, packed[last..last + 8].clone())}" == "$before false"
     }
 }

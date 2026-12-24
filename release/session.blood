@@ -178,17 +178,32 @@ priv fn Session.site(s: Session, p: Project, next: str) -> Site needs { std.sys.
 
 /// Stands for this running system, this checkout and the steps in it. A rehearsal made elsewhere,
 /// or with a step that has been changed since, does not count. What a step calls in turn is not
-/// looked at. Empty when the system will not say what it is.
+/// looked at. Empty when the system will not say what it is, or when a step cannot be read: nobody can
+/// say then that it is still the same.
 pub fn Session.here(s: Session, c: Config) -> str needs { std.sys.Fs, keep.Keep } {
     let system = keep.Keep.here()
     if system.is_empty() { return "" }
-    let p = c.steps
     let parts: Vec<str> = [system, s.folder.clone()]
-    for path in [p.identify.clone(), p.plan.clone(), p.migrate.clone() ?? "", p.upload.clone(), p.read_live.clone(), p.verify.clone(), p.rollback.clone()] {
-        let bytes = std.sys.Fs.read(std.path.join(s.folder, path)) ?? []
+    for path in c.step_files() {
+        let bytes: Vec<u8> = if path.is_empty() { [] } else { std.sys.Fs.read(std.path.join(s.folder, path)) catch { std.sys.IoError { .. } => return "" } }
         parts.push("$path ${std.enc.hex_32(std.crypto.sha256(bytes))}")
     }
     std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(std.json.encode(parts))))
+}
+
+/// Names each step that cannot be read. Such a one may still run, so this is no reason to stop.
+priv fn Session.name_unreadable(s: Session, c: Config) needs { std.sys.Fs, std.sys.Stdio } {
+    for path in c.step_files() {
+        if path.is_empty() { continue }
+        let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(std.path.join(s.folder, path))
+        if read is .Err(e) { complain("release: the step $path cannot be read (${e.kind}), so no earlier rehearsal counts for it, and this one will not count later.\n") }
+    }
+}
+
+/// The program of each step, in a fixed order, and an empty name where there is none.
+pub fn Config.step_files(c: Config) -> [str; 7] {
+    let p = c.steps
+    [p.identify.clone(), p.plan.clone(), p.migrate.clone() ?? "", p.upload.clone(), p.read_live.clone(), p.verify.clone(), p.rollback.clone()]
 }
 
 priv fn Session.fresh(s: Session, p: Project, command: Command) -> Record needs { std.sys.Random } fails { std.sys.IoError } {
@@ -305,6 +320,7 @@ priv fn Session.under_lock(mut s: Session, command: Command, saved: Option<Recor
     }
     let site = s.site(p, "release resume ${r.id}")
     if command is .Rollback { take_away, .. } { site.take_away = take_away.clone() }
+    if !(goal is .Settled) { s.name_unreadable(p.config) }
     site.drive(taken, mut r, goal)?
     s.latest = .Some(r.clone())
     if !(r.state is .Doing { phase: .Verifying }) { s.tell(p.config, s.show(.None)) }

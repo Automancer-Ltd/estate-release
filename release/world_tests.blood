@@ -286,6 +286,9 @@ bundle World = {
 fn set_up() needs { std.sys.Fs, Acme } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(FOLDER)?
     std.sys.write_text("$FOLDER/deploy.json", DEPLOY)?
+    if Deploy.parse(DEPLOY) is .Some(d) && d.release is .Some(c) {
+        for name in c.step_files() { if !name.is_empty() { std.sys.write_text("$FOLDER/$name", "program")? } }
+    }
     Acme.set("start again")
 }
 
@@ -1271,6 +1274,24 @@ test "what a first write rests on is read again when check took longer than it l
         Acme.set("plan changes later")
         let a = command(["ship"])
         assert a.code == 10 && a.output.reason == .Some("plan-changed") && Acme.look().writes.is_empty()
+    }
+}
+
+test "a rehearsal does not count for a step that cannot be read, and the command names its file" {
+    provide { World } {
+        for name in ["identify", "verify"] {
+            set_up()?
+            std.sys.Fs.remove("$FOLDER/$name")?
+            provide { std.sys.Stdio.Capture } {
+                let from = count_calls("verify read")
+                assert command(["rehearse"]).output.state == "rehearsed"
+                assert command(["ship"]).output.state == "live" && count_calls("verify read") == from + 2
+                let told = std.sys.Stdio.CaptureControl.stderr_text()?
+                let named = [l.clone() for l in told.lines() if l.contains("cannot be read")]
+                assert std.text.join(named, "\n") == "${named[0]}\n${named[0]}" && named[0].starts_with("release: the step $name cannot be read (")
+            }
+            for entry in std.sys.Fs.list(JOURNAL)? { std.sys.Fs.remove("$JOURNAL/${entry.name}")? }
+        }
     }
 }
 
