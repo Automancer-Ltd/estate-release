@@ -41,7 +41,7 @@ pub fn Unfetched.told(u: Unfetched, what: str) -> str {
 }
 
 /// Cuts every address in a text down to its host. The rest of one can carry a signature.
-fn without_addresses(text: str) -> str {
+priv fn without_addresses(text: str) -> str {
     let words: Vec<str> = []
     for w in text.split(" ") {
         let parts = w.split("://")
@@ -104,26 +104,20 @@ pub fn numbered_tag(all: Vec<(str, str)>, pin: str) -> Option<str> {
         let moving = all.find({ t => t.0 == "v1" }) ?? return .None
         commit = moving.1.clone()
     }
-    let best: Option<(str, u64)> = .None
+    let best: Option<semver.Version> = .None
     for t in all {
-        let rank = version_rank(t.0) ?? continue
-        if t.1 == commit && !(best is .Some(b) && b.1 >= rank) { best = .Some((t.0.clone(), rank)) }
+        if t.1 != commit { continue }
+        let version = numbered(t.0) ?? continue
+        if !(best is .Some(b) && b.cmp_precedence(version) is .Greater) { best = .Some(version) }
     }
-    if best is .Some(b) { .Some(b.0.clone()) } else { .None }
+    if best is .Some(b) { .Some("v$b") } else { .None }
 }
 
-/// Orders `v1.2.3`, or nothing if the text is not a numbered tag.
-pub fn version_rank(tag: str) -> Option<u64> {
+/// The version that `v1.2.3` names. A tag with anything more or less to it is not one of ours.
+pub fn numbered(tag: str) -> Option<semver.Version> {
     if !tag.starts_with("v") { return .None }
-    let parts = tag[1..tag.len()].clone().split(".")
-    if parts.len() != 3 { return .None }
-    let rank: u64 = 0
-    for part in parts {
-        let n = std.num.parse_u64(part) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
-        if n > 999_999 { return .None }
-        rank = rank * 1_000_000 + n
-    }
-    .Some(rank)
+    let version: Option<semver.Version> = try { semver.Version.parse(tag[1..tag.len()].clone())? }
+    if version is .Some(v) && !v.is_prerelease() && !v.has_build() { .Some(v.clone()) } else { .None }
 }
 
 /// More than any program or journal of this kind has.

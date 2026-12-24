@@ -5,13 +5,13 @@ priv const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 priv const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 priv const OBJECT: str = "cccccccccccccccccccccccccccccccccccccccc"
 
-test "only v1.2.3 is a numbered tag, and later ones rank higher" {
-    for bad in ["1.2.3", "v1", "v1.2", "v1.2.3.4", "v1.2.x", "v1..3", "v1.2.-3", "v1.2.1000000", "v1.2.99999999999999999999", "main", ""] { assert version_rank(bad) is .None }
-    let last: u64 = 0
-    for tag in ["v0.0.1", "v0.0.999999", "v0.1.0", "v0.10.0", "v0.999999.999999", "v1.0.0", "v1.0.2", "v1.0.10", "v1.2.0", "v2.0.0"] {
-        let rank = version_rank(tag) ?? 0
-        assert rank > last
-        last = rank
+test "only v1.2.3 is a numbered tag, and later ones come after earlier ones" {
+    for bad in ["1.2.3", "v1", "v1.2", "v1.2.3.4", "v1.2.x", "v1..3", "v1.2.-3", "v1.02.3", "v1.2.3-rc.1", "v1.2.3+build", "v1.2.99999999999999999999", "main", ""] { assert numbered(bad) is .None }
+    let tags = ["v0.0.1", "v0.0.999999", "v0.1.0", "v0.10.0", "v0.999999.999999", "v1.0.0", "v1.0.2", "v1.0.10", "v1.2.0", "v1.2.1000000", "v2.0.0"]
+    let so_far: Vec<(str, str)> = []
+    for tag in tags {
+        so_far.insert(so_far.len() / 2, (tag.clone(), A))
+        assert numbered_tag(so_far, A) == .Some(tag.clone())
     }
 }
 

@@ -29,6 +29,46 @@ pub fn after(phase: Phase) -> State {
     }
 }
 
+/// What a phase of the rehearsal reads or tries.
+@derive(Copy)
+pub enum Rehearsing { Artifact, Plan, Live, Probe(Step) }
+
+/// What must be read again for a first write.
+@derive(Copy)
+pub enum Preparing { Plan, Live }
+
+/// The kinds of phase, by what each needs before it and leaves behind.
+@derive(Copy)
+pub enum Kind {
+    Rehearsal(Rehearsing)
+    Preparation(Preparing)
+    /// Needs the route, and a write that is on the disk already or what this command has seen.
+    Going(permit.Forward)
+    Promotion
+    Verification
+    /// Needs the route and a place to go back to.
+    Return
+}
+
+pub fn Phase.kind(p: Phase) -> Kind {
+    match p {
+        .Identifying => .Rehearsal(.Artifact),
+        .Planning => .Rehearsal(.Plan),
+        .ReadingRehearsalLive => .Rehearsal(.Live),
+        .CheckingRehearsalMigrate => .Rehearsal(.Probe(.Migrate)),
+        .CheckingRehearsalUpload => .Rehearsal(.Probe(.Upload)),
+        .CheckingRehearsalRollback => .Rehearsal(.Probe(.Rollback)),
+        .ReadingRehearsalVerify => .Rehearsal(.Probe(.Verify)),
+        .PreparingPlan => .Preparation(.Plan),
+        .PreparingLive => .Preparation(.Live),
+        .Migrating => .Going(.Migrate),
+        .Uploading => .Going(.Upload),
+        .Promoting => .Promotion,
+        .Verifying => .Verification,
+        .RollingBack => .Return,
+    }
+}
+
 /// How a phase that did not do its work ended.
 @derive(Copy, Eq, Show)
 pub enum Halted { Refused, Failed, Crashed }
@@ -41,12 +81,10 @@ pub enum Verdict { Healthy, Failing, Unknown }
 @derive(Copy, Eq, Show)
 pub enum Asked { Resume, Verify, Rollback }
 
-pub fn Phase.is_probe(p: Phase) -> bool {
-    p is .CheckingRehearsalMigrate | .CheckingRehearsalUpload | .CheckingRehearsalRollback | .ReadingRehearsalVerify
-}
+pub fn Phase.is_probe(p: Phase) -> bool { p.kind() is .Rehearsal(.Probe(_)) }
 
 /// Whether the phase belongs to the rehearsal, so that it can go on where it stopped.
-priv fn Phase.rehearses(p: Phase) -> bool { p is .Identifying | .Planning | .ReadingRehearsalLive || p.is_probe() }
+priv fn Phase.rehearses(p: Phase) -> bool { p.kind() is .Rehearsal(_) }
 
 /// The phase in which a release was, or at which it stopped.
 priv fn Record.last_phase(r: Record) -> Option<Phase> {
@@ -161,9 +199,9 @@ pub fn Record.touch(mut r: Record, now: Moment) {
 
 /// The last `do` of `step`. A bare count is taken to have been made when the record was last saved.
 pub fn Record.issue(r: Record, step: WritingStep) -> Option<Issue> {
-    let issues = r.context.do_issued.clone()?
+    let .Some(issues) = r.context.do_issued else { return .None }
     let saved = match step { .Migrate => issues.migrate, .Upload => issues.upload, .Rollback => issues.rollback }
-    match saved? {
+    match saved.clone()? {
         .Count { count } => .Some(Issue { count, at: r.updated_at, on: .None, until: .None, ended: .None }),
         .Issue { issue } => .Some(issue),
     }

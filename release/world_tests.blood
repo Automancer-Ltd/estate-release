@@ -224,8 +224,7 @@ layer Steps.Acme: Steps needs { Acme, std.sys.Fs, std.sys.Clock } {
 /// Another release that began to write a day later.
 fn add_newer_writer() needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
     let j = Journal { dir: JOURNAL, github: true }
-    let all = j.route(ROUTE)?
-    let r = all[0].clone()
+    let r = j.read(j.route(ROUTE)?[0].id)? ?? fail std.sys.IoError { kind: .NotFound, path: JOURNAL.clone() }
     r.id = "rel_ffffffff-0000-4000-8000-000000000000"
     r.context.write_started_at = .Some(Moment { ms: 86_400_000 })
     // A version from before v1.3.9 wrote it, and gave it no number.
@@ -310,7 +309,7 @@ fn command(words: Vec<str>) -> Answered needs { Working } {
 
 /// The newest release in the journal, if one was saved.
 fn saved_id() -> Option<str> needs { std.sys.Fs } {
-    let all: Option<Vec<Record>> = try { Journal { dir: JOURNAL, github: true }.route(ROUTE)? }
+    let all: Option<Vec<Past>> = try { Journal { dir: JOURNAL, github: true }.route(ROUTE)? }
     if all is .Some(list) && list.len() > 0 { .Some(list[0].id.clone()) } else { .None }
 }
 

@@ -121,24 +121,10 @@ priv fn Site.probe(s: Site, r: Record, step: Step) -> Result<Probed, Stop> needs
 
 // Writing
 
-/// A call on this route that may still matter.
-priv struct Earlier { name: str, step: WritingStep, issue: Issue, confirmed: bool }
-
-priv fn earlier_calls(r: Record, but: Option<WritingStep>) -> Vec<Earlier> {
-    let calls: Vec<Earlier> = []
-    for step in [WritingStep.Migrate, .Upload, .Rollback] {
-        if but == .Some(step) { continue }
-        if r.issue(step) is .Some(issue) {
-            calls.push(Earlier { name: call_name(r.id, step, issue.count), step, issue: issue.clone(), confirmed: r.confirmed(step) })
-        }
-    }
-    calls
-}
-
 /// Every other call on the route: this release's other steps, and all steps of earlier releases.
 priv fn Site.others(s: Site, r: Record, but: Option<WritingStep>) -> Vec<Earlier> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
-    let calls = earlier_calls(r, but)
-    for old in s.journal.route(r.route)? { if old.id != r.id { calls.append_move(earlier_calls(old, .None)) } }
+    let calls = [c for c in r.calls() if but != .Some(c.step)]
+    for old in move s.journal.route(r.route)? { if old.id != r.id { calls.append_move(move old.calls) } }
     calls
 }
 
@@ -148,7 +134,11 @@ priv fn Site.fate_of(s: Site, call: Earlier) -> Fate needs { std.sys.Fs, std.sys
 
 /// The step of a call on the route that could still write, if there is one.
 pub fn Site.unclear_call(s: Site, r: Record) -> Option<WritingStep> needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
-    for c in s.others(r, .None)? {
+    s.unclear_of(s.others(r, .None)?)?
+}
+
+priv fn Site.unclear_of(s: Site, calls: Vec<Earlier>) -> Option<WritingStep> needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
+    for c in calls {
         if !all_clear([Call { fate: s.fate_of(c)?, confirmed: c.confirmed }], Moment.now().ms, s.config.patience()) { return .Some(c.step) }
     }
     .None
@@ -156,12 +146,15 @@ pub fn Site.unclear_call(s: Site, r: Record) -> Option<WritingStep> needs { std.
 
 /// Looks for a call on the route that is still running, and ends it if it is past its limit.
 pub fn Site.end_overdue_call(s: Site) -> Option<WritingStep> needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
-    for r in s.journal.route(s.config.route)? {
-        for c in earlier_calls(r, .None) {
-            let .Running { until } = s.fate_of(c)? else { continue }
-            if Moment.now().ms > until + s.config.patience().grace { end_call(s.journal.dir, c.name) }
-            return .Some(c.step)
-        }
+    for p in s.journal.route(s.config.route)? { if s.end_overdue_of(p.calls)? is .Some(step) { return .Some(step) } }
+    .None
+}
+
+priv fn Site.end_overdue_of(s: Site, calls: Vec<Earlier>) -> Option<WritingStep> needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
+    for c in calls {
+        let .Running { until } = s.fate_of(c)? else { continue }
+        if Moment.now().ms > until + s.config.patience().grace { end_call(s.journal.dir, c.name) }
+        return .Some(c.step)
     }
     .None
 }
@@ -411,14 +404,27 @@ priv fn Site.approve(s: Site, r: Record, p: permit.Proposal) -> Result<permit.Pe
     .Ok(on.approved(s.check_plan(r)?))
 }
 
-priv fn Site.plan_it(s: Site, mut r: Record) -> Result<(), Stop> needs { Steps, std.sys.Clock } {
-    r.context.plan = .Some(s.read_plan(r)?)
+/// Does what one phase of the rehearsal is for, and keeps what it read in the record.
+priv fn Site.rehearse(s: Site, mut r: Record, what: Rehearsing) -> Result<(), Stop> needs { Steps, std.sys.Clock } {
+    match what {
+        .Artifact => return s.identify(mut r),
+        .Plan => r.context.plan = .Some(s.read_plan(r)?),
+        .Live => r.context.rehearsal_live = .Some(s.read_live(r)?),
+        .Probe(step) => if !(step is .Migrate) || s.config.steps.migrate is .Some(_) { return s.run_probe(mut r, step) },
+    }
     .Ok(())
 }
 
-priv fn Site.look_at_live(s: Site, mut r: Record) -> Result<(), Stop> needs { Steps, std.sys.Clock } {
-    r.context.rehearsal_live = .Some(s.read_live(r)?)
-    .Ok(())
+/// What one command has read for a first write. A record cannot hold it.
+priv struct ReadNow { checked: Option<permit.Checked> = .None, seen: Option<permit.Seen> = .None }
+
+/// Reads the plan or what is live for a first write. Answers nothing if the plan has to be read before.
+priv fn Site.prepare(s: Site, mut r: Record, what: Preparing, mut now: ReadNow) -> Option<Result<(), Stop>>
+    needs { Steps, std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
+    match what {
+        .Plan => .Some(s.prepare_plan(r, mut now.checked)?),
+        .Live => if now.checked is .Some(checked) { .Some(s.prepare_live(mut r, checked, mut now.seen)) } else { .None },
+    }
 }
 
 /// The plan counts from when no earlier write can change it any more.
@@ -440,9 +446,11 @@ priv fn Site.prepare_live(s: Site, mut r: Record, checked: permit.Checked, mut s
 priv fn Site.wait_for_others(s: Site, r: Record) -> Result<(), Stop> needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
     let waits = s.config.waits()
     let tries = s.tries((if s.config.steps.migrate is .Some(_) { waits.migrate } else { waits.upload }) * 1000)
+    // The route is held, so no call is added while this waits. What became of each is read every time.
+    let calls = s.others(r, .None)?
     loop {
-        let _ = s.end_overdue_call()?
-        let .Some(step) = s.unclear_call(r)? else { return .Ok(()) }
+        let _ = s.end_overdue_of(calls)?
+        let .Some(step) = s.unclear_of(calls)? else { return .Ok(()) }
         if !tries.again(true, 0) { return .Err(Stop.waiting("${step.name()}-still-running")) }
     }
 }
@@ -459,6 +467,12 @@ priv fn Site.promote(s: Site, mut r: Record) -> Result<(), Stop> needs { Steps, 
 /// what this command has `seen`; without it this answers nothing.
 priv fn Site.go_forward(s: Site, route: permit.Route, mut r: Record, step: permit.Forward, seen: Option<permit.Seen>) -> Option<Result<(), Stop>>
     needs { Steps, Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy, Refusal } {
+    // A project without migrations has none to write, but the plan and what is live must be known.
+    if step is .Migrate && s.config.steps.migrate is .None {
+        if seen is .None { return .None }
+        r.context.migrate = .Some(Migrations { migrations: [] })
+        return .Some(.Ok(()))
+    }
     let going = permit.Right.continued(route, r, step) catch { why => fail refuse_inconsistent(r, why) }
     let first: Option<permit.Right> = if seen is .Some(now) { .Some(permit.Right.first(route, now, step)) } else { .None }
     let right = going ?? first ?? return .None
@@ -537,16 +551,15 @@ pub fn Site.is_fresh(s: Site, r: Record, step: Step, run_now: Vec<Step>, now: Mo
 pub fn Site.plan(s: Site, mut r: Record) needs { Steps, std.sys.Clock } {
     let _ = r.advance(Moment.now())
     match s.identify(mut r) { .Ok(_) => r.complete(.Identifying, Moment.now()), .Err(stop) => { s.stopped(mut r, .Identifying, stop); return } }
-    match s.plan_it(mut r) { .Ok(_) => r.complete(.Planning, Moment.now()), .Err(stop) => s.stopped(mut r, .Planning, stop) }
+    match s.rehearse(mut r, .Plan) { .Ok(_) => r.complete(.Planning, Moment.now()), .Err(stop) => s.stopped(mut r, .Planning, stop) }
 }
 
 /// Drives the release until `goal` or a stop, saving every move. Whoever calls this holds the route.
 pub fn Site.drive(s: Site, route: permit.Route, mut r: Record, goal: Until)
     needs { Steps, Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy, Refusal } {
     let run_now: Vec<Step> = []
-    // What this command has read for a first write. Neither is ever saved.
-    let checked: Option<permit.Checked> = .None
-    let seen: Option<permit.Seen> = .None
+    // What this command has read for a first write. It is never saved.
+    let read_now = ReadNow {}
     loop {
         let arrived = match goal { .Rehearsed => r.state is .Rehearsed, .Live => r.state is .Live, .Settled => false }
         if arrived || r.state is .Doing { phase: .Verifying } { return }
@@ -583,24 +596,13 @@ pub fn Site.drive(s: Site, route: permit.Route, mut r: Record, goal: Until)
             continue
         }
         // Nothing means that the phase needs what this command has not read yet.
-        let done: Option<Result<(), Stop>> = match phase {
-            .Identifying => .Some(s.identify(mut r)),
-            .Planning => .Some(s.plan_it(mut r)),
-            .ReadingRehearsalLive => .Some(s.look_at_live(mut r)),
-            .CheckingRehearsalMigrate => .Some(if s.config.steps.migrate is .None { .Ok(()) } else { s.run_probe(mut r, .Migrate) }),
-            .CheckingRehearsalUpload => .Some(s.run_probe(mut r, .Upload)),
-            .CheckingRehearsalRollback => .Some(s.run_probe(mut r, .Rollback)),
-            .ReadingRehearsalVerify => .Some(s.run_probe(mut r, .Verify)),
-            .PreparingPlan => .Some(s.prepare_plan(r, mut checked)?),
-            .PreparingLive => if checked is .Some(c) { .Some(s.prepare_live(mut r, c, mut seen)) } else { .None },
-            .Migrating => if s.config.steps.migrate is .Some(_) { s.go_forward(route, mut r, .Migrate, seen)? } else if seen is .Some(_) {
-                r.context.migrate = .Some(Migrations { migrations: [] })
-                .Some(.Ok(()))
-            } else { .None },
-            .Uploading => s.go_forward(route, mut r, .Upload, seen)?,
-            .Promoting => .Some(s.promote(mut r)),
-            .Verifying => return,
-            .RollingBack => .Some(s.go_back(route, mut r)?),
+        let done: Option<Result<(), Stop>> = match phase.kind() {
+            .Rehearsal(step) => .Some(s.rehearse(mut r, step)),
+            .Preparation(step) => s.prepare(mut r, step, mut read_now)?,
+            .Going(step) => s.go_forward(route, mut r, step, read_now.seen)?,
+            .Promotion => .Some(s.promote(mut r)),
+            .Return => .Some(s.go_back(route, mut r)?),
+            .Verification => return,
         }
         match done {
             .Some(.Ok(_)) => {

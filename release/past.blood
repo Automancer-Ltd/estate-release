@@ -1,0 +1,45 @@
+/// What a command keeps in mind of the releases on a route. A journal can hold thousands, so each is
+/// read whole, and refused if it is damaged, but only this much of it stays in memory.
+namespace release
+
+/// One release of a route. Whoever needs more reads its record.
+pub struct Past {
+    pub id: str
+    pub commit: str
+    pub env: str
+    pub created_at: Moment
+    /// When and as which it began to write, if it did.
+    pub began: Option<Began>
+    /// The writes that it issued.
+    pub calls: Vec<Earlier>
+}
+
+/// A call on this route that may still matter.
+pub struct Earlier { pub name: str, pub step: WritingStep, pub issue: Issue, pub confirmed: bool }
+
+pub fn Past.of(r: Record) -> Past {
+    Past { id: r.id.clone(), commit: r.commit.clone(), env: r.env.clone(), created_at: r.created_at, began: if r.began() { .Some(Began.of(r)) } else { .None }, calls: r.calls() }
+}
+
+/// The last write that each step issued.
+pub fn Record.calls(r: Record) -> Vec<Earlier> {
+    let calls: Vec<Earlier> = []
+    for step in [WritingStep.Migrate, .Upload, .Rollback] {
+        if move r.issue(step) is .Some(issue) { calls.push(Earlier { name: call_name(r.id, step, issue.count), step, issue, confirmed: r.confirmed(step) }) }
+    }
+    calls
+}
+
+/// Every release of a route, the newest first.
+pub fn Journal.route(j: Journal, route: str) -> Vec<Past> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    let found: Vec<Past> = []
+    let entries = std.sys.Fs.list(j.dir) catch { std.sys.IoError { kind: .NotFound, .. } => return found, e => fail e }
+    for entry in entries {
+        if !(entry.kind is .File) || !entry.name.ends_with(".json") { continue }
+        let id = entry.name[0..entry.name.len() - 5].clone()
+        if !is_release_id(id) { continue }
+        if j.read(id)? is .Some(r) && r.route == route { found.push(Past.of(r)) }
+    }
+    found.sort_by { a, b => if a.created_at == b.created_at { b.id.cmp(a.id) } else { b.created_at.ms.cmp(a.created_at.ms) } }
+    found
+}

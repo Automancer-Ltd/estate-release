@@ -152,7 +152,7 @@ priv fn Session.status(mut s: Session, saved: Option<Record>, route: Option<str>
         let which = if route is .Some(r) { r } else if deploy is .Some(d) && chosen is .Some(c) { project_at(d, c)?.config.route.clone() } else { fail no_config() }
         let all = s.journal.route(which)?
         if all.is_empty() { fail Refusal.new("release-not-found", "release status") }
-        s.latest = .Some(all[0].clone())
+        s.latest = s.journal.read(all[0].id)?
         let expected: Option<str> = if chosen is .Some(c) { .Some(c.env.clone()) } else { env.clone() }
         if expected is .Some(e) && all[0].env != e { fail Refusal.new("release-environment-mismatch", "release status ${all[0].id}") }
     }
@@ -207,11 +207,8 @@ priv fn Session.fresh(s: Session, p: Project, command: Command) -> Record needs 
 }
 
 priv fn new_id() -> str needs { std.sys.Random } fails { std.sys.IoError } {
-    let bytes = std.sys.Random.bytes(16) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random numbers") }
-    bytes[6] = (bytes[6] & 0x0F) | 0x40
-    bytes[8] = (bytes[8] & 0x3F) | 0x80
-    let hex = std.enc.hex_str(bytes)
-    "rel_${hex[0..8].clone()}-${hex[8..12].clone()}-${hex[12..16].clone()}-${hex[16..20].clone()}-${hex[20..32].clone()}"
+    let id = std.Uuid.v4() catch { std.os.Errno { code } => fail std.sys.io_of(code, "random numbers") }
+    "rel_$id"
 }
 
 priv fn Session.plan(mut s: Session, p: Project, next: str) -> Answered needs { Working } fails { std.sys.IoError } {
@@ -276,7 +273,7 @@ priv fn Session.under_lock(mut s: Session, command: Command, saved: Option<Recor
     let route = s.journal.route(p.config.route)?
     let last = s.journal.last_writer(p.config.route, route)?
     let writer: Option<Record> = .None
-    if last is .Release { id } { for r in route { if r.id == id { writer = .Some(r.clone()) } } }
+    if last is .Release { id } { writer = s.journal.read(id)? }
     let unclear = last is .Unclear
     match command {
         .Supersede { .. } => return s.supersede(current ?? fail no_config(), p, writer, unclear)?,
@@ -314,7 +311,7 @@ priv fn Session.under_lock(mut s: Session, command: Command, saved: Option<Recor
 }
 
 /// Starts a release, or takes up a rehearsal of the same commit.
-priv fn Session.begin(mut s: Session, command: Command, current: Option<Record>, route: Vec<Record>, p: Project) -> Record
+priv fn Session.begin(mut s: Session, command: Command, current: Option<Record>, route: Vec<Past>, p: Project) -> Record
     needs { Working } fails { Refusal, Busy, Unreadable, std.sys.IoError } {
     if current is .Some(r) && s.worker is .Some(_) {
         s.assert_same(r, p, false)?
@@ -328,7 +325,10 @@ priv fn Session.begin(mut s: Session, command: Command, current: Option<Record>,
     let new = s.fresh(p, command)?
     let staged: Option<Record> = .None
     if command is .Ship { .. } {
-        for r in route { if r.commit == p.commit && r.env == p.env && is_staged(r, p.config) { staged = .Some(r.clone()); break } }
+        for old in route {
+            if old.commit != p.commit || old.env != p.env { continue }
+            if s.journal.read(old.id)? is .Some(r) && is_staged(r, p.config) { staged = .Some(r.clone()); break }
+        }
     }
     let r = match staged {
         .Some(old) => {

@@ -90,7 +90,7 @@ pub fn choose(argv: Vec<str>, folder: str, journal: Journal) -> Choice
 }
 
 priv fn check_pin(pin: str) fails { Refusal } {
-    if pin == "v1" || version_rank(pin) is .Some(_) || (pin.len() == 40 && std.enc.is_lower_hex(pin)) { return }
+    if pin == "v1" || numbered(pin) is .Some(_) || (pin.len() == 40 && std.enc.is_lower_hex(pin)) { return }
     fail Refusal.new("invalid-machine-ref", "Set machine to v1, a numbered release tag or a full commit SHA in the selected release config.")
 }
 
@@ -100,7 +100,7 @@ priv fn check_pin(pin: str) fails { Refusal } {
 pub fn fetch_published(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refusal } {
     check_pin(pin)?
     let all = tags() catch { u => fail unavailable(u.told("the list of releases")) }
-    let tag = if version_rank(pin) is .Some(_) { pin.clone() } else { numbered_tag(all, pin) ?? fail unavailable("no published release is at $pin") }
+    let tag = if numbered(pin) is .Some(_) { pin.clone() } else { numbered_tag(all, pin) ?? fail unavailable("no published release is at $pin") }
     let cache = std.path.join(std.sys.Env.var("HOME") ?? "/", ".cache/estate-release")
     for name in ["release", BRIDGE] { if is_kept("$cache/$tag", name) { return "$cache/$tag/$name" } }
     "$cache/$tag/${if get(tag, cache)? { "release" } else { BRIDGE }}"
@@ -122,7 +122,7 @@ priv fn pin_for(argv: Vec<str>, folder: str, journal: Journal) -> Option<str> ne
 
 /// The numbered tag a pin stands for now, or stood for when GitHub was last reached.
 priv fn tag_for(pin: str, cache: str) -> str needs { http.Client, std.sys.Fs, std.sys.Stdio } fails { Refusal } {
-    if version_rank(pin) is .Some(_) { return pin.clone() }
+    if numbered(pin) is .Some(_) { return pin.clone() }
     let note_path = "$cache/$pin.tag"
     let why = ""
     match (try tags()) {
@@ -134,7 +134,7 @@ priv fn tag_for(pin: str, cache: str) -> str needs { http.Client, std.sys.Fs, st
         .Err(u) => why = u.told("the list of releases"),
     }
     let known = std.sys.Fs.read_text(note_path) ?? ""
-    if version_rank(known) is .None { fail unavailable(why) }
+    if numbered(known) is .None { fail unavailable(why) }
     complain("release: $why. Going on with $known, which $pin stood for when that last worked.\n")
     known
 }
