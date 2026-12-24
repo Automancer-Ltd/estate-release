@@ -15,12 +15,13 @@ priv fn made_key(seed: str, bytes: u64) -> (str, str) {
 }
 
 priv fn broken(text: str, width: u64, before: str) -> str {
-    let out = ""
-    for at in 0..text.len() {
-        if at % width == 0 { out.push(if at == 0 { before.clone() } else { "\n$before" }) }
-        out.push(text[at..at + 1].clone())
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        lines.push("$before${text[at..std.num.min(at + width, text.len())]}")
+        at += width
     }
-    out
+    std.text.join(lines, "\n")
 }
 
 /// Whether any eight letters in a row of `secret` are left.

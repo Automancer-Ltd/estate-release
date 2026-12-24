@@ -165,6 +165,18 @@ test "a value across the cut in a very long line is hidden, wherever the cut fal
     assert out[0].is_empty() && out[1].len() == 65_537 && out[2].len() == 65_536
 }
 
+test "one endless word of Base64 is hidden to its end if a value is in it, however often" {
+    let r = Redactor.new([("TOKEN", "secret-value-1")])
+    for gap in [30_000u64, 60_001, 100_002, 150_000] {
+        let word = std.enc.base64_str(std.bytes.of_str("${std.text.repeat("-", 300)}secret-value-1${std.text.repeat("-", gap)}secret-value-1${std.text.repeat("-", 200_000)}secret-value-1----"), .Standard)
+        let text = "before $word after $word"
+        let pieces: Vec<str> = []
+        let at: u64 = 0
+        while at < text.len() { let to = std.num.min(at + 50_000, text.len()); pieces.push(text[at..to].clone()); at = to }
+        assert std.text.join(passed_on(r, pieces), "") == "before [redacted] after [redacted]"
+    }
+}
+
 test "a value longer than the tail that is kept is still hidden" {
     let value = std.text.repeat("0123456789", 7_000)
     let r = Redactor.new([("LONG", value.clone())])

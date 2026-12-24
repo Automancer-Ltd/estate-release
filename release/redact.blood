@@ -377,12 +377,14 @@ pub struct Redactor.Stream {
     priv held: std.bytes.Bytes
     /// How much of it was looked at, and had to stay.
     priv looked: u64 = 0
+    /// What was passed on last ended inside a word that holds a value, and the rest of the word goes too.
+    priv within: bool = false
 }
 
 pub fn Redactor.Stream.new() -> Redactor.Stream { Redactor.Stream { held: std.bytes.Bytes.new() } }
 
 pub fn Redactor.Stream.push(mut s: Redactor.Stream, r: Redactor, piece: [u8]) -> str {
-    s.held.push_bytes(piece)
+    s.held.push_bytes(s.rest_of(piece))
     let end = end_of_line(s.held)
     // A value may itself span lines, and then only the end of the text is safe.
     if r.spans_lines() { end = 0 }
@@ -398,14 +400,16 @@ pub fn Redactor.Stream.push(mut s: Redactor.Stream, r: Redactor, piece: [u8]) ->
     }
     if !must { return "" }
     // Too long to wait for its end. A tail is kept, so that no value is cut in two.
-    let out = s.pass(r, s.held.len(), longest)
-    if !out.is_empty() { return out }
-    // One value, or what looks like it, fills all of this.
-    let clean = r.clean(std.text.from_utf8_lossy(s.held)).text
-    let cut = clean.floor_char_boundary(clean.len() - std.num.min(clean.len(), longest))
-    s.held.clear()
-    s.held.push_str(clean[cut..clean.len()].clone())
-    clean[0..cut].clone()
+    s.pass(r, s.held.len(), longest)
+}
+
+/// A piece without the rest of a word whose beginning was hidden.
+priv fn Redactor.Stream.rest_of(mut s: Redactor.Stream, piece: [u8]) -> Vec<u8> {
+    let i: u64 = 0
+    while s.within && i < piece.len() {
+        if is_base64(piece[i]) || piece[i] == '=' { i += 1 } else { s.within = false }
+    }
+    [piece[at] for at in i..piece.len()]
 }
 
 /// Passes on what is before `end`, but for the last `tail` bytes and whatever may still go on. What stays
@@ -421,7 +425,14 @@ priv fn Redactor.Stream.pass(mut s: Redactor.Stream, r: Redactor, end: u64, tail
         let place = spotted.places[spotted.places.len() - 1 - i]
         if place.0 < cut && place.1 > cut { cut = if tail == 0 { end_of_line(bytes[0..place.0]) } else { place.0 } }
     }
-    if cut == 0 { return "" }
+    if cut == 0 && tail == 0 { return "" }
+    if cut == 0 {
+        // One word fills all of this, and holds a value. It goes as a whole.
+        for place in spotted.places { if place.0 <= cut { cut = std.num.max(cut, place.1) } }
+        s.within = cut == text.len()
+        // Or only a few letters that a key might go on after, with nothing but blanks since.
+        if cut == 0 { cut = text.floor_char_boundary(text.len() - tail) }
+    }
     let rest = std.bytes.Bytes.new()
     rest.push_str(text[cut..text.len()].clone())
     rest.push_bytes(s.held.view_of()[end..s.held.len()])
@@ -434,6 +445,7 @@ pub fn Redactor.Stream.finish(mut s: Redactor.Stream, r: Redactor) -> str {
     let out = r.clean(std.text.from_utf8_lossy(s.held)).text
     s.held.clear()
     s.looked = 0
+    s.within = false
     out
 }
 
