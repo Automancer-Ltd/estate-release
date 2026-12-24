@@ -1143,12 +1143,13 @@ test "a system that does not say what it is never relies on an earlier rehearsal
 }
 
 test "a keeper runs only the very call that the record holds" {
-    for wrong in ["", "another number", "another limit", "another name", "another step", "no record"] {
+    for wrong in ["", "another number", "the next call", "another limit", "another name", "another step", "no record"] {
         provide { World } {
             set_up()?
             let order = an_order()?
             match wrong {
                 "another number" => order.count = 2,
+                "the next call" => { order.count = 2; order.call = call_name(order.release, .Upload, 2); prepare_call(JOURNAL, order.call)? },
                 "another limit" => order.until = Moment { ms: order.until.ms + 1 },
                 "another name" => { order.call = "${order.release}.upload.7"; prepare_call(JOURNAL, order.call)? },
                 "another step" => order.step = .Migrate,
