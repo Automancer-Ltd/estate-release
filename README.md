@@ -345,7 +345,9 @@ on stdin, followed by a newline.
   variable from everything a step writes before it reaches the journal, the
   workflow artifact, the JSON result, the notify payload or the logs. It
   replaces the value and its URL-encoded, form-encoded, JSON-escaped and
-  Base64 forms with `[redacted]`. Both standard and URL-safe Base64 work,
+  Base64 forms with `[redacted]`. A JSON-escaped form also matches any
+  spelling of a character as `\uXXXX` in any case, or `/` as `\/`, in stdout
+  and in stderr. Both standard and URL-safe Base64 work,
   with or without padding. If an HTTP Basic credential contains a listed
   value, the machine masks the whole encoded username and password. It
   also checks these forms inside URL query parameters. When it removes
