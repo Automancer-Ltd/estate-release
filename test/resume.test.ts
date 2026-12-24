@@ -123,8 +123,9 @@ for (const phase of phases) {
     const before = await app.history()
     assert.equal(before.at(-1)?.state, phase)
     const rehearsalCheck = phase.startsWith("checkingRehearsal")
-    assert.equal(before.at(-1)?.mode, writePhases.has(phase) ? "do" : rehearsalCheck ? "check" : "read")
-    if (writePhases.has(phase)) assert.equal(before.at(-1)?.issued, 1)
+    // rollingBack first reads live before any write, so a kill there lands on that read.
+    assert.equal(before.at(-1)?.mode, writePhases.has(phase) && phase !== "rollingBack" ? "do" : rehearsalCheck ? "check" : "read")
+    if (writePhases.has(phase) && phase !== "rollingBack") assert.equal(before.at(-1)?.issued, 1)
 
     const result = app.run("resume", saved.id)
     if (phase === "rollingBack") verdict(result, 2, "rolledBack")
@@ -138,7 +139,10 @@ for (const phase of phases) {
       ])
     } else {
       assert.equal(added[0]?.state, phase)
-      assert.equal(added[0]?.mode, writePhases.has(phase) || rehearsalCheck ? "check" : "read")
+      // rollingBack's checkpoint now names its live read, which precedes any write;
+      // a resume repeats that read, then runs its writes through check.
+      if (phase === "rollingBack") assert.equal(added[0]?.step, "read_live")
+      else assert.equal(added[0]?.mode, writePhases.has(phase) || rehearsalCheck ? "check" : "read")
     }
     for (const entry of history.filter(entry => entry.mode === "do")) {
       assert.equal(history.filter(call => call.step === entry.step && call.mode === "do").length, 1)
@@ -661,6 +665,42 @@ test("a timed-out write step crashes at its checkpoint and can resume", async t 
   await app.control({})
   verdict(app.run("resume", crashed.release), 0, "live")
 })
+
+const thirdLive = { commit: "c".repeat(40), deployment: "outside", activatedAt: "2026-01-03T00:00:00.000Z" }
+
+async function putThirdLiveLive(app: Awaited<ReturnType<typeof project>>) {
+  const path = join(app.cwd, "provider.json")
+  const provider = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>
+  await writeFile(path, JSON.stringify({ ...provider, live: thirdLive }))
+}
+
+for (const path of ["verify", "rollback"] as const) {
+  test(`a third version made live elsewhere is left alone by ${path === "verify" ? "failed verification" : "a typed rollback"}`, async t => {
+    const app = await project(t)
+    const live = verdict(app.run("ship"), 0, "live")
+    assert.ok(live.release)
+    const saved = await app.store.read(live.release).catch(() => undefined)
+    assert.notEqual(saved?.context.rollbackPoint?.services.web?.commit, thirdLive.commit)
+    await putThirdLiveLive(app)
+    if (path === "verify") await app.control({ verify: "failed" })
+    const before = await app.history()
+    const stopped = path === "verify"
+      ? verdict(app.run("verify", live.release), 4, "rollbackFailed")
+      : verdict(app.run("rollback", live.release), 4, "rollbackFailed")
+    assert.match(stopped.reason ?? "", /live/)
+    assert.ok(stopped.reason?.includes(thirdLive.commit) || stopped.reason?.includes("outside"),
+      `reason should say which version is live: ${stopped.reason}`)
+    assert.equal(stopped.next, `release status ${live.release}`)
+    const added = (await app.history()).slice(before.length)
+    assert.ok(added.length > 0)
+    assert.ok(added.every(row => row.mode === "read"), JSON.stringify(added))
+    assert.ok(added.some(row => row.step === "read_live" && row.state === "rollingBack"), JSON.stringify(added))
+    assert.equal((await app.history()).some(row => row.step === "rollback" && row.mode === "do"), false)
+    const provider = JSON.parse(await readFile(join(app.cwd, "provider.json"), "utf8"))
+    assert.deepEqual(provider.live, thirdLive)
+    assert.equal((await app.store.read(live.release))?.context.failure?.reason, stopped.reason)
+  })
+}
 
 test("a partial rollback reports failure and resumes from rollback readback", async t => {
   const app = await project(t)
