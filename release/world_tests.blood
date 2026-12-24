@@ -1522,6 +1522,7 @@ test "a record with a number that nobody can count on from, or that is a folder,
                 "timings" => { let _ = rewrite({ mut r => { let _ = r.timings_ms.insert("live", at) } })? },
                 _ => { std.sys.Fs.remove(path)?; std.sys.Fs.make_dir_all(path)? },
             }
+            std.sys.Clock.TestControl.advance(std.time.seconds(1))
             let a = command(["verify", id.clone()])
             let b = command(["status"])
             Acme.set("new commit")
