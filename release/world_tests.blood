@@ -1962,6 +1962,14 @@ test "whose a version is: every combination of what is known of one service" {
         // Where this release never was, its rollback has nothing to answer for.
         if named == "-" && !unsaid && going == "-" && now != "-" { assert left is .Nothing }
         if left is .Replaced | .Theirs { assert w is .Somebody && (left is .Replaced) == (before != "-") }
+        // And the whole of it, one answer for each: was it ever there, and is what is live the old one, ours or a third?
+        let ever_there = named != "-" || unsaid || going != "-"
+        let old_again = now.split(" ")[0] == before.split(" ")[0]
+        let expected: Left = if now == "-" { if before == "-" { .Nothing } else { .Missing } } else if as_before { if its_own { .Unclear } else { .Nothing } } else if now == going || its_own { .Still } else if is_new && unsaid {
+            // Of a settings release, once what had to go is known and gone, a new one may be the old settings.
+            if old_again && going != "-" { .Redeployed } else { .Still }
+        } else if !ever_there { .Nothing } else if old_again { .Redeployed } else if before == "-" { .Theirs } else { .Replaced }
+        assert left == expected
     } } } } }
     assert tried == 1600
 }
@@ -1993,7 +2001,7 @@ priv fn read_off(r: Record, live: Live) -> str {
 test "several services: each answers for itself, and one that is not taken back is enough" {
     let states: Vec<str> = ["-", "old w0", "old x", "new n1", "new x", "third y"]
     // The upload names both, only web, or none that anybody heard of.
-    for c in [("{\"web\":\"n1\",\"api\":\"n1\"}", ""), ("{\"web\":\"n1\"}", ""), ("", "{\"deployments\":{\"web\":\"n1\"}}"), ("", "{\"operation\":\"7\"}"), ("", "")] {
+    for c in [("{\"web\":\"n1\",\"api\":\"n1\"}", ""), ("{\"web\":\"n1\"}", ""), ("", "{\"deployments\":{\"web\":\"n1\"}}"), ("", "{\"operation\":\"7\"}"), ("", "{\"deployments\":{}}"), ("", "")] {
         let r = over_two("old w0", "old w0", c.0, c.1)?
         for web in states { for api in states {
             let live = live_of([("web", web.clone()), ("api", api.clone())])
@@ -2018,6 +2026,8 @@ test "several services: each answers for itself, and one that is not taken back 
     // Without one, the new deployment of our commit is ours, by conclusion.
     let silent = over_two("old w0", "old w0", "", "{\"operation\":\"7\"}")?
     assert silent.foreign_in(live_of([("web", "new n1"), ("api", "new x")])).is_empty() && silent.foreign_in(live_of([("web", "third n1")])).len() == 1
+    // One that names no deployment at all is no better than none.
+    assert over_two("old w0", "old w0", "", "{\"deployments\":{}}")?.foreign_in(live_of([("web", "new n1"), ("api", "new x")])).is_empty()
     // A release that never sent an upload put nothing there.
     let none = over_two("old w0", "old w0", "", "")?
     none.context.do_issued = .None

@@ -54,7 +54,7 @@ pub fn Copy.run(c: Copy, program: str, args: Vec<str>) -> (bool, str) needs { Ou
     for a in args { std.sys.arg(mut command, a) }
     command.env = .Some(c.env.clone())
     std.sys.in_dir(mut command, c.dir)
-    std.sys.timeout(mut command, 300_000_000_000)
+    std.sys.timeout(mut command, 900_000_000_000)
     let out = std.sys.run_bytes(command, 8_000_000) catch { std.sys.IoError { path, kind } => return (false, "$path: $kind") }
     (out.status is .Code { code: 0 } && !out.timed_out, "${std.text.from_utf8_lossy(out.stdout)}${std.text.from_utf8_lossy(out.stderr)}${if out.timed_out { "\nout of time" } else { "" }}")
 }
