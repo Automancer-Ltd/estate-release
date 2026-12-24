@@ -19,6 +19,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
+      # One broken platform must not hide how the others do.
+      fail-fast: false
       matrix:
         include:
           - { platform: linux-x64, runner: ubuntu-latest, target: --target x86_64-unknown-linux-musl }
@@ -36,7 +38,29 @@ jobs:
           persist-credentials: false
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev
-      - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
+      - if: matrix.platform != 'linux-arm64'
+        uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
+      # That action still refuses Linux arm64, although Blood is published for it. Another version of
+      # the compiler needs its own sum here, from SHA256SUMS.txt of its release.
+      - if: matrix.platform == 'linux-arm64'
+        name: Install Blood
+        env:
+          VERSION: 0.0.20
+          SHA256: 0a743a752bc9577bb88f3b4a73ca159025f5397d893754c868adaec1799b280c
+        run: |
+          if ! grep -qxF "    toolchain: \"$VERSION\"" workspace.blood; then
+            echo "::error::workspace.blood names another Blood than $VERSION: change VERSION and SHA256 here as well"
+            exit 1
+          fi
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 --max-time 180 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-linux-arm64.tar.gz"
+          echo "$SHA256  $archive" | sha256sum --check
+          folder="$HOME/.blood/toolchains/v$VERSION"
+          mkdir -p "$folder"
+          tar -xzf "$archive" -C "$folder"
+          "$folder/blood" --version
+          echo "$folder" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: blood check && blood lint && blood test
       - run: |
