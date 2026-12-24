@@ -375,9 +375,11 @@ It does **not** run the code around them, and its copy of that code proves nothi
 | Who may touch the route (`release/session`, `release/journal`) | The simulated world and the scenarios |
 
 Every guard in `write`, `watch`, `call`, `keep`, `steps`, `drive`, `journal`, `session` and `journey` that protects P1 to
-P5 has been taken out, one at a time, to see something fail: 227 mistakes in all. The same was done with every accepted form,
-limit and refusal in `redact`, `protocol`, `config`, `pin`, `github` and `steps`, and with every rule of `trial publish`:
-269 more. A new guard needs the same, and a warning from the linter does not count as noticing.
+P5 has been taken out, one at a time, to see something fail. The same was done with every accepted form, limit and refusal
+in `redact`, `protocol`, `config`, `pin`, `github`, `checkout` and `steps`, and with every rule of `trial publish`. A new
+guard needs the same, and a warning from the linter does not count as noticing.
+
+On 24 December 2026 that was MISTAKES
 
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
 within the settle time, and an orphan that nobody can find ends by its time limit.
@@ -487,18 +489,9 @@ the digest. A pull request tries the quick `--dev` build; the optimised static o
 A pull request is two jobs that always report, because GitHub will not merge without both names. `check` does the work.
 `self-test` waits for it and tries the action with the program that `check` built, or says that this has passed before.
 
-Measured from a clean copy, on a quiet 8-core Linux machine held to 4 cores, as many as GitHub's runner for public
-repositories has. `Time` includes fetching packages and building:
-
-| What changed since the cache was made | Runs | Time |
-|---|---|---|
-| No cache: a new compiler or dependency | Everything | 71 to 87 s |
-| A rule in `release/write` | Everything | 43 to 48 s |
-| The launcher, `release/pin` | All but the models and the kills | 24 s |
-| Nothing in the code, such as a change to prose | `check`, `lint` and the quick tests | 10 s |
-
-Checkout, the secret scan, installing Blood and moving about 200 MB of cache come on top. They have not been measured,
-because this has not run on GitHub. Today a pull request takes 176 s and 209 job-seconds.
+From a new clone on a rented 8-core Linux machine, packages fetched, `trial prove` takes 56 s. On GitHub, a candidate for
+Linux x86-64 alone and the action across two jobs took 3 minutes, of which 1.5 are the build. A pull request on `main` takes
+176 s and 209 job-seconds today; what one takes with this version has not been measured on GitHub.
 
 With a rule broken on purpose and the cache in place, the models, the simulated world and the kills all ran and failed.
 

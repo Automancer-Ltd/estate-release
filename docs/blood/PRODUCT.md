@@ -113,7 +113,7 @@ the next write until the step and everything it started have ended.
 | P8, W1, W4 | Tests "a pin becomes", "a program somebody else built", "gh is asked for exactly", "a bridge that does not match", "only a whole commit", "offline"; `PIN=v1 trial check` |
 | C1 to C9 | Scenarios, by command name |
 | B1, B2 | Scenarios "deploy.json: ...", "named environments"; tests "each number is taken", "every program is inside", "names of variables", "what is left out", "a command chooses", "a project is read" |
-| B3, B4, B5, B14 | Scenarios "identify: ..." to "rollback: ...", "two lines", "too much output", "a step out of time"; tests "each exit code", "a rehearsal names", "evidence with a part missing", "65,536 bytes", "a program is ended" |
+| B3, B4, B5, B14 | Scenarios "identify: ..." to "rollback: ...", "two lines", "too much output", "a step out of time"; tests "each exit code", "a rehearsal names", "evidence with a part missing", "65,536 bytes", "the time limit counts from the start" |
 | B6, B7 | Scenarios "pending checks", "a late check", "late live reads", "an invisible write"; `trial kill` |
 | B8 | Test "a step sees the documented names"; scenarios "ship, status and verify" and "fleet: ship, then checks after live" list the variables; `trial kill` lists open files |
 | B10 | Scenarios "notify ..."; test "the hook hears of a stop once" |
@@ -122,8 +122,8 @@ the next write until the step and everything it started have ended.
 | B13 | Scenarios "wrong place", "resume from another commit", "a bad environment", "options in any order" |
 | D1, D3, D4 | Scenarios compare the final records and every logged state; test "a ship cut at any disk operation" |
 | D2 | Tests "every state the Node version saves", "the oldest records", "every record that an earlier version can save" |
-| W2, W3 | Tests "no input can add an output", "a journal path or run ID", "a journal is kept under", "a lagging list", "the newest journal", "only plain record names"; the hidden `--action` command run by hand with a real saved journal. Not run on GitHub |
-| W5 | The workflows: written, and their commands run by hand. Not run on GitHub. Publishing: tests "publishing that is cut off at any call", "nothing is tagged until", "v1 moves only", "a rollback is not undone", "a retry after a lost answer", "a push that GitHub refuses", "when only a part of a push", "when neither reference", "v1 is moved only from", against a made-up GitHub; `trial front`, with real `git`. It has published nothing yet |
+| W2, W3 | Tests "no input can add an output", "a journal path or run ID", "a journal is kept under", "a lagging list", "the newest journal", "an artifact that cannot be had"; `trial front`, where the action takes over a journal through `curl`. On GitHub, one job has shipped with it and another has gone on from the uploaded journal |
+| W5 | A candidate has been built and tried on GitHub for Linux x86-64. Publishing: tests "publishing that is cut off at any call", "nothing is tagged until", "v1 moves only", "a rollback is not undone", "a retry after a lost answer", "a push that GitHub refuses", "when only a part of a push", "when neither reference", "v1 is moved only from", against a made-up GitHub; `trial front`, with real `git`. It has published nothing yet |
 
 ## Figures before the rebuild
 
