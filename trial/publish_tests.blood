@@ -1,0 +1,230 @@
+/// Publishing against a made-up GitHub, which can go away at any moment.
+namespace trial
+
+const OLD: str = "0000000000000000000000000000000000000001"
+const NEW: str = "0000000000000000000000000000000000000002"
+const LATER: str = "0000000000000000000000000000000000000003"
+
+struct Github.State {
+    tags: Map<str, str> = Map.new()
+    /// How each required job of `main` stands: `success`, `failure`, `skipped`, `running` or `missing`.
+    check: str = "success"
+    self_test: str = "success"
+    /// How the workflow that builds and publishes a tag ended, and what it left.
+    built: str = "success"
+    missing: str = ""
+    draft: bool = false
+    bundle: str = "bundle"
+    genuine: bool = true
+    body: str = "Notes"
+    /// The published checks, newest first, each with its title and how it ended.
+    checks: Vec<(str, str)> = []
+    verdict: str = "success"
+    on_main: bool = true
+    /// Every tag that a push changed, in order.
+    pushes: Vec<str> = []
+    calls: Vec<str> = []
+    /// From this call on nothing answers. `heard`: the first of them still takes effect.
+    dies_at: u64 = 0
+    heard: bool = false
+}
+
+shareable service Github {
+    fn change(how: str, to: str);
+    fn look() -> Github.State;
+    fn call(program: str, args: Vec<str>) -> Option<str>;
+}
+
+layer Github.Memory: Github {
+    let state: std.sync.Shared<std.sync.Mutex<Github.State>> = std.sync.Shared.new_mutex<Github.State>(Github.State {})
+    fn change(how: str, to: str) {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            match how {
+                "check" => s.check = to.clone(), "self-test" => s.self_test = to.clone(), "built" => s.built = to.clone(), "missing" => s.missing = to.clone()
+                "bundle" => s.bundle = to.clone(), "verdict" => s.verdict = to.clone(), "forged" => s.genuine = false, "draft" => s.draft = true, "not on main" => s.on_main = false
+                "dies" => { s.dies_at = std.num.parse_u64(to) ?? 0; s.heard = false }, "dies after" => { s.dies_at = std.num.parse_u64(to) ?? 0; s.heard = true }
+                "lives" => { s.dies_at = 0; s.calls = [] }
+                "start" => { s = Github.State {}; s.tags.insert("v1", OLD.clone()); s.tags.insert("v1.3.8", OLD.clone()) }
+                tag => { s.tags.insert(tag.clone(), to.clone()) }
+            }
+        }
+    }
+    fn look() -> Github.State { std.sync.Shared.with_mutex(state) { mut s => s.clone() } }
+    fn call(program: str, args: Vec<str>) -> Option<str> {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.calls.push("$program ${std.text.join(args, " ")}")
+            let n = s.calls.len()
+            if s.dies_at > 0 && (n > s.dies_at || (n == s.dies_at && !s.heard)) { return .None }
+            let said = if program == "git" { s.git(args) } else { s.gh(args) }
+            if s.dies_at == n { .None } else { said }
+        }
+    }
+}
+
+fn Github.State.git(mut s: Github.State, args: Vec<str>) -> Option<str> {
+    let last = args[args.len() - 1].clone()
+    match args[0] {
+        "remote" => .Some("https://github.com/acme/tool.git"),
+        "fetch" => .Some(""),
+        "show" => .Some(if args[1] == "-s" { "1970-01-01T00:00:00Z" } else { "Package {\n    name: \"release\"\n    version: \"1.4.0\"\n}" }),
+        "merge-base" => if (last == "refs/remotes/origin/main" && s.on_main) || last == args[2] || (last == NEW && args[2] == OLD) { .Some("") } else { .None },
+        "ls-remote" => if s.tags.lookup(last[10..last.len()].clone()) is .Some(c) { .Some("$c\t$last") } else { .Some("") },
+        "push" => {
+            let parts = last.split(":refs/tags/")
+            let now = s.tags.lookup(parts[1]) ?? ""
+            // A tag that is there moves only for somebody who knows where it was.
+            if !now.is_empty() && args[1] != "--force-with-lease=refs/tags/${parts[1]}:$now" { return .None }
+            s.tags.insert(parts[1].clone(), parts[0].clone())
+            s.pushes.push(parts[1].clone())
+            .Some("")
+        },
+        _ => .None,
+    }
+}
+
+fn after(args: Vec<str>, name: str) -> str { if args.find_index({ a => a == name }) is .Some(i) { args[i + 1].clone() } else { "" } }
+
+fn job(name: str, how: str) -> str { if how == "running" { "{\"name\":\"$name\",\"status\":\"in_progress\",\"conclusion\":\"\"}" } else { "{\"name\":\"$name\",\"status\":\"completed\",\"conclusion\":\"$how\"}" } }
+
+fn Github.State.gh(mut s: Github.State, args: Vec<str>) -> Option<str> {
+    if after(args, "--repo") != "acme/tool" { return .None }
+    let tagged = s.tags.contains("v1.4.0")
+    match "${args[0]} ${args[1]}" {
+        "run list" => if after(args, "--workflow") == "release.yml" {
+            .Some(if tagged { "[{\"databaseId\":2,\"status\":\"${if s.built == "running" { "in_progress" } else { "completed" }}\",\"conclusion\":\"${s.built}\"}]" } else { "[]" })
+        } else if after(args, "--event") == "push" {
+            .Some("[{\"databaseId\":1,\"status\":\"${if s.check == "running" || s.self_test == "running" { "in_progress" } else { "completed" }}\"}]")
+        } else {
+            .Some("[${std.text.join(["{\"databaseId\":${100 + s.checks.len() - i},\"displayTitle\":\"${s.checks[i].0}\",\"status\":\"completed\",\"conclusion\":\"${s.checks[i].1}\"}" for i in 0..s.checks.len()], ",")}]")
+        },
+        "run view" => .Some("{\"jobs\":[${std.text.join([job(j.0, j.1) for j in [("check", s.check.clone()), ("self-test", s.self_test.clone())] if j.1 != "missing"], ",")}]}"),
+        "workflow run" => {
+            let all: Vec<(str, str)> = [("published v1 ${args[args.len() - 3][9..49].clone()}", s.verdict.clone())]
+            for c in s.checks { all.push(c.clone()) }
+            s.checks = all
+            .Some("")
+        },
+        "release view" => if !tagged { .None } else {
+            let assets = ["{\"name\":\"$n\"}" for n in PUBLISHED if n != s.missing]
+            .Some("{\"isDraft\":${s.draft},\"body\":${std.json.encode(s.body)},\"assets\":[${std.text.join(assets, ",")}]}")
+        },
+        "release edit" => { s.body = after(args, "--notes"); .Some("") },
+        "release download" => .Some(""),
+        "attestation verify" => if s.genuine && after(args, "--source-ref") == "refs/tags/v1.4.0" && after(args, "--source-digest") == NEW && after(args, "--signer-workflow") == "acme/tool/.github/workflows/release.yml" && args.contains("--deny-self-hosted-runners") { .Some("") } else { .None },
+        _ => .None,
+    }
+}
+
+layer Forge.MadeUp: Forge needs { Github, std.sys.Fs } {
+    fn run(program: str, args: Vec<str>) -> str fails { Trouble } {
+        let said = Github.call(program, args) ?? fail Trouble { why: "no answer" }
+        if args.len() > 1 && args[1] == "download" {
+            let _: Option<()> = try {
+                std.sys.Fs.make_dir_all("/published")?
+                std.sys.write_text("/published/release.mjs", "bundle")?
+                std.sys.write_text("/published/SHA256SUMS", "${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(Github.look().bundle)))}  release.mjs\n")?
+            }
+        }
+        said
+    }
+}
+
+bundle Rehearsal = { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Github.Memory, Forge.MadeUp }
+
+/// Publishes NEW, and answers the exit code.
+fn published(wait: str) -> u8 needs { Rehearsal } fails { std.sys.IoError } { publish([NEW, "--wait", wait.clone()], "/published")? }
+
+fn started() needs { Github } { Github.change("start", ""); Github.change("lives", "") }
+
+test "a commit is tagged, checked, noted and served, each once, and doing it again changes nothing" {
+    provide { Rehearsal } {
+        started()
+        assert published("60")? == 0
+        let s = Github.look()
+        assert s.pushes == ["v1.4.0", "v1"] && s.tags.lookup("v1") == .Some(NEW) && s.checks.len() == 1
+        assert s.body.lines() == ["Notes", "Rollback: v1 was $OLD", "Promoted to v1: $NEW"]
+        let told = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert told == "{\"tag\":\"v1.4.0\",\"commit\":\"$NEW\",\"rollback\":\"$OLD\",\"publishedCheck\":101,\"mergedAt\":\"1970-01-01T00:00:00Z\",\"seconds\":0}\n"
+        assert published("60")? == 0
+        assert Github.look().pushes.len() == 2 && Github.look().checks.len() == 1 && Github.look().body == s.body
+    }
+}
+
+test "nothing is tagged until check and self-test have both passed on that commit" {
+    for c in [("running", "success", 75u8), ("success", "running", 75), ("missing", "running", 75), ("failure", "success", 1), ("success", "failure", 1), ("success", "skipped", 1), ("success", "missing", 1)] {
+        provide { Rehearsal } {
+            started()
+            Github.change("check", c.0)
+            Github.change("self-test", c.1)
+            assert published("30")? == c.2
+            assert Github.look().pushes.is_empty() && Github.look().calls.contains("gh run list --workflow ci.yml --commit $NEW --event push --branch main --limit 1 --json databaseId,status --repo acme/tool")
+        }
+    }
+}
+
+test "v1 moves only to a release that is out, whole and built here from this commit" {
+    for c in [("built", "failure", 1u8), ("built", "running", 75), ("missing", "SHA256SUMS", 75), ("missing", "release-linux-arm64", 75), ("draft", "", 75), ("forged", "", 1), ("bundle", "another", 1)] {
+        provide { Rehearsal } {
+            started()
+            if c.0 == "built" && c.1 == "running" { Github.change("missing", "release.mjs") }
+            Github.change(c.0, c.1)
+            assert published("30")? == c.2
+            assert Github.look().pushes == ["v1.4.0"] && Github.look().tags.lookup("v1") == .Some(OLD)
+        }
+    }
+}
+
+test "a commit off main, a taken tag and a newer v1 are refused before anything is pushed" {
+    for c in [("not on main", ""), ("v1.4.0", LATER), ("v1", LATER)] {
+        provide { Rehearsal } {
+            started()
+            Github.change(c.0, c.1)
+            assert published("30")? == 1 && Github.look().pushes.is_empty()
+        }
+    }
+    provide { Rehearsal } {
+        started()
+        let bad: Vec<Vec<str>> = [[], [NEW.clone(), "--wait"], ["main"], [NEW[0..39].clone()], [NEW.clone(), "--wait", "-1"], [NEW.clone(), "--soon", "1"]]
+        for words in bad { assert publish(words, "/published")? == 1 }
+        assert Github.look().calls.is_empty()
+    }
+}
+
+test "a rollback is not undone by publishing again, and a failed published check says so" {
+    provide { Rehearsal } {
+        started()
+        assert published("60")? == 0
+        Github.change("v1", OLD)
+        assert published("60")? == 1 && Github.look().tags.lookup("v1") == .Some(OLD)
+    }
+    provide { Rehearsal } {
+        started()
+        Github.change("verdict", "failure")
+        assert published("60")? == 1
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("to roll back, push $OLD to refs/tags/v1")
+        // Once it is mended, a new check is started and believed.
+        Github.change("verdict", "success")
+        assert published("60")? == 0 && Github.look().checks.len() == 2 && Github.look().pushes.len() == 2
+    }
+}
+
+test "publishing that is cut off at any call is finished by the same command, and pushes nothing twice" {
+    provide { Rehearsal } {
+        started()
+        let _ = published("30")?
+        let calls = Github.look().calls.len()
+        assert calls > 20
+        for how in ["dies", "dies after"] {
+            for at in 1..=calls {
+                started()
+                Github.change(how, "$at")
+                let _ = published("30")?
+                Github.change("lives", "")
+                assert published("30")? == 0
+                let s = Github.look()
+                assert s.pushes == ["v1.4.0", "v1"] && s.checks.len() == 1
+                assert s.body.lines() == ["Notes", "Rollback: v1 was $OLD", "Promoted to v1: $NEW"]
+            }
+        }
+    }
+}

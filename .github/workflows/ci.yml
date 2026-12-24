@@ -1,4 +1,6 @@
 name: CI
+# `trial publish` finds its finished check again by this title.
+run-name: ${{ inputs.published && format('published {0} {1}', inputs.published, inputs.expected) || '' }}
 
 on:
   pull_request:
@@ -14,6 +16,10 @@ on:
         description: Published release ref to check (v1, a numbered tag, or a full commit SHA)
         required: false
         type: string
+      expected:
+        description: Commit that the published ref must stand for (set by `trial publish`)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -22,14 +28,21 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# GitHub merges a pull request, and takes a numbered tag, only after `check` and `self-test` have
+# passed on that commit. A manual run skips both, and a skipped job counts as passed, so there they
+# have other names.
 jobs:
   check:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'manual check' || 'check' }}
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       actions: read
+    outputs:
+      action: ${{ steps.prove.outputs.action }}
+      tried: ${{ steps.tried.outputs.cache-hit }}
     env:
       BLOOD_CPU: generic
     steps:
@@ -59,17 +72,65 @@ jobs:
       # what is skipped. A candidate skips nothing.
       - id: prove
         run: dist/trial prove --changed
+      # The action has its own mark, because the next job tries it.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tried
+        with:
+          path: .tried
+          key: ${{ steps.prove.outputs.action }}
+          lookup-only: true
+      - if: steps.tried.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs-for-self-test
+          path: |
+            dist/release
+            dist/trial
+          retention-days: 1
+          if-no-files-found: error
+      # After a failure too: what did pass need not run again.
+      - if: ${{ !cancelled() && steps.prove.outcome != 'skipped' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .blood
+            .proofs
+          key: proofs-${{ hashFiles('workspace.blood', 'package.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      # The action itself, from this checkout: ship, then verify from the uploaded journal alone.
-      - if: steps.prove.outputs.action == 'run'
-        run: dist/trial project project
-      - if: steps.prove.outputs.action == 'run'
+  # The action itself, from this checkout and with the program that `check` built: ship, then verify
+  # from the uploaded journal alone.
+  self-test:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'manual self-test' || 'self-test' }}
+    needs: check
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - if: needs.check.outputs.tried == 'true'
+        env:
+          ACTION: ${{ needs.check.outputs.action }}
+        run: echo "SKIPPED the action, which protects a release run from GitHub, because it passed before for exactly this code ($ACTION)"
+      - if: needs.check.outputs.tried != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: needs.check.outputs.tried != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs-for-self-test
+          path: dist
+      - if: needs.check.outputs.tried != 'true'
+        run: chmod +x dist/release dist/trial && dist/trial project project
+      - if: needs.check.outputs.tried != 'true'
         uses: ./
         id: ship
         with: { command: ship, project-directory: project, record-directory: journal }
-      - if: steps.prove.outputs.action == 'run'
+      - if: needs.check.outputs.tried != 'true'
         run: rm -r journal
-      - if: steps.prove.outputs.action == 'run'
+      - if: needs.check.outputs.tried != 'true'
         uses: ./
         id: verify
         with:
@@ -79,25 +140,21 @@ jobs:
           record-directory: journal
           record-run-id: ${{ github.run_id }}
       - name: Check what the action answered
-        if: steps.prove.outputs.action == 'run'
+        if: needs.check.outputs.tried != 'true'
         env:
           SHIP: ${{ steps.ship.outputs.json }}
           VERIFY: ${{ steps.verify.outputs.json }}
           CODES: ${{ steps.ship.outputs.exit-code }} ${{ steps.verify.outputs.exit-code }}
-          PASSED: ${{ steps.prove.outputs.action-stamp }}
         run: |
           [[ "$CODES" == '0 0' ]]
           jq -e '.state == "live"' <<< "$SHIP"
           jq -e --argjson ship "$SHIP" '.state == "verified" and .release == $ship.release' <<< "$VERIFY"
-          echo passed > "$PASSED"
-      # After a failure too: what did pass need not run again.
-      - if: ${{ !cancelled() && steps.prove.outcome != 'skipped' }}
+          echo passed > .tried
+      - if: needs.check.outputs.tried != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            .blood
-            .proofs
-          key: proofs-${{ hashFiles('workspace.blood', 'package.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tried
+          key: ${{ needs.check.outputs.action }}
 
   # A candidate is tried before it is tagged. Nothing below can write to the repository: the token
   # only reads, there are no secrets, and publishing lives in `release.yml`, which only a tag starts.
@@ -232,6 +289,13 @@ jobs:
     steps:
       - run: '[[ "$PIN" =~ ^(v1|v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check that the published ref stands for the expected commit
+        if: inputs.expected != ''
+        env:
+          EXPECTED: ${{ inputs.expected }}
+        run: |
+          git fetch -q --depth 1 origin "$PIN"
+          [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$EXPECTED" ]]
       - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends lld musl-dev
       - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
       # Only versions from before 1.4.0 need it.

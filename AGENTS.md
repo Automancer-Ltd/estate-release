@@ -24,19 +24,24 @@ Moving `v1` changes the production releases of every project that pins it. A mer
 
 ## Publish and move v1
 
-The version is in the three `package.blood` files and in `VERSION`. A test holds them together.
+GitHub takes a merge to `main`, and a numbered tag, only after the jobs `check` and `self-test` have passed on that commit.
+Keep those two names. The version is in the three `package.blood` files and in `VERSION`; a test holds them together.
 
-1. Build and drive the candidate on every platform, and use its action across two jobs, alongside candidate CI:
-   `gh workflow run ci.yml --ref main -f candidate=<full-sha>`. Both pass before anything is tagged or moved. This run
-   only reads: it holds no secret and cannot publish.
-2. Record the current `v1` SHA for rollback: `git ls-remote --tags origin refs/tags/v1`.
-3. Push a lightweight numbered tag at the candidate. When the publish workflow finishes, check the three programs,
-   `release.mjs` and `SHA256SUMS` with `gh release view <tag>`, and verify a download with
-   `gh attestation verify <file> --repo Automancer-Ltd/estate-release --source-ref refs/tags/<tag>`.
-4. Move `v1` with `git push --force origin <candidate-sha>:refs/tags/v1`, read it back, then run
-   `gh workflow run ci.yml --ref main -f published=v1`.
+1. Raise the version and merge.
+2. Build and drive the merge commit on every platform, and use its action across two jobs:
+   `gh workflow run ci.yml --ref main -f candidate=<full-sha>`. This run only reads: it holds no secret and cannot
+   publish. A build that is broken on one platform is found here, before its number is used up.
+3. From a clean, current checkout: `blood build trial.main --dev -o dist/trial && dist/trial publish <full-sha>`. It waits
+   for `check` and `self-test` on that commit, pushes the numbered tag, checks what was published and who built it, writes
+   the previous `v1` into the release notes, moves `v1` and runs the published check. Every step reads GitHub first, so
+   after an interruption, or exit 75, run the same command again. Do not push a numbered tag by hand.
 
-To roll back, push the recorded SHA to `v1` the same way, read it back and repeat the `published=v1` check.
+Before step 3, start your release clock at the merge time, which the command prints, and note the command on your task so
+that another session can finish it.
+
+To roll back, take the commit from the `Rollback: v1 was` line in the release notes, push it with
+`git push --force origin <sha>:refs/tags/v1`, read it back, then run
+`gh workflow run ci.yml --ref main -f published=v1 -f expected=<sha>`.
 
 `SHA256SUMS` must hold only the line for `release.mjs`: installed launchers compare the whole file.
 

@@ -308,7 +308,8 @@ proof is skipped if it has already passed for exactly the code it protects.
 | Model of the journey | P2, P4 | Always | Yes | Yes |
 | `trial check`, 115 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
 | `trial kill`, 63 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
-| The action, in one job | W2, W3 | When its code changed | No, only GitHub can | |
+| The action, in the job `self-test` | W2, W3 | When its code changed | No, only GitHub can | |
+| Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Always | Yes | Yes |
 | The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Linux x86-64 |
 | Mixed with v1.3.8, 40 and 36 kills | Going back and forth | | By hand: `trial kill A -- B` | |
 | `published=REF` | The launcher, the signed build and `v1` | | `PIN=v1 trial check` | After publishing |
@@ -319,7 +320,8 @@ except prose and the few files listed there as having no part in it. So a new or
 change to the proof, the compiler version, a dependency or a workflow. The log says `SKIPPED`, what the proof protects, and
 the digest. A pull request tries the quick `--dev` build; the optimised static one is tried on a candidate, before any tag.
 
-The pull request is one job, which always reports.
+A pull request is two jobs that always report, because GitHub will not merge without both names. `check` does the work.
+`self-test` waits for it and tries the action with the program that `check` built, or says that this has passed before.
 
 Measured from a clean copy, on a quiet 8-core Linux machine held to 4 cores, as many as GitHub's runner for public
 repositories has. `Time` includes fetching packages and building:

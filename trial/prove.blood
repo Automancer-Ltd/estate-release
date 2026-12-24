@@ -17,9 +17,9 @@ fn Proof.ground(p: Proof) -> Ground {
             name: "models", protects: "no write twice or beside another, in any order of events", tests: "release/write_model_tests.blood"
             leaves_out: ["release/action.blood", "release/github.blood", "release/pin.blood", "release/redact.blood", "trial/", "contract/", "action.yml", "bridge/", "docs/"]
         },
-        .Scenarios => Ground { name: "scenarios", protects: "every answer that projects rely on", leaves_out: ["release/action.blood", "release/github.blood", "action.yml", "bridge/", "docs/"] },
-        .Kills => Ground { name: "kills", protects: "no write twice, whatever is killed", leaves_out: ["release/action.blood", "release/github.blood", "release/pin.blood", "release/redact.blood", "contract/", "action.yml", "bridge/", "docs/"] },
-        .Action => Ground { name: "action", protects: "the GitHub action", leaves_out: ["trial/kills.blood", "contract/", "bridge/", "docs/"] },
+        .Scenarios => Ground { name: "scenarios", protects: "every answer that projects rely on", leaves_out: ["release/action.blood", "release/github.blood", "trial/publish.blood", "action.yml", "bridge/", "docs/"] },
+        .Kills => Ground { name: "kills", protects: "no write twice, whatever is killed", leaves_out: ["release/action.blood", "release/github.blood", "release/pin.blood", "release/redact.blood", "trial/publish.blood", "contract/", "action.yml", "bridge/", "docs/"] },
+        .Action => Ground { name: "action", protects: "the GitHub action", leaves_out: ["trial/kills.blood", "trial/publish.blood", "contract/", "bridge/", "docs/"] },
     }
 }
 
@@ -114,7 +114,7 @@ fn prove(changed: bool, env: Vec<str>, outputs: str) -> u8 needs { Outside, std.
         let g = proof.ground()
         let digest = g.digest(files)?
         let stamp = "${g.name}-$digest"
-        let known = changed && std.sys.Fs.exists("$PASSED/$stamp")?
+        let known = changed && !(proof is .Action) && std.sys.Fs.exists("$PASSED/$stamp")?
         if known { std.sys.Stdio.write_out("SKIPPED ${g.name}, which protects ${g.protects}: it passed before for exactly this code (${digest[0..12].clone()})\n")? }
         match proof {
             .Models => {
@@ -124,11 +124,8 @@ fn prove(changed: bool, env: Vec<str>, outputs: str) -> u8 needs { Outside, std.
             },
             .Scenarios => if !known { lanes.push([Task { name: "scenarios", program: me.clone(), args: ["check", program.clone()], env: env.clone(), stamp }]) },
             .Kills => if !known { lanes.push([Task { name: "kills", program: me.clone(), args: ["kill", program.clone()], env: env.clone(), stamp }]) },
-            // Only GitHub can run it, so the workflow is told whether to.
-            .Action => if !outputs.is_empty() {
-                add_line(outputs, "action=${if known { "skip" } else { "run" }}")?
-                add_line(outputs, "action-stamp=$PASSED/$stamp")?
-            },
+            // Only GitHub can run it, so the workflow is told what to look for and tries it in `self-test`.
+            .Action => if !outputs.is_empty() { add_line(outputs, "action=$stamp")? },
         }
     }
     let ok = !std.tasks.run_workers(lanes.len(), { i => run_in_turn(lanes[i]) }).contains(false)

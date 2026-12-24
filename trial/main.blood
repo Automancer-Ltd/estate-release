@@ -5,6 +5,7 @@
 /// `trial prove [--changed]`: builds the program and runs all of it.
 /// `trial project DIR`: leaves a throwaway project behind, for the workflows.
 /// `trial pack OUT PLATFORM=FILE...`: makes `release.mjs`.
+/// `trial publish SHA`: publishes a merged commit and moves `v1` to it.
 namespace trial
 
 pub fn main() -> u8 {
@@ -20,6 +21,7 @@ pub fn main() -> u8 {
             return prove(args.contains("--changed"), env, std.sys.Env.var("GITHUB_OUTPUT") ?? "") ?? 1
         }
         if args.len() < 2 { return usage() }
+        if args[0] == "publish" { provide { Forge.Live } { return publish(args.slice(1, args.len()), "dist/published") ?? 1 } }
         // `ONLY=text` picks scenarios by name.
         let only = std.sys.Env.var("ONLY") ?? ""
         let base = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/estate-release-trial-${std.sys.Process.pid()}"
@@ -51,7 +53,7 @@ pub fn main() -> u8 {
 }
 
 fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: trial prove [--changed], or trial check|record|kill PROGRAM... [-- OTHER...], or trial project DIR, or trial pack OUT PLATFORM=FILE...")
+    std.sys.Stdio.eprintln("usage: trial prove [--changed], or trial check|record|kill PROGRAM... [-- OTHER...], or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
     2
 }
 

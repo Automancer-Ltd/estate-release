@@ -1,0 +1,256 @@
+/// `trial publish SHA [--wait SECONDS]`: publishes a merged commit as a numbered release and moves
+/// `v1` to it.
+///
+/// Every step reads from GitHub how far things are, so after any interruption the same command
+/// goes on where it stopped. It answers 0 once `v1` serves the commit and the published check has
+/// passed, 75 while it is still waiting, and 1 when somebody has to look.
+namespace trial
+
+/// A command that failed. Asking again may help.
+struct Trouble { why: str }
+
+/// Publishing stops here, with this exit code.
+struct Halt { code: u8, why: str }
+
+fn stop(why: str) -> Halt { Halt { code: 1, why: why.clone() } }
+
+/// `git` and `gh`: the only ways this reaches GitHub.
+service Forge {
+    /// What the command printed.
+    fn run(program: str, args: Vec<str>) -> str fails { Trouble };
+}
+
+layer Forge.Live: Forge needs { std.sys.Process } {
+    fn run(program: str, args: Vec<str>) -> str fails { Trouble } {
+        let command = std.sys.command(program)
+        for a in args { std.sys.arg(mut command, a) }
+        std.sys.timeout(mut command, 60_000_000_000)
+        let out = std.sys.run_bytes(command, 4_000_000) catch { std.sys.IoError { kind, .. } => fail Trouble { why: "$program: $kind" } }
+        if !(out.status is .Code { code: 0 }) { fail Trouble { why: std.text.from_utf8_lossy(out.stderr).trim() } }
+        std.text.from_utf8_lossy(out.stdout).trim()
+    }
+}
+
+/// What a release has to hold before `v1` may stand for it.
+const PUBLISHED: [str; 5] = ["release.mjs", "release-linux-x64", "release-linux-arm64", "release-darwin-arm64", "SHA256SUMS"]
+
+struct Publication {
+    commit: str
+    /// `git` and `gh` act on the same repository, so a copy never reaches the original.
+    repo: str
+    tag: str
+    /// When it was merged. That is when it was asked for, so carrying on does not start the clock again.
+    merged: str
+    /// Where downloads go.
+    folder: str
+    until: u64
+}
+
+@derive(std.Json) struct RunSeen {
+    @std.Json(rename: "databaseId") id: u64
+    status: str
+    conclusion: str = ""
+    @std.Json(rename: "displayTitle") title: str = ""
+}
+@derive(std.Json) struct JobSeen { name: str, status: str, conclusion: str = "" }
+@derive(std.Json) struct JobsSeen { jobs: Vec<JobSeen> }
+@derive(std.Json) struct AssetSeen { name: str }
+@derive(std.Json) struct ReleaseSeen { @std.Json(rename: "isDraft") draft: bool, body: str, assets: Vec<AssetSeen> }
+
+fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+fn git(args: Vec<str>) -> str needs { Forge } fails { Trouble } { Forge.run("git", args)? }
+
+/// The commit of a tag at `origin`, if there is one.
+fn tag_at_origin(name: str) -> Option<str> needs { Forge } fails { Trouble } {
+    let line = git(["ls-remote", "origin", "refs/tags/$name"])?
+    if line.len() < 40 { .None } else { .Some(line[0..40].clone()) }
+}
+
+fn is_ancestor(earlier: str, later: str) -> bool needs { Forge } {
+    (try git(["merge-base", "--is-ancestor", earlier.clone(), later.clone()])) is .Ok(_)
+}
+
+fn Publication.gh(p: Publication, args: Vec<str>) -> str needs { Forge } fails { Trouble } {
+    let all = args.clone()
+    all.push("--repo")
+    all.push(p.repo.clone())
+    Forge.run("gh", all)?
+}
+
+fn Publication.ask<T: std.Json>(p: Publication, args: Vec<str>) -> T needs { Forge } fails { Trouble } {
+    let said = p.gh(args)?
+    std.json.decode<T>(said) catch { std.json.Bad { .. } => fail Trouble { why: "gh ${args[0]} ${args[1]} answered something else" } }
+}
+
+/// Waits a little before asking again, or stops when the time for waiting is over.
+fn Publication.pause(p: Publication, what: str, trouble: str) needs { std.sys.Clock } fails { Halt } {
+    if std.sys.Clock.now() >= p.until {
+        fail Halt { code: 75, why: "Still waiting for $what. Run the same command again.${if trouble.is_empty() { "" } else { " Last error: $trouble" }}" }
+    }
+    std.sys.Clock.sleep(std.time.seconds(10))
+}
+
+/// Reads who is asking for what, and refuses what must never be published.
+fn Publication.of(commit: str, wait_seconds: u64, folder: str) -> Publication needs { Forge, std.sys.Clock } fails { Trouble, Halt } {
+    let origin = git(["remote", "get-url", "origin"])?
+    let at = std.text.find(origin, "github.com") catch { NotFound {} => fail stop("Cannot tell which GitHub repository $origin is.") }
+    let repo = origin[at + 11..origin.len()].clone()
+    if repo.ends_with(".git") { repo = repo[0..repo.len() - 4].clone() }
+    let _ = git(["fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"])?
+    if !is_ancestor(commit, "refs/remotes/origin/main") { fail stop("$commit is not on main. Merge it first.") }
+    let package = git(["show", "$commit:release/package.blood"])?
+    let line = package.lines().find({ l => l.trim().starts_with("version: \"") }) ?? fail stop("release/package.blood names no version.")
+    let version = line.split("\"")[1].clone()
+    Publication { commit: commit.clone(), repo, tag: "v$version", merged: git(["show", "-s", "--format=%cI", commit.clone()])?, folder: folder.clone(), until: std.sys.Clock.now() + wait_seconds * 1_000_000_000 }
+}
+
+/// Seconds since the merge.
+fn Publication.elapsed(p: Publication) -> i64 needs { std.sys.Clock } {
+    let merged = std.time.parse_rfc3339(p.merged) catch { std.Malformed { .. } => return 0 }
+    (std.sys.Clock.wall().ns - merged.ns) / 1_000_000_000
+}
+
+/// Whether both required jobs of `main`'s own run have passed for this very commit.
+fn Publication.is_checked(p: Publication) -> bool needs { Forge } fails { Trouble, Halt } {
+    let runs: Vec<RunSeen> = p.ask(["run", "list", "--workflow", "ci.yml", "--commit", p.commit.clone(), "--event", "push", "--branch", "main", "--limit", "1", "--json", "databaseId,status"])?
+    if runs.is_empty() { return false }
+    let run = runs[0]
+    let seen: JobsSeen = p.ask(["run", "view", "${run.id}", "--json", "jobs"])?
+    let passed = true
+    for name in ["check", "self-test"] {
+        let job = seen.jobs.find({ j => j.name == name })
+        if job is .Some(j) && j.status == "completed" && j.conclusion == "success" { continue }
+        if (job is .Some(j) && j.status == "completed") || (job is .None && run.status == "completed") {
+            fail stop("Run ${run.id}: $name did not pass. Nothing was tagged. Fix it, or run gh run rerun ${run.id} --repo ${p.repo}, then repeat this command.")
+        }
+        passed = false
+    }
+    passed
+}
+
+fn Publication.release(p: Publication) -> ReleaseSeen needs { Forge } fails { Trouble } { p.ask(["release", "view", p.tag.clone(), "--json", "isDraft,body,assets"])? }
+
+/// Whether the numbered release is out, with everything it has to hold.
+fn Publication.is_out(p: Publication) -> bool needs { Forge } fails { Trouble, Halt } {
+    let runs: Vec<RunSeen> = p.ask(["run", "list", "--workflow", "release.yml", "--branch", p.tag.clone(), "--limit", "1", "--json", "databaseId,status,conclusion"])?
+    if runs.len() > 0 && runs[0].status == "completed" && runs[0].conclusion != "success" {
+        fail stop("Publish run ${runs[0].id} ended ${runs[0].conclusion}. Fix it, run gh run rerun ${runs[0].id} --failed --repo ${p.repo}, then repeat this command.")
+    }
+    let r = p.release()?
+    for name in PUBLISHED { if !r.assets.any({ a => a.name == name }) { return false } }
+    !r.draft
+}
+
+fn Publication.notes(p: Publication) -> Vec<str> needs { Forge } fails { Trouble } { [l.clone() for l in p.release()?.body.lines()] }
+
+/// Adds a line to the release's own notes, where a later run or a rollback can read it.
+fn Publication.note(p: Publication, line: str) needs { Forge } fails { Trouble } {
+    let notes = p.notes()?
+    if notes.contains(line) { return }
+    notes.push(line.clone())
+    let _ = p.gh(["release", "edit", p.tag.clone(), "--notes", std.text.join(notes, "\n")])?
+}
+
+/// Downloads what was published and checks its hash, and who built each file from what.
+fn Publication.inspect(p: Publication) needs { Forge, std.sys.Fs } fails { Trouble, Halt } {
+    let broken = stop("${p.tag}: release.mjs does not match SHA256SUMS. v1 was not moved.")
+    let _ = p.gh(["release", "download", p.tag.clone(), "--dir", p.folder.clone(), "--clobber"])?
+    let bytes = std.sys.Fs.read("${p.folder}/release.mjs") catch { std.sys.IoError { .. } => fail broken }
+    let sums = std.sys.Fs.read_text("${p.folder}/SHA256SUMS") ?? ""
+    if sums.trim() != "${std.enc.hex_32(std.crypto.sha256(bytes))}  release.mjs" { fail broken }
+    for name in PUBLISHED {
+        if name == "SHA256SUMS" { continue }
+        let _ = p.gh(["attestation", "verify", "${p.folder}/$name", "--signer-workflow", "${p.repo}/.github/workflows/release.yml", "--source-ref", "refs/tags/${p.tag}", "--source-digest", p.commit.clone(), "--deny-self-hosted-runners"])?
+    }
+}
+
+/// Moves `v1`, unless it is there already or has been taken away from this commit since.
+fn Publication.promote(p: Publication) needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
+    let promoted = "Promoted to v1: ${p.commit}"
+    let before = tag_at_origin("v1")?
+    if before == .Some(p.commit.clone()) { tell("v1 already serves this commit") } else {
+        if p.notes()?.contains(promoted) { fail stop("v1 was moved to ${p.tag} earlier and has since been moved away, probably rolled back. It stays where it is.") }
+        p.inspect()?
+        tell("the files match their hash and provenance")
+        if before is .Some(old) { p.note("Rollback: v1 was $old")? }
+        // Only if `v1` is still what was read above.
+        let _ = git(["push", "--force-with-lease=refs/tags/v1:${before ?? ""}", "origin", "${p.commit}:refs/tags/v1"])?
+        if tag_at_origin("v1")? != .Some(p.commit.clone()) { fail stop("v1 did not read back as the new commit.") }
+        tell("v1 moved from ${before ?? "nothing"} to ${p.commit}, ${p.elapsed()} s after the merge")
+    }
+    p.note(promoted)?
+}
+
+/// The runs of the published check for this commit, which `ci.yml` names after it.
+fn Publication.published_checks(p: Publication) -> Vec<RunSeen> needs { Forge } fails { Trouble } {
+    let all: Vec<RunSeen> = p.ask(["run", "list", "--workflow", "ci.yml", "--event", "workflow_dispatch", "--limit", "30", "--json", "databaseId,status,conclusion,displayTitle"])?
+    [r.clone() for r in all if r.title == "published v1 ${p.commit}"]
+}
+
+/// Has the published pin tried, unless that has been done or is being done, and answers its run.
+fn Publication.confirm(p: Publication, rollback: str) -> u64 needs { Forge, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
+    let what = "the published v1 check to pass"
+    let old = p.published_checks()?
+    let going = old.find({ r => r.conclusion == "success" || r.status != "completed" })
+    if going is .None {
+        let _ = p.gh(["workflow", "run", "ci.yml", "--ref", "main", "-f", "published=v1", "-f", "expected=${p.commit}"])?
+        tell("started the published v1 check")
+    }
+    tell("waiting for $what")
+    loop {
+        let trouble = ""
+        let now = p.published_checks() catch { Trouble { why } => { trouble = why.clone(); [] } }
+        let found = now.find({ r => if going is .Some(g) { r.id == g.id } else { !old.any({ o => o.id == r.id }) } })
+        if found is .Some(r) && r.status == "completed" {
+            if r.conclusion == "success" { return r.id }
+            fail stop("Published check ${r.id} ended ${r.conclusion}. v1 serves ${p.commit}; to roll back, push $rollback to refs/tags/v1.")
+        }
+        p.pause(what, trouble)?
+    }
+}
+
+fn Publication.publish(p: Publication) -> str needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Trouble, Halt } {
+    tell("${p.tag} from ${p.commit} in ${p.repo}; the clock runs from the merge at ${p.merged}, ${p.elapsed()} s ago")
+    let tagged = tag_at_origin(p.tag)?
+    if tagged is .Some(other) && other != p.commit { fail stop("${p.tag} already names $other. Numbered tags never move: raise the version.") }
+    if tag_at_origin("v1")? is .Some(pinned) && !is_ancestor(pinned, p.commit) { fail stop("v1 is at $pinned, which is not an ancestor of ${p.commit}. A newer release owns v1.") }
+
+    tell("waiting for main's check and self-test")
+    loop {
+        let trouble = ""
+        let ready = p.is_checked() catch { Trouble { why } => { trouble = why.clone(); false }, Halt { code, why } => fail Halt { code, why } }
+        if ready { break }
+        p.pause("main's check and self-test", trouble)?
+    }
+    if tagged is .None {
+        let _ = git(["push", "origin", "${p.commit}:refs/tags/${p.tag}"])?
+        tell("pushed ${p.tag}")
+    }
+    tell("waiting for the published ${p.tag}")
+    loop {
+        let trouble = ""
+        let ready = p.is_out() catch { Trouble { why } => { trouble = why.clone(); false }, Halt { code, why } => fail Halt { code, why } }
+        if ready { break }
+        p.pause("the published ${p.tag}", trouble)?
+    }
+    p.promote()?
+    let marks = [l.clone() for l in p.notes()? if l.starts_with("Rollback: v1 was ")]
+    let rollback = if marks.is_empty() { "the previous commit" } else { marks[marks.len() - 1][17..marks[marks.len() - 1].len()].clone() }
+    let check = p.confirm(rollback)?
+    "{\"tag\":\"${p.tag}\",\"commit\":\"${p.commit}\",\"rollback\":\"$rollback\",\"publishedCheck\":$check,\"mergedAt\":\"${p.merged}\",\"seconds\":${p.elapsed()}}"
+}
+
+/// The command: `SHA [--wait SECONDS]`.
+fn publish(words: Vec<str>, folder: str) -> u8 needs { Forge, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let seconds: Option<u64> = if words.len() == 1 { .Some(570) } else if words.len() == 3 && words[1] == "--wait" { try { std.num.parse_u64(words[2])? } } else { .None }
+    let .Some(wait) = seconds else { tell("trial publish FULL-COMMIT-SHA [--wait SECONDS]"); return 1 }
+    if words[0].len() != 40 || !std.enc.is_lower_hex(words[0]) { tell("trial publish FULL-COMMIT-SHA [--wait SECONDS]"); return 1 }
+    let line = try { Publication.of(words[0], wait, folder)?.publish()? } catch {
+        // Nothing is lost by a command that failed on the way: the next run reads how far things are.
+        Trouble { why } => { tell("$why\nOnce that is mended, run the same command again."); return 1 },
+        Halt { code, why } => { tell(why); return code },
+    }
+    std.sys.Stdio.write_out("$line\n")?
+    0
+}
