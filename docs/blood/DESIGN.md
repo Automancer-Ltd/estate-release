@@ -602,7 +602,9 @@ A person runs `gh workflow run ci.yml` for the rest. All of it only reads and ho
 - `published=REF` fetches and checks the published file, proves that a changed copy is replaced, and plays every
   scenario against it.
 
-@TIMES@
+Measured on 24 December 2026 on a rented Linux machine, held to 4 processors, as many as GitHub's machine has: the line in
+`.proved` takes 78 s from nothing and 35 s after a change to `release/write.blood`, with the scan for secrets in it. Nothing is asked of GitHub
+for it. A pull request of version 1.3.14 takes 3.6 job minutes in two jobs, and about three minutes of waiting.
 
 ## Dropped
 
