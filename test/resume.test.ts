@@ -1659,6 +1659,62 @@ test("escaped credentials in step output values and keys never reach result, jou
   }
 })
 
+test("a listed JSON key file is hidden by what it means, its string values and its lines, on stderr and in the answer", () => {
+  // Every value here is made up. The private-key marker stands in for key material.
+  const marker = "MADEUPMADEUPMADEUPMADEUPMADEUP"
+  const privateKey = `-----BEGIN PRIVATE KEY-----\n${marker}\n-----END PRIVATE KEY-----\n`
+  const keyFile = { type: "service_account", project_id: "made-up", private_key: privateKey }
+  const digits = "12345678901234567890123"
+  const turned = { private_key: privateKey, project_id: keyFile.project_id, type: keyFile.type }
+  const ways: Record<string, string> = {
+    "as listed": JSON.stringify(keyFile),
+    "keys in another order": JSON.stringify(turned),
+    "laid out over several lines": JSON.stringify(keyFile, null, 2),
+    "keys in another order, over several lines": JSON.stringify(turned, null, 2),
+    "the private key alone": privateKey,
+    "the private key with Windows line breaks": privateKey.replaceAll("\n", "\r\n"),
+    "the private key without its last line break": privateKey.replace(/\n$/, ""),
+    "the private key, indented": privateKey.replaceAll("\n", "\n   "),
+    "the private key with its breaks written out": privateKey.replaceAll("\n", "\\n"),
+    "one line of the private key alone": marker,
+    "the private key in an error": `unable to load key: ${privateKey} (made up)`,
+    "the key file as Python prints it": `{'type': 'service_account', 'project_id': 'made-up', 'private_key': '${privateKey.replaceAll("\n", "\\n")}' }`,
+    "the key file inside a string": JSON.stringify({ note: JSON.stringify(keyFile, null, 2) }),
+    "a long number, rounded, as JSON": JSON.stringify({ n: Number(digits) }),
+    "a long number, rounded, as text": String(Number(digits)),
+  }
+  for (const [listedName, listed] of [["KEYFILE", JSON.stringify(keyFile)], ["KEY", privateKey]] as const) {
+    const secrets = secretsFrom({ [listedName]: listed, DIGITS: digits }, [listedName, "DIGITS"])
+    for (const [name, said] of Object.entries(ways)) {
+      for (const text of [said, `prefix ${said} suffix`]) {
+        const { text: answer } = redactOutput(text, secrets)
+        assert.ok(!answer.includes(marker) && !answer.includes("1.2345678901234568e+22"), `${listedName}, ${name} (answer)`)
+        // The same text arriving in pieces, as a step writes it to stderr.
+        for (const size of [1, 7]) {
+          let streamed = ""
+          const lines = lineRedactor(secrets, chunk => { streamed += chunk })
+          for (let at = 0; at < text.length; at += size) lines.push(text.slice(at, at + size))
+          lines.push("\n")
+          lines.flush()
+          assert.ok(!streamed.includes(marker) && !streamed.includes("1.2345678901234568e+22"), `${listedName}, ${name} (stderr, pieces of ${size})`)
+        }
+      }
+    }
+    // A document that only looks like the listed one is somebody else's and stays.
+    const unrelated = JSON.stringify({ type: "other", project_id: "made-up", private_key: "another value altogether" }, null, 2)
+    assert.match(lineRedactorStream(secrets, unrelated), /another value altogether/)
+    assert.match(redactOutput(unrelated, secrets).text, /another value altogether/)
+  }
+})
+
+function lineRedactorStream(secrets: ReturnType<typeof secretsFrom>, text: string) {
+  let streamed = ""
+  const lines = lineRedactor(secrets, chunk => { streamed += chunk })
+  lines.push(text)
+  lines.flush()
+  return streamed
+}
+
 test("consecutive ships assign monotonic writeSeq", async t => {
   const app = await project(t)
   const first = verdict(app.run("ship"), 0, "live")
