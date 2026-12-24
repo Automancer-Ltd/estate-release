@@ -16,7 +16,15 @@ pub struct Past {
 
 /// When and where a call was made. That decides what may have become of it, and what it was answered does
 /// not, so the answer stays on the disk.
-pub struct Made { pub at: Moment, pub on: Option<str>, pub until: Option<Moment>, pub ended: Option<Moment> }
+pub struct Made {
+    pub at: Moment
+    pub on: Option<str>
+    pub until: Option<Moment>
+    pub ended: Option<Moment>
+    /// v1.3.8 or later made it and its `check` has confirmed it. Those versions go on from a write only when
+    /// nothing of it is left, so then it has ended, although the record does not say when.
+    pub vouched: bool = false
+}
 
 /// A call on this route that may still matter.
 pub struct Earlier { pub name: str, pub step: WritingStep, pub count: u64, pub made: Made, pub confirmed: bool }
@@ -45,7 +53,15 @@ pub fn Record.last_call(r: Record, step: WritingStep) -> Option<Earlier> {
         .Some(.Count { count }) => (count, Made { at: r.updated_at, on: .None, until: .None, ended: .None }),
         .Some(.Issue { issue }) => (issue.count, Made { at: issue.at, on: issue.on.clone(), until: issue.until, ended: issue.ended }),
     }
-    .Some(Earlier { name: call_name(r.id, step, count), step, count, made, confirmed: r.confirmed(step) })
+    let confirmed = r.confirmed(step)
+    made.vouched = confirmed && made.until is .None && r.waits_for_descendants()
+    .Some(Earlier { name: call_name(r.id, step, count), step, count, made, confirmed })
+}
+
+/// Whether the version that began this release goes on from a write only when nothing of it is left.
+priv fn Record.waits_for_descendants(r: Record) -> bool {
+    let numbers = [std.num.parse_u64(n) ?? 0 for n in r.machine_version.split(".")]
+    numbers.len() == 3 && (numbers[0], numbers[1], numbers[2]) >= (1, 3, 8)
 }
 
 /// Every release of a route, the newest first.

@@ -149,7 +149,7 @@ priv fn Project.wait_for_state(p: Project, state: str) needs { Outside } {
 priv struct Names { ids: Vec<str>, commits: Vec<str>, dir: str, host: str }
 
 /// Kept by 1.4.0 and dropped by the Node version, or different every time.
-priv const LEFT_OUT: [str; 10] = ["seq", "writeSeq", "machineVersion", "rehearsedOn", "on", "until", "ended", "timingsMs", "files", "tag"]
+priv const LEFT_OUT: [str; 11] = ["seq", "writeSeq", "machineVersion", "rehearsedOn", "takingAway", "on", "until", "ended", "timingsMs", "files", "tag"]
 
 priv fn Names.tidy(n: Names, line: str) -> str {
     let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => return std.json.encode("not JSON: $line") }

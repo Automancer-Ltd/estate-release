@@ -57,6 +57,8 @@ pub struct Facts {
     pub search: Search
     /// When a release first could not tell.
     pub looked: Option<i64>
+    /// When it was made, if the version that made it vouches for its end: see [[Made.vouched]].
+    pub vouched: Option<i64> = .None
 }
 
 /// A conclusion, and what must be saved before anybody acts on it.
@@ -88,6 +90,7 @@ pub fn judge(f: Facts) -> Judged {
         if f.word is .None { return Judged.of(.Closed(f.now), f.until) }
         if f.search is .Nothing { return Judged.of(.Gone(f.now), f.until) }
     }
+    if f.vouched is .Some(at) && f.lock is .Missing && f.word is .None { return Judged { fate: .Ended { at } } }
     // Nobody here can tell, so the settle time counts from the limit, or from the first look if
     // that is later. The look is saved, so that resuming again does not start the wait again.
     if f.until + LONG_PAST_MS < f.now { return Judged { fate: .Unknown(f.until) } }

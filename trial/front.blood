@@ -233,7 +233,7 @@ priv fn by_action(p: Project) -> Option<str> needs { Outside } fails { std.sys.I
 }
 
 /// Answers as `gh` does for a release that is out and checks that have passed.
-priv const GH: str = "#!/bin/sh\necho \"$$*\" >> gh.log\ncase \"$$1 $$2\" in\n  'run list') case \"$$*\" in\n    *release.yml*) echo '[{\"databaseId\":2,\"status\":\"completed\",\"conclusion\":\"success\"}]' ;;\n    *'--event push'*) echo '[{\"databaseId\":1,\"status\":\"completed\"}]' ;;\n    *) cat checks.json ;;\n  esac ;;\n  'run view') echo '{\"jobs\":[{\"name\":\"check\",\"status\":\"completed\",\"conclusion\":\"success\"},{\"name\":\"self-test\",\"status\":\"completed\",\"conclusion\":\"skipped\"}]}' ;;\n  'workflow run') echo '[{\"databaseId\":9,\"status\":\"completed\",\"conclusion\":\"success\",\"displayTitle\":\"published v1 COMMIT\"}]' > checks.json ;;\n  'release view') echo '{\"isDraft\":false,\"body\":\"\",\"assets\":[{\"name\":\"release.mjs\"},{\"name\":\"release-linux-x64\"},{\"name\":\"release-linux-arm64\"},{\"name\":\"release-darwin-arm64\"},{\"name\":\"SHA256SUMS\"}]}' ;;\n  'release download') mkdir -p \"$$5\"; echo bundle > \"$$5/release.mjs\"; echo 'DIGEST  release.mjs' > \"$$5/SHA256SUMS\" ;;\nesac\n"
+priv const GH: str = "#!/bin/sh\necho \"$$*\" >> gh.log\ncase \"$$1 $$2\" in\n  'run list') case \"$$*\" in\n    *release.yml*) echo '[{\"databaseId\":2,\"status\":\"completed\",\"conclusion\":\"success\"}]' ;;\n    *) cat checks.json ;;\n  esac ;;\n  'workflow run') echo '[{\"databaseId\":3,\"status\":\"completed\",\"conclusion\":\"success\",\"displayTitle\":\"candidate COMMIT\"},{\"databaseId\":9,\"status\":\"completed\",\"conclusion\":\"success\",\"displayTitle\":\"published v1 COMMIT\"}]' > checks.json ;;\n  'release view') echo '{\"isDraft\":false,\"body\":\"\",\"assets\":[{\"name\":\"release.mjs\"},{\"name\":\"release-linux-x64\"},{\"name\":\"release-linux-arm64\"},{\"name\":\"release-darwin-arm64\"},{\"name\":\"SHA256SUMS\"}]}' ;;\n  'release download') mkdir -p \"$$5\"; echo bundle > \"$$5/release.mjs\"; echo 'DIGEST  release.mjs' > \"$$5/SHA256SUMS\" ;;\nesac\n"
 
 /// Real git keeps the two promises that publishing rests on: a push of two references happens whole or
 /// not at all, and only from where they were.
@@ -253,7 +253,7 @@ priv fn publish_for_real(dir: str, m: Machine) -> Option<str> needs { Outside } 
     p.git(["add", "release/package.blood"])
     let commit = p.commit()
     p.git(["push", "--quiet", "origin", "main", "$old:refs/tags/v1"])
-    std.sys.write_text("${p.dir}/checks.json", "[]")?
+    std.sys.write_text("${p.dir}/checks.json", "[{\"databaseId\":3,\"status\":\"completed\",\"conclusion\":\"success\",\"displayTitle\":\"candidate $commit\"}]")?
     std.sys.write_text("$dir/bin/gh", GH.replace("COMMIT", commit).replace("DIGEST", std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("bundle\n")))))?
     make_executable("$dir/bin/gh")?
     let env: Map<str, str> = Map.new()

@@ -254,7 +254,7 @@ priv fn Redactor.spot_headers(r: Redactor, seen: Reading, mut spotted: Spotted) 
         i += 1
         while i < bytes.len() && (is_space(bytes[i]) || (quoted && (bytes[i] == '\n' || bytes[i] == '\r'))) { i += 1 }
         let mark: u8 = if i < bytes.len() && (bytes[i] == '"' || bytes[i] == '\'') { bytes[i] } else { 0 }
-        if mark != 0 { i += 1 }
+        if mark != 0 { i += 1 } else { mark = mark_before(bytes, word) }
         for scheme in SCHEMES {
             let end = i + scheme.len()
             if end < bytes.len() && is_space(bytes[end]) && std.text.ascii_lower_str(std.text.from_utf8_lossy(bytes[i..end])) == scheme {
@@ -264,7 +264,7 @@ priv fn Redactor.spot_headers(r: Redactor, seen: Reading, mut spotted: Spotted) 
             }
         }
         let from = i
-        while i < bytes.len() && bytes[i] != '\n' && bytes[i] != '\r' && if mark != 0 { bytes[i] != mark } else { !ends_header(bytes[i]) } { i += if mark != 0 && bytes[i] == '\\' { 2 } else { 1 } }
+        while i < bytes.len() && bytes[i] != '\n' && bytes[i] != '\r' && (mark == 0 || bytes[i] != mark) { i += if mark != 0 && bytes[i] == '\\' { 2 } else { 1 } }
         i = std.num.min(i, bytes.len())
         // What comes next is known by the word, so the word waits as well.
         if i == bytes.len() && !spotted.last { spotted.opens(seen.start_of(word)) }
@@ -274,7 +274,13 @@ priv fn Redactor.spot_headers(r: Redactor, seen: Reading, mut spotted: Spotted) 
 
 priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' }
 
-priv fn ends_header(b: u8) -> bool { b == '"' || b == '\'' || b == ',' || b == '\\' || b == '{' || b == '}' || b == '[' || b == ']' }
+/// The quotation mark right before a header's name, as in `-H 'Authorization: x'`. There the header ends with
+/// the next one, and otherwise with the line: a credential may hold any other sign.
+priv fn mark_before(bytes: [u8], word: u64) -> u8 {
+    let i = word
+    while i > 0 && (bytes[i - 1] == '-' || (bytes[i - 1] | 0x20 >= 'a' && bytes[i - 1] | 0x20 <= 'z')) { i -= 1 }
+    if i > 0 && (bytes[i - 1] == '"' || bytes[i - 1] == '\'') { bytes[i - 1] } else { 0 }
+}
 
 /// Where the word is next, in any case, or the end.
 priv fn next_header(bytes: [u8], from: u64) -> u64 {
@@ -567,14 +573,26 @@ pub fn Redactor.Stream.push(mut s: Redactor.Stream, r: Redactor, piece: [u8]) ->
     }
     if !must { return "" }
     // Too long to wait for its end. A tail is kept, so that no value is cut in two.
-    s.pass(r, s.held.len(), longest)
+    s.pass(r, before_half_letter(s.held), longest)
+}
+
+/// Where a text ends whose last letter is only there in part. The rest of it comes with the next piece.
+priv fn before_half_letter(bytes: [u8]) -> u64 {
+    for back in 1u64..4 {
+        if back > bytes.len() { break }
+        let b = bytes[bytes.len() - back]
+        if b & 0xC0 == 0x80 { continue }
+        let whole: u64 = if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else if b >= 0xC0 { 2 } else { 1 }
+        return if whole > back { bytes.len() - back } else { bytes.len() }
+    }
+    bytes.len()
 }
 
 /// A piece without the rest of a word whose beginning was hidden.
 priv fn Redactor.Stream.rest_of(mut s: Redactor.Stream, piece: [u8]) -> Vec<u8> {
     let i: u64 = 0
     while s.in_header && i < piece.len() {
-        if piece[i] == '\n' || piece[i] == '\r' || ends_header(piece[i]) { s.in_header = false } else { i += 1 }
+        if piece[i] == '\n' || piece[i] == '\r' { s.in_header = false } else { i += 1 }
     }
     while s.within && i < piece.len() {
         if is_base64(piece[i]) || piece[i] == '=' { i += 1 } else { s.within = false }
@@ -608,6 +626,8 @@ priv fn Redactor.Stream.pass(mut s: Redactor.Stream, r: Redactor, end: u64, tail
             s.in_header = true
         }
     }
+    // A place found inside an encoding may lie within a letter of the text itself, and none may be cut there.
+    if text.floor_char_boundary(cut) != cut { cut = text.floor_char_boundary(cut) }
     let rest = std.bytes.Bytes.new()
     rest.push_str(text[cut..text.len()].clone())
     rest.push_bytes(s.held.view_of()[end..s.held.len()])

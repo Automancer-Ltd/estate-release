@@ -112,6 +112,9 @@ layer keep.Keep.Alone: keep.Keep {
 
 bundle Bench = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Stdio.Null, keep.Keep.Alone }
 
+/// As [[here_of]] writes it, with the same steps everywhere.
+fn place_named(system: u8) -> str { "system $system:1:2:3:4:5:6:7" }
+
 fn live_now(n: u8) -> Live {
     let services: Map<str, Service> = Map.new()
     services.insert("web", Service { commit: commit_named(n.to_u64() + 5), deployment: "$n", activated_at: "2026-01-01T00:00:00Z" })
@@ -129,7 +132,7 @@ fn rehearsed_release() -> Record {
 fn Product.site(x: Product) -> Site fails { NotFound } {
     let deploy = Deploy.parse(DEPLOY)
     if deploy is .Some(Deploy { release: .Some(config), .. }) {
-        return Site { config: config.clone(), journal: Journal { dir: "/journal", github: false }, checkout: FOLDER, environment: StepEnvironment { entries: [], hidden: [] }, here: "system ${x.world.system}", next: "" }
+        return Site { config: config.clone(), journal: Journal { dir: "/journal", github: false }, checkout: FOLDER, environment: StepEnvironment { entries: [], hidden: [] }, here: place_named(x.world.system), next: "" }
     }
     fail NotFound {}
 }
@@ -153,7 +156,7 @@ fn Product.write(mut x: Product, step: WritingStep) -> bool {
             let going = match step { .Migrate => permit.Right.continued(route, r, .Migrate)?, .Upload => permit.Right.continued(route, r, .Upload)?, .Rollback => permit.Right.back(route, r)? }
             let rehearsed = true
             let tried: Vec<Step> = []
-            for row in PROBES { if !site.is_fresh(r, row.1, tried, Moment.now()) { rehearsed = false } }
+            for row in PROBES { if !site.is_fresh(r, row.1, tried, .Some(Moment.now())) { rehearsed = false } }
             let first: Option<permit.Right> = if rehearsed && x.seen is .Some(now) && step is .Migrate { .Some(permit.Right.first(route, now, .Migrate)) } else { .None }
             let p = match going ?? first ?? return false { .Going { permit: old } => old, .First { proposal } => proposal.approved(permit.Checked.of(r, x.world.plan.as_plan())?) }
             let count = if r.issue(step) is .Some(i) { i.count + 1 } else { 1 }
@@ -185,7 +188,7 @@ impl verify.Sut<Scene, Happening> for Product {
                 if !nothing { fail no }
                 let p: Option<Probe> = .Some(Probe { duration_ms: 1, checked_at: .Some(Moment { ms: 0 }), outcome: .Done })
                 x.record.context.rehearsal_probes = .Some(Probes { migrate: p, upload: p, rollback: p, verify: p })
-                x.record.context.rehearsed_on = .Some("system ${x.world.system}")
+                x.record.context.rehearsed_on = .Some(place_named(x.world.system))
             },
             .ReadsPlan => {
                 if !nothing { fail no }
@@ -212,7 +215,7 @@ impl verify.Sut<Scene, Happening> for Product {
         let point: Option<u8> = if r.context.rollback_point is .Some(p) && r.has_issued_any() && p.services.lookup("web") is .Some(w) { .Some(if w.deployment == "0" { 0 } else { 1 }) } else { .None }
         Scene {
             checked: x.checked is .Some(_), point
-            rehearsed: if r.context.rehearsed_on is .Some(on) { .Some(if on == "system 0" { 0 } else { 1 }) } else { .None }
+            rehearsed: if r.context.rehearsed_on is .Some(on) { .Some(if on == place_named(0) { 0 } else { 1 }) } else { .None }
             seen: if x.seen is .Some(f) { if f.point().services.lookup("web") is .Some(w) { .Some(if w.deployment == "0" { 0 } else { 1 }) } else { .None } } else { .None }
             written: if r.has_issued(.Rollback) { .BackSent } else if r.context.upload is .Some(_) { .Uploaded } else if r.has_issued(.Upload) { .UploadSent } else if r.context.migrate is .Some(_) { .Migrated } else if r.has_issued(.Migrate) { .MigrateSent } else { .Nothing }
             ..x.world

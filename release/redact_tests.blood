@@ -410,10 +410,13 @@ test "a value that a stopped step had begun to write is hidden as far as it came
 test "whatever follows Authorization is hidden, listed or not, as curl and JSON show it" {
     let r = Redactor.new([("TOKEN", "fake >>>? dummy!!")])
     for c in [
-        ("> Authorization: Bearer an-unlisted-token", "> Authorization: Bearer [redacted]"), ("authorization: basic c29tZW9uZTp1bmxpc3RlZA==", "authorization: basic [redacted]"), ("Proxy-Authorization:\tkey 12, x: y", "Proxy-Authorization:\t[redacted], x: y")
+        ("> Authorization: Bearer an-unlisted-token", "> Authorization: Bearer [redacted]"), ("authorization: basic c29tZW9uZTp1bmxpc3RlZA==", "authorization: basic [redacted]"), ("Proxy-Authorization:\tkey 12, x: y", "Proxy-Authorization:\t[redacted]")
         ("{\"authorization\":\"Bearer abcdef\",\"x\":1}", "{\"authorization\":\"Bearer [redacted]\",\"x\":1}"), ("{\"Authorization\" : \"a\\\"b\", \"x\":1}", "{\"Authorization\" : \"[redacted]\", \"x\":1}"), ("curl -H 'Authorization: Token abc def' x", "curl -H 'Authorization: Token [redacted]' x")
         ("h=Authorization%3A%20Bearer%20abcdef", "h=Authorization%3A%20Bearer%20[redacted]"), ("\"Authorization\\u003a Bearer abc\"", "\"Authorization\\u003a Bearer [redacted]\""), ("Authorization: x\nplain", "Authorization: [redacted]\nplain")
         ("Authorization: Basic ZmFrZSA+Pj4/IGR1bW15ISE=", "Authorization: Basic [redacted]")
+        // A credential may hold any sign, and parts after a comma.
+        ("Authorization: AWS4-HMAC-SHA256 Credential=MADEUP/s3, SignedHeaders=host;range, Signature=fe5f80", "Authorization: [redacted]"), ("Authorization: Bearer {u1u2}v9 [x] \\ 'y' \"z\", a", "Authorization: Bearer [redacted]")
+        ("Authorization: Digest username=\"joe\", response=\"v9v8\"", "Authorization: Digest [redacted]"), ("curl -H \"Proxy-Authorization: OAuth a='1', b=\\\"2\\\"\" --url y", "curl -H \"Proxy-Authorization: [redacted]\" --url y")
     ] {
         assert r.clean(c.0).text == c.1
         // Once hidden it stays as it is, and wherever a write ends in the middle it is hidden too.

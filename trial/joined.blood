@@ -160,9 +160,9 @@ priv fn Project.here(p: Project) -> str needs { std.sys.Fs, std.sys.Process } fa
         for a in ["-n", "kern.bootsessionuuid"] { std.sys.arg(mut command, a) }
         std.text.from_utf8_lossy(std.sys.run_bytes(command, 1000)?.stdout).trim()
     }
-    let parts: Vec<str> = [system, std.path.resolve(p.dir)?]
-    for step in STEPS { parts.push("$step ${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("${p.dir}/$step")?))}") }
-    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(std.json.encode(parts))))
+    let parts: Vec<Vec<str>> = [[system, std.path.resolve(p.dir)?]]
+    for step in STEPS { parts.push([step.clone(), std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("${p.dir}/$step")?))]) }
+    std.text.join([std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(std.json.encode(part))))[0..32].clone() for part in parts], ":")
 }
 
 /// How often a step was tried for a rehearsal.

@@ -186,19 +186,32 @@ priv fn Session.site(s: Session, p: Project, next: str) -> Site needs { std.sys.
     }
 }
 
-/// Stands for this running system, this checkout and the steps in it. A rehearsal made elsewhere,
-/// or with a step that has been changed since, does not count. What a step calls in turn is not
-/// looked at. Empty when the system will not say what it is, or when a step cannot be read: nobody can
-/// say then that it is still the same.
+/// Stands for this running system and this checkout, and for each step in it: a rehearsal made elsewhere, or
+/// with a step that has been changed since, does not count. What a step calls in turn is not looked at. Each
+/// part stands for itself, and is `?` if nobody can say what it is.
 pub fn here_of(c: Config, folder: str) -> str needs { std.sys.Fs, keep.Keep } {
     let system = keep.Keep.here()
-    if system.is_empty() { return "" }
-    let parts: Vec<str> = [system, folder.clone()]
+    let parts: Vec<str> = [if system.is_empty() { UNKNOWN.clone() } else { stands_for([system, folder.clone()]) }]
     for path in c.step_files() {
-        let bytes: Vec<u8> = if path.is_empty() { [] } else { read_plain(std.path.join(folder, path)) catch { std.sys.IoError { .. } => return "" } }
-        parts.push("$path ${std.enc.hex_32(std.crypto.sha256(bytes))}")
+        let digest = if path.is_empty() { "none" } else { digest_of(std.path.join(folder, path)) }
+        parts.push(if digest.is_empty() { UNKNOWN.clone() } else { stands_for([path.clone(), digest]) })
     }
-    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(std.json.encode(parts))))
+    std.text.join(parts, ":")
+}
+
+priv const UNKNOWN: str = "?"
+
+priv fn stands_for(words: Vec<str>) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(std.json.encode(words))))[0..32].clone() }
+
+/// Whether `step`, and what every step rests on, is `now` as it was `then`. What is not known has changed, but
+/// only for itself. What every step rests on is the place, and the steps that say what to release.
+pub fn is_unchanged(then: str, now: str, step: Step) -> bool {
+    let a = then.split(":")
+    let b = now.split(":")
+    if a.len() != 8 || b.len() != 8 { return false }
+    // In the order of [[Config.step_files]].
+    let own: u64 = match step { .Identify => 1, .Plan => 2, .Migrate => 3, .Upload => 4, .ReadLive => 5, .Verify => 6, .Rollback => 7 }
+    [0u64, 1, 2, 5, own].all({ i => a[i] == b[i] && a[i] != UNKNOWN })
 }
 
 /// Names each step that cannot be read. Such a one may still run, so this is no reason to stop.
@@ -206,7 +219,7 @@ priv fn Session.name_unreadable(s: Session, c: Config) needs { std.sys.Fs, std.s
     for path in c.step_files() {
         if path.is_empty() { continue }
         let read: Result<Vec<u8>, std.sys.IoError> = try read_plain(std.path.join(s.folder, path))
-        if read is .Err(e) { complain("release: the step $path cannot be read (${e.kind}), so no earlier rehearsal counts for it, and this one will not count later.\n") }
+        if read is .Err(e) { complain("release: the step $path cannot be read (${e.kind}), so no earlier rehearsal counts for it, this one will not count later, and nobody will notice if it changes.\n") }
     }
 }
 
@@ -447,7 +460,9 @@ priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<
     s.assert_same(r, p, true)?
     if r.context.superseded_by is .Some(_) { return }
     let here = "release status ${r.id}"
-    let conclusive = r.state is .Failed && r.context.failure is .Some(f) && f.kind is .Failed && r.interrupted()
+    // A rollback that has ended and left something live may be shipped over, by a commit that comes after it.
+    let ended_badly = r.state is .RollbackFailed && r.context.failure is .Some(why) && why.kind is .Failed | .Held
+    let conclusive = r.interrupted() && (ended_badly || r.state is .Failed && r.context.failure is .Some(f) && f.kind is .Failed)
     if !conclusive { fail Refusal.new("not-a-conclusive-write-failure", here) }
     if unclear { fail unclear_order() }
     if !(writer is .Some(w) && w.id == r.id) { fail Refusal.new("not-the-latest-writer", "release status") }
@@ -462,11 +477,14 @@ priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<
     let unreadable = Refusal.new("live-state-unreadable", here)
     let reply = site.read_live_now(r) ?? fail unreadable
     let live = reply.live() ?? fail unreadable
-    if live.services.len() == 0 { fail unreadable }
+    let mended = ended_badly && p.commit != r.commit && Checkout.contains(p.commit, r.commit)
+    if live.services.len() == 0 && !mended { fail unreadable }
     let services: Map<str, str> = Map.new()
     for entry in live.services.entries() {
         let commit = entry.1.commit.clone()
-        if commit == r.commit || !Checkout.contains(commit, r.commit) { fail Refusal.new("live-not-a-descendant", here) }
+        if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {
+            fail Refusal { reason: "live-not-a-descendant", next: if ended_badly { "Check out a commit that comes after ${r.commit}, with its history, and run release supersede ${r.id} again" } else { here } }
+        }
         services.insert(entry.0.clone(), commit)
     }
     let done = r.clone()

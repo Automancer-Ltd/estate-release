@@ -44,12 +44,12 @@ test "only a failure that names itself counts as noticing" {
 }
 
 /// A copy of the checkout, in which nothing but this works.
-priv struct Copy { dir: str, env: Vec<str> }
+pub struct Copy { dir: str, env: Vec<str> }
 
 priv fn Copy.blood(c: Copy, args: Vec<str>) -> (bool, str) needs { Outside } { c.run("blood", args) }
 
 /// Whether a command ended well, and what it said.
-priv fn Copy.run(c: Copy, program: str, args: Vec<str>) -> (bool, str) needs { Outside } {
+pub fn Copy.run(c: Copy, program: str, args: Vec<str>) -> (bool, str) needs { Outside } {
     let command = std.sys.command(program)
     for a in args { std.sys.arg(mut command, a) }
     command.env = .Some(c.env.clone())
@@ -74,7 +74,7 @@ priv fn Copy.look(c: Copy) -> Found needs { Outside } {
         let built = c.blood(["build", "$name.main", "--dev", "-o", "dist/$name"])
         if !built.0 { return .Broken("it cannot be built: ${last_line(built.1)}") }
     }
-    for verb in ["check", "front", "kill"] {
+    for verb in ["check", "front", "beside", "kill"] {
         let tried = c.run("${c.dir}/dist/trial", [verb.clone(), "${c.dir}/dist/release"])
         if tried.0 { continue }
         let said = first_with(tried.1, if verb == "front" { "FAILED  " } else { "WRONG " })

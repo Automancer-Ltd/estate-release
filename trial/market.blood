@@ -1,0 +1,289 @@
+/// `trial beside PROGRAM...`: what a rollback says and does, beside v1.3.14, in every mixture of several
+/// services, somebody else who deploys at any moment, an upload that gives no clear answer, and a rollback
+/// step that is right, careless or lazy.
+///
+/// `contract/beside.jsonl` keeps what v1.3.14 answered to each, and, where this version is meant to answer
+/// something else, that and why. Beside that, no answer of this version may contradict the made-up provider,
+/// which knows who deployed what.
+namespace trial
+
+priv const BESIDE: str = "contract/beside.jsonl"
+priv const REASONS: str = "contract/beside-why.json"
+priv const FIRST: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const THIRD: str = "cccccccccccccccccccccccccccccccccccccccc"
+
+/// One mixture, as `market.json` tells it to the steps.
+@derive(std.Json)
+priv struct Mix {
+    /// What is live before the release, and what the release deploys.
+    before: Vec<str> = []
+    mine: Vec<str> = []
+    /// The commit from before is the released one: only settings change.
+    settings: bool = false
+    /// Which service somebody else deploys, of which commit, and during which call.
+    other: str = ""
+    other_commit: str = ""
+    moment: str = ""
+    /// `said`: `check` confirms the upload. `named`: it stays pending, and the reply named the deployments.
+    /// `silent`: it stays pending, and the reply named none.
+    upload: str = "said"
+    /// `repoint` brings the old deployment back, `redeploy` makes a new one of it, `lazy` says that it is done
+    /// and does nothing, `early` is done as soon as nothing of the release is live.
+    rollback: str = "repoint"
+    health: str = "ok"
+}
+
+@derive(std.Json)
+priv struct Deployed { commit: str, deployment: str, by: str, @std.Json(rename: "activatedAt") activated_at: str = "2026-01-01T00:00:00.000Z" }
+
+/// The provider: what is live, what the release uploaded, and what became of somebody else's.
+@derive(std.Json)
+priv struct Market {
+    count: u64 = 0
+    services: Map<str, Deployed> = Map.new()
+    first: Map<str, Deployed> = Map.new()
+    uploads: Map<str, Map<str, str>> = Map.new()
+    returned: bool = false
+    /// Somebody has deployed, and which of theirs a rollback has replaced.
+    came: bool = false
+    taken: Vec<str> = []
+}
+
+@derive(std.Json) priv struct Asked { release: str, commit: str, rehearsal: Option<bool> }
+
+priv fn Market.deploy(mut m: Market, service: str, commit: str, by: str) -> str {
+    m.count += 1
+    let _ = m.services.insert(service.clone(), Deployed { commit: commit.clone(), deployment: "d${m.count}", by: by.clone() })
+    "d${m.count}"
+}
+
+/// Somebody else comes along during `call`, if this is the moment.
+priv fn Market.visit(mut m: Market, x: Mix, call: str, commit: str) {
+    if m.came || x.other.is_empty() || x.moment != call { return }
+    m.came = true
+    let _ = m.deploy(x.other, match x.other_commit { "ours" => commit.clone(), "old" => FIRST.clone(), _ => THIRD.clone() }, "somebody")
+}
+
+/// One call of a step. What it answers, and its exit code.
+pub fn market_step(name: str, mode: str) -> u8 needs { Outside } {
+    let answer: Option<str> = try {
+        let text = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut text)? > 0 {}
+        let asked = std.json.decode_bytes<Asked>(text)?
+        let x = std.json.decode<Mix>(std.sys.Fs.read_text("mix.json")?)?
+        let m = std.json.decode<Market>(std.sys.Fs.read_text("market.json")?)?
+        let trying = asked.rehearsal == .Some(true)
+        let said = m.act(x, name, mode, asked.release, asked.commit, trying)
+        std.sys.Fs.write_atomic("market.json", std.bytes.of_str(std.json.encode(m)))?
+        said
+    }
+    let .Some(line) = answer else { return 7 }
+    let _ = try std.sys.Stdio.write_out("$line\n")
+    0
+}
+
+priv fn quoted_map(all: Map<str, str>) -> str { std.json.encode(all) }
+
+priv fn Market.act(mut m: Market, x: Mix, name: str, mode: str, release: str, commit: str, trying: bool) -> str {
+    let own: Map<str, str> = m.uploads.get(release) ?? Map.new()
+    let went = m.uploads.contains(release)
+    match name {
+        "identify" => reply(true, "{\"commit\":\"$commit\",\"digest\":\"sha256:fixture\",\"location\":\"./artifact\"}"),
+        "plan" => reply(true, "{\"hash\":\"same\",\"change\":\"update\",\"schema\":\"none\"}"),
+        "verify" => reply(true, "{\"checks\":{\"health\":\"${x.health}\"}}"),
+        "read_live" => {
+            if went { m.visit(x, "reading", commit) }
+            let live: Map<str, Service> = Map.new()
+            for e in m.services.entries() { let _ = live.insert(e.0.clone(), Service { commit: e.1.commit.clone(), deployment: e.1.deployment.clone(), activated_at: e.1.activated_at.clone() }) }
+            reply(true, std.json.encode(Services { services: live }))
+        },
+        "upload" if mode == "do" => {
+            let made: Map<str, str> = Map.new()
+            for s in x.mine { let _ = made.insert(s.clone(), m.deploy(s, commit, release)) }
+            let _ = m.uploads.insert(release.clone(), made.clone())
+            m.visit(x, "uploading", commit)
+            if x.upload == "silent" { reply(true, "{}") } else { reply(true, "{\"deployments\":${quoted_map(made)}}") }
+        },
+        "upload" => if trying || !went { reply(false, "{}") } else if x.upload != "said" { "{\"done\":false,\"pending\":true,\"evidence\":{}}" } else { reply(true, "{\"deployments\":${quoted_map(own)}}") },
+        _ if mode == "do" => {
+            for e in m.first.entries() {
+                if x.rollback == "lazy" { continue }
+                if m.services.lookup(e.0) is .Some(now) && now.by == "somebody" { m.taken.push(e.0.clone()) }
+                if x.rollback == "redeploy" { let _ = m.deploy(e.0, e.1.commit, "rollback") } else { let _ = m.services.insert(e.0.clone(), e.1.clone()) }
+            }
+            if x.rollback != "lazy" {
+                for s in x.mine { if !m.first.contains(s) && m.services.lookup(s) is .Some(now) {
+                    if now.by == "somebody" { m.taken.push(s.clone()) }
+                    let _ = m.services.remove(s)
+                } }
+            }
+            m.returned = true
+            m.visit(x, "going back", commit)
+            reply(true, "{}")
+        },
+        _ => {
+            if !trying { m.visit(x, "asking to go back", commit) }
+            let ours_live = m.services.entries().any({ e => e.1.by == release })
+            let done = !trying && (m.returned || (x.rollback == "early" && !ours_live))
+            let old: Map<str, str> = Map.new()
+            for e in m.first.entries() { let _ = old.insert(e.0.clone(), e.1.commit.clone()) }
+            reply(done, if done { "{\"restored\":${quoted_map(old)}}" } else { "{}" })
+        },
+    }
+}
+
+/// Every mixture that is played, with its name.
+priv fn mixes() -> Vec<(str, Mix)> {
+    let all: Vec<(str, Mix)> = []
+    let shapes: [(str, Vec<str>, Vec<str>); 6] = [
+        ("one service", ["web"], ["web"]), ("another one beside it", ["web", "api"], ["web"]), ("two of ours", ["web", "api"], ["web", "api"])
+        ("one that we bring in", ["web"], ["web", "new"]), ("nothing before", [], ["web"]), ("settings only", ["web"], ["web"])
+    ]
+    let visits: Vec<(str, str)> = [("", "")]
+    for moment in ["uploading", "reading", "between", "asking to go back", "going back"] { visits.push((moment.clone(), "third")) }
+    for moment in ["uploading", "between"] { for commit in ["ours", "old"] { visits.push((moment.clone(), commit.clone())) } }
+    for shape in shapes { for other in ["web", "api", "new"] { for visit in visits {
+        // Nobody comes: once is enough. And only services that there are.
+        if visit.0.is_empty() && other != "web" { continue }
+        if !visit.0.is_empty() && !shape.1.contains(other) && !shape.2.contains(other) { continue }
+        for upload in ["said", "named", "silent"] { for rollback in ["repoint", "redeploy", "lazy", "early"] { for how in ["rollback", "verify"] {
+            // Only a release that went live is verified.
+            if how == "verify" && upload != "said" { continue }
+            let name_of = "${shape.0} | ${if visit.0.is_empty() { "nobody else" } else { "$other: ${visit.1}, ${visit.0}" }} | upload $upload | $rollback | $how"
+            let mix = Mix { before: shape.1.clone(), mine: shape.2.clone(), settings: shape.0 == "settings only", other: if visit.0.is_empty() { "" } else { other.clone() }, other_commit: visit.1.clone(), moment: visit.0.clone(), upload: upload.clone(), rollback: rollback.clone(), health: if how == "verify" { "failed" } else { "ok" } }
+            all.push((name_of, mix))
+        } } }
+    } } }
+    all
+}
+
+/// What came of one mixture: the answer in words that are the same each time, and what the provider says against it.
+priv struct Outcome { answer: str, against: str }
+
+priv fn Market.live_text(m: Market, commit: str) -> str {
+    let parts = ["${e.0}=${if e.1.by == "somebody" { "theirs" } else if e.1.by == "first" { "before" } else if e.1.by == "rollback" { "before, again" } else { "ours" }}" for e in m.services.entries()]
+    parts.sort()
+    if parts.is_empty() { "nothing" } else { std.text.join(parts, ", ") }
+}
+
+/// What an answer says that is not so. Nothing if all of it is.
+priv fn Market.contradicts(m: Market, state: str, x: Mix, before_going: Market) -> str {
+    let ours = [e.0.clone() for e in m.services.entries() if !(e.1.by == "somebody" || e.1.by == "first" || e.1.by == "rollback")]
+    if state == "rolledBack" && !ours.is_empty() { return "it says rolledBack, and ${std.text.join(ours, " and ")} still runs what it deployed" }
+    if state == "rolledBack" { for s in x.before { if !m.services.contains(s) { return "it says rolledBack, and $s is missing" } } }
+    // Somebody who came before the last look must be left alone, but for a deployment of our own commit after an
+    // upload that named nothing: nobody can know that one.
+    if !m.taken.is_empty() && !(x.other_commit == "ours" && x.upload == "silent") && !(x.settings && x.other_commit == "old" && x.upload == "silent") { return "it took away what somebody else had deployed: ${std.text.join(m.taken, ", ")}" }
+    if state == "rollbackFailed" && ours.is_empty() && !x.before.any({ s => !m.services.contains(s) }) && !m.came { return "it says rollbackFailed, and everything is back" }
+    ""
+}
+
+priv fn Mix.play(x: Mix, m: Machine, at: u64, program: Vec<str>) -> Outcome needs { Outside } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let p = Project.make(m, "b$at", program, true, "\"write_settle_ms\":1,\"retry_delay_ms\":10,\"step_wait_seconds\":{\"upload\":1,\"rollback\":1}", "")?
+    let me = std.sys.Process.self_path()?
+    for step in STEPS { std.sys.write_text("${p.dir}/$step", "#!/bin/sh\nexec '$me' market $step \"$$1\"\n")? }
+    // No migrations here: they change nothing of what is live.
+    std.sys.write_text("${p.dir}/deploy.json", std.sys.Fs.read_text("${p.dir}/deploy.json")?.replace("\"migrate\":\"migrate\",", ""))?
+    let commit = p.git(["rev-parse", "HEAD"])
+    let market = Market {}
+    for s in x.before {
+        market.count += 1
+        let one = Deployed { commit: if x.settings { commit.clone() } else { FIRST.clone() }, deployment: "before-$s", by: "first" }
+        let _ = market.services.insert(s.clone(), one.clone())
+        let _ = market.first.insert(s.clone(), one)
+    }
+    std.sys.write_text("${p.dir}/market.json", std.json.encode(market))?
+    std.sys.write_text("${p.dir}/mix.json", std.json.encode(x))?
+    let shipped = p.run(["ship"], Map.new())
+    let id = text_of(shipped.line, "release")
+    // A project that is refused would be the same with every program, and show nothing.
+    if shipped.code == 10 { fail std.sys.IoError { kind: .Other { code: 10 }, path: shipped.line } }
+    let seen = std.json.decode<Market>(std.sys.Fs.read_text("${p.dir}/market.json")?)?
+    if x.moment == "between" {
+        seen.visit(x, "between", commit)
+        std.sys.write_text("${p.dir}/market.json", std.json.encode(seen))?
+    }
+    let words: Vec<str> = [if x.health == "failed" { "verify" } else { "rollback" }, id.clone()]
+    let back = p.run(words, Map.new())
+    let after = std.json.decode<Market>(std.sys.Fs.read_text("${p.dir}/market.json")?)?
+    // And can anybody go on from there?
+    let _ = p.commit()
+    std.sys.write_text("${p.dir}/mix.json", std.json.encode(Mix { mine: x.mine.clone(), upload: "said" }))?
+    let next = p.run(["ship"], Map.new())
+    let state = text_of(back.line, "state")
+    let reason = text_of(back.line, "reason").replace(commit, "OURS").replace(FIRST, "OLD").replace(THIRD, "THIRD")
+    let then = if next.code == 0 { "a new release goes live" } else { "a new release: ${text_of(next.line, "reason")}" }
+    Outcome {
+        answer: "${text_of(shipped.line, "state")}, then exit ${back.code} $state${if reason.is_empty() { "" } else { " ($reason)" }}; live: ${after.live_text(commit)}; $then"
+        against: after.contradicts(state, x, seen)
+    }
+}
+
+@derive(std.Json)
+priv struct Beside {
+    mix: str
+    /// What v1.3.14 answers, and what this version answers if that is something else.
+    old: str
+    @std.Json(omit_empty: true) new: str = ""
+    /// A name in `beside-why.json`.
+    @std.Json(omit_empty: true) why: str = ""
+}
+
+priv fn Mix.played(x: Mix, m: Machine, at: u64, program: Vec<str>) -> (str, str) needs { Outside } {
+    let done: Option<Outcome> = try { x.play(m, at, program)? }
+    if done is .Some(o) { (o.answer.clone(), o.against.clone()) } else { ("it broke", "") }
+}
+
+/// Plays every mixture. What comes back is in the order of [[mixes]].
+priv fn play_beside(program: Vec<str>, m: Machine, picked: Vec<(str, Mix)>) -> Vec<(str, str)> needs { Outside, std.tasks.Tasks } {
+    in_order(std.tasks.run_workers(64, { w => [picked[i].1.played(m, i, program) for i in 0..picked.len() if i % 64 == w] }))
+}
+
+pub fn beside(program: Vec<str>, m: Machine, cases: Cases) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let kept: Map<str, Beside> = Map.new()
+    for l in std.sys.Fs.read_text(BESIDE)?.lines() { if !l.is_empty() { let b = std.json.decode<Beside>(l)?; let _ = kept.insert(b.mix.clone(), b) } }
+    let whys = std.json.decode<Map<str, str>>(std.sys.Fs.read_text(REASONS)?)?
+    let ours = is_ours(program, m)
+    let all = mixes()
+    let picked = [x.clone() for x in all if cases.has(x.0)]
+    let wrong: u64 = 0
+    let answers = play_beside(program, m, picked)
+    for i in 0..picked.len() {
+        let name = picked[i].0.clone()
+        let want = kept.get(name) ?? Beside { mix: name.clone(), old: "nobody wrote it down" }
+        let expected = if ours && !want.new.is_empty() { want.new.clone() } else { want.old.clone() }
+        let unexplained = !want.new.is_empty() && !whys.contains(want.why)
+        if answers[i].0 == expected && !unexplained && (!ours || answers[i].1.is_empty()) { continue }
+        wrong += 1
+        std.sys.Stdio.write_out("WRONG $name\n    wanted $expected\n    got    ${answers[i].0}${if ours && !answers[i].1.is_empty() { "\n    but ${answers[i].1}" } else { "" }}${if unexplained { "\n    and nobody says why it differs from v1.3.14" } else { "" }}\n")?
+    }
+    let t = Tally { suite: .Beside, cases: cases.clone(), played: picked.len(), all: if kept.len() == all.len() { all.len() } else { 0 }, wrong }
+    std.sys.Stdio.write_out("${t.line()}\n")?
+    t.code()
+}
+
+@derive(std.Json) priv struct Played { mix: str, answer: str, against: str }
+
+/// `trial record-beside OUT PROGRAM...`: writes down what a program answers to each, one line for each mixture.
+pub fn record_beside(out: str, program: Vec<str>, m: Machine) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
+    let all = mixes()
+    let answers = play_beside(program, m, all)
+    std.sys.write_text(out, "${std.text.join([std.json.encode(Played { mix: all[i].0.clone(), answer: answers[i].0.clone(), against: answers[i].1.clone() }) for i in 0..all.len()], "\n")}\n")?
+    0
+}
+
+test "every mixture has a name of its own, what v1.3.14 answers, and a reason for each difference" {
+    provide { std.sys.SystemFs } {
+        let kept = [std.json.decode<Beside>(l)? for l in std.sys.Fs.read_text(BESIDE)?.lines() if !l.is_empty()]
+        let whys = std.json.decode<Map<str, str>>(std.sys.Fs.read_text(REASONS)?)?
+        let all = mixes()
+        assert kept.len() == all.len()
+        let used: Set<str> = Set.new()
+        for i in 0..all.len() {
+            assert kept[i].mix == all[i].0 && kept[i].new.is_empty() == kept[i].why.is_empty() && kept[i].new != kept[i].old
+            if !kept[i].why.is_empty() { assert whys.contains(kept[i].why); let _ = used.insert(kept[i].why.clone()) }
+        }
+        // A reason that explains nothing any more is taken out.
+        assert used.len() == whys.len()
+    }
+}

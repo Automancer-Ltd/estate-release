@@ -1,0 +1,184 @@
+/// Whose is what is live? A release only ever undoes what it did itself, so every word about the world after
+/// a write, and every permission for a rollback, is read off here, service by service.
+///
+/// Four things are known of a service, each from one source: what was live before (the rollback point), what
+/// this release put there (its upload's own answer), what a rollback was about to take away (what `read_live`
+/// showed right before its write), and what is live now. [[whose]] and [[left_of]] compare them, by commit
+/// and by deployment, and know nothing else.
+namespace release
+
+/// What this release put at one service.
+pub struct Ours {
+    /// The deployment that the upload's answer names.
+    pub named: Option<str> = .None
+    /// The upload went out and gave no answer. Then a new deployment of the released commit is taken to be its
+    /// own. That is a conclusion and not an answer.
+    pub unsaid: bool = false
+}
+
+/// Everything there is to know about one service. Nothing for a service that is not there.
+pub struct Compared {
+    pub commit: str
+    pub before: Option<Service>
+    pub ours: Ours
+    pub going: Option<Service>
+    pub now: Option<Service>
+}
+
+/// Whose the version is that is live now.
+@derive(Copy, Eq, Hash, Show)
+pub enum Whose {
+    /// Nothing is live.
+    Nobody
+    /// The very deployment from before the release.
+    Before
+    /// The same, and the upload's answer names it too: the provider has one name for all deployments.
+    BeforeAndOurs
+    /// Another deployment of the commit from before.
+    Again
+    Ours
+    /// The released commit, after an upload that gave no answer.
+    Concluded
+    Somebody
+}
+
+priv fn Service.is(s: Service, other: Option<Service>) -> bool { other is .Some(o) && o.commit == s.commit && o.deployment == s.deployment }
+
+pub fn whose(f: Compared) -> Whose {
+    let .Some(now) = f.now else { return .Nobody }
+    let named = now.commit == f.commit && f.ours.named == .Some(now.deployment.clone())
+    if now.is(f.before) { return if named { .BeforeAndOurs } else { .Before } }
+    if named { return .Ours }
+    if now.commit == f.commit && f.ours.unsaid { return .Concluded }
+    if f.before is .Some(old) && old.commit == now.commit { .Again } else { .Somebody }
+}
+
+/// Whether a rollback may take away what is live. `began` once it has written: then a new deployment of the
+/// old commit may be its own doing.
+pub fn may_go(w: Whose, began: bool) -> bool { match w { .Somebody => false, .Again => began, _ => true } }
+
+/// What is left of a release at one service once its rollback says that it is done.
+@derive(Copy, Eq, Hash, Show)
+pub enum Left {
+    /// It is as before, or nothing of this release was ever there.
+    Nothing
+    /// The old commit is back as a deployment that nobody has seen.
+    Redeployed
+    /// The one name for all deployments is there, so nobody can tell.
+    Unclear
+    /// What had to go is still live.
+    Still
+    /// What was there before is gone.
+    Missing
+    /// Somebody else has deployed where this release had.
+    Replaced
+}
+
+pub fn left_of(f: Compared) -> Left {
+    let was_ours = f.ours.named is .Some(_) || f.ours.unsaid || f.going is .Some(_)
+    let w = whose(f)
+    if f.now is .Some(now) && now.is(f.going) && !(w is .Before | .BeforeAndOurs) { return .Still }
+    match w {
+        .Nobody => if f.before is .Some(_) { .Missing } else { .Nothing },
+        .Before => .Nothing,
+        .BeforeAndOurs => .Unclear,
+        .Ours => .Still,
+        // For a change of settings only, a new deployment of the one commit may be the old settings again. What had
+        // to go was seen before the write, and is not there any more.
+        .Concluded => if f.before is .Some(old) && old.commit == f.commit && f.going is .Some(_) { .Redeployed } else { .Still },
+        .Again => if was_ours { .Redeployed } else { .Nothing },
+        // Where this release never was, others may deploy as they like.
+        .Somebody => if was_ours && f.before is .Some(_) { .Replaced } else { .Nothing },
+    }
+}
+
+// Reading the four off a release
+
+/// What the upload of this release put there, by its own answer: the one that `check` confirmed, or the one
+/// that its last `do` gave. An answer that names deployments names all of them.
+pub fn Record.ours(r: Record, name: str) -> Ours {
+    if r.context.upload is .Some(up) { return Ours { named: up.deployments.lookup(name) } }
+    let .Some(issue) = r.issue(.Upload) else { return Ours {} }
+    let said: Option<Deployments> = Reply { done: true, pending: .None, evidence: issue.evidence.clone() }.deployments()
+    if said is .Some(up) && up.deployments.len() > 0 {
+        // An earlier call may have made another one.
+        Ours { named: up.deployments.lookup(name), unsaid: issue.count > 1 && !up.deployments.contains(name) }
+    } else { Ours { unsaid: true } }
+}
+
+/// What is known of a service when `live` is live.
+pub fn Record.facts_of(r: Record, name: str, live: Live) -> Compared {
+    Compared {
+        commit: r.commit.clone(), ours: r.ours(name), now: live.services.lookup(name)
+        before: if r.context.rollback_point is .Some(point) { point.services.lookup(name) } else { .None }
+        going: if r.context.taking_away is .Some(going) { going.services.lookup(name) } else { .None }
+    }
+}
+
+/// Every service that was live before, that this release or its rollback touched, or that is live now.
+pub fn Record.all_services(r: Record, live: Live) -> Vec<str> {
+    let names: Set<str> = Set.new()
+    for name in live.services.keys_view() { let _ = names.insert(name.clone()) }
+    for known in [r.context.rollback_point.clone(), r.context.taking_away.clone()] {
+        if known is .Some(l) { for name in l.services.keys_view() { let _ = names.insert(name.clone()) } }
+    }
+    let all = [n.clone() for n in names.items_view()]
+    all.sort()
+    all
+}
+
+/// A service that is live and that a rollback of this release may not take away.
+pub fn Record.foreign_in(r: Record, live: Live) -> Vec<(str, Service)> {
+    let foreign: Vec<(str, Service)> = []
+    for name in r.all_services(live) {
+        if live.services.lookup(name) is .Some(now) && !may_go(whose(r.facts_of(name, live)), r.has_issued(.Rollback)) { foreign.push((name.clone(), now)) }
+    }
+    foreign
+}
+
+/// What a rollback that writes now would take away, to be known again afterwards. What was noted before an
+/// earlier write stays, unless something else has to go now.
+pub fn Record.to_take(r: Record, live: Live) -> Live {
+    let going: Live = r.context.taking_away.clone() ?? Live { services: Map.new() }
+    for name in r.all_services(live) {
+        let stays = match whose(r.facts_of(name, live)) { .Nobody | .Before | .BeforeAndOurs => true, .Again => r.has_issued(.Rollback), _ => false }
+        if !stays && live.services.lookup(name) is .Some(now) { let _ = going.services.insert(name.clone(), now) }
+    }
+    going
+}
+
+/// What is live after a rollback.
+pub enum Returned {
+    /// Everything that this release did is undone. `notes` says what nobody can know from that.
+    Back { notes: Vec<str> }
+    /// It is not, at these services: each with what is live there, or `missing`.
+    Not { services: Vec<str> }
+    /// Nothing of this release is live any more, and at these somebody else has deployed since.
+    Replaced { services: Vec<(str, Service)> }
+}
+
+/// Reads off what is live whether the release was taken back.
+pub fn Record.taken_back(r: Record, live: Live) -> Returned {
+    let notes: Vec<str> = []
+    let not: Vec<str> = []
+    let replaced: Vec<(str, Service)> = []
+    for name in r.all_services(live) {
+        let f = r.facts_of(name, live)
+        let left = left_of(f)
+        if left is .Missing { not.push("$name=missing") }
+        let .Some(now) = f.now else { continue }
+        match left {
+            .Still => not.push("$name=${now.commit} (${now.deployment})"),
+            .Replaced => replaced.push((name.clone(), now)),
+            .Unclear => notes.push("$name runs ${now.deployment}, which read_live names for the time before this release and after it. So nobody can tell from it whether anything was taken back"),
+            .Redeployed => notes.push(if now.commit != r.commit { "$name is back at its commit, as a new deployment: ${now.deployment}" } else {
+                "$name runs ${now.deployment}, which is not what was live before (${if f.before is .Some(old) { old.deployment.clone() } else { "nothing" }}). It is the same commit, so nobody can tell from read_live whether it has the settings from before"
+            }),
+            _ => (),
+        }
+    }
+    if !not.is_empty() { .Not { services: not } } else if !replaced.is_empty() { .Replaced { services: replaced } } else { .Back { notes } }
+}
+
+/// Services as a reason names them: `SERVICE=COMMIT (DEPLOYMENT)`.
+pub fn name_all(services: Vec<(str, Service)>) -> str { std.text.join(["${s.0}=${s.1.commit} (${s.1.deployment})" for s in services], ", ") }

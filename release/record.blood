@@ -219,6 +219,8 @@ pub struct Context {
     @std.Json(omit_empty: true) pub preflight_rollback: Option<bool> = .None
     @std.Json(omit_empty: true) pub notifications: Option<Map<str, Sent>> = .None
     @std.Json(omit_empty: true) pub rollback_point: Option<Live> = .None
+    /// What a rollback saw right before its write and was about to take away. The Node version drops it.
+    @std.Json(omit_empty: true) pub taking_away: Option<Live> = .None
     @std.Json(omit_empty: true) pub do_issued: Option<Issues> = .None
     @std.Json(omit_empty: true) pub migrate: Option<Migrations> = .None
     @std.Json(omit_empty: true) pub upload: Option<Deployments> = .None

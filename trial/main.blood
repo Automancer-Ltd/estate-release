@@ -3,8 +3,11 @@
 /// where `contract/meant.json` says that a difference is meant.
 /// `trial kill PROGRAM... [-- OTHER...]`: real kills at every stage, carried on by the same
 /// program or by the other one.
+/// `trial beside PROGRAM...`: what a rollback says and does beside v1.3.14, in every mixture. `trial
+/// record-beside OUT PROGRAM...` writes the answers of a program down.
 /// `trial front PROGRAM...`: the parts that only count when the built program uses them.
-/// `trial quick`: what a pull request runs. The checks, all tests of Blood and one short walk.
+/// `trial quick`: what comes before a merge. The checks, all tests of Blood, one short walk and `trial secrets`,
+/// which looks for credentials in the history.
 /// `trial prove [--old release.mjs] [--mistakes K/N]`: what comes before a release. Builds the program and runs
 /// everything, mixed with an earlier version if there is one, and with share K of N of the planted mistakes.
 /// `--only TEXT` plays the cases with that in their names, and `--pin v1` tries a published version, through
@@ -18,6 +21,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() == 3 && args[0] == "step" { return step(args[1], args[2]) }
+        if args.len() == 3 && args[0] == "market" { return market_step(args[1], args[2]) }
         if args.len() == 3 && args[0] == "later" {
             provide { std.os.Libc } { later(std.num.parse_u64(args[1]) ?? 0, args[2]) }
             return 0
@@ -27,6 +31,12 @@ pub fn main() -> u8 {
             let env = ["${v.0}=${v.1}" for v in std.sys.Env.vars()]
             let at = own_folder() ?? return 1
             let code = prove(size, env, at) ?? 1
+            let _ = try std.sys.Fs.remove_tree(at)
+            return code
+        }
+        if args.len() == 1 && args[0] == "secrets" {
+            let at = own_folder() ?? return 1
+            let code = secrets(at, ["${v.0}=${v.1}" for v in std.sys.Env.vars()]) ?? 1
             let _ = try std.sys.Fs.remove_tree(at)
             return code
         }
@@ -62,6 +72,8 @@ pub fn main() -> u8 {
                 },
                 "pack" => pack(args[1], args.slice(2, args.len()))?,
                 "front" => front(rest, m, cases)?,
+                "beside" => beside(rest, m, cases)?,
+                "record-beside" => record_beside(rest[0], rest.slice(1, rest.len()), m)?,
                 "odd" => record_odd(rest, m)?,
                 "kill" => kill_all(rest, m, cases)?,
                 _ => usage(),
@@ -113,7 +125,7 @@ priv fn taken(mut words: Vec<str>, name: str) -> Option<str> {
 }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: trial quick, or trial prove [--old release.mjs] [--mistakes K/N], or trial check|front|kill [--only TEXT] [--pin REF] PROGRAM... [-- OTHER...], or trial record|record-meant|odd PROGRAM..., or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
+    std.sys.Stdio.eprintln("usage: trial quick, or trial secrets, or trial prove [--old release.mjs] [--mistakes K/N], or trial check|front|kill|beside [--only TEXT] [--pin REF] PROGRAM... [-- OTHER...], or trial record|record-meant|odd PROGRAM..., or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
     2
 }
 

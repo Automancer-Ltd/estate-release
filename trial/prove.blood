@@ -1,7 +1,7 @@
 /// What a change is tried with, in two sizes.
 ///
-/// `trial quick`, for each pull request: the checks and all tests of Blood, and a short walk through the
-/// built program. `trial prove`, before a release: that and every trial there is. With `--old` it is mixed
+/// `trial quick`, before a merge: the checks and all tests of Blood, a short walk through the built program,
+/// and a look for credentials in the history. `trial prove`, before a release: that and every trial there is. With `--old` it is mixed
 /// with an earlier version, and with `--mistakes` every planted mistake has to be noticed.
 namespace trial
 
@@ -101,7 +101,7 @@ pub enum Size {
     Whole { old: str, mistakes: Option<Share> }
 }
 
-/// What a pull request walks through, by its scenario's name: a release that goes live, `status` and `verify`.
+/// What the quick proof walks through, by its scenario's name: a release that goes live, `status` and `verify`.
 priv const WALK: str = "ship, status and verify"
 
 /// What is tried of a program that is built, in lanes that run at the same time.
@@ -110,12 +110,12 @@ priv fn lanes_of(size: Size, me: str, program: str, blood_env: Vec<str>, env: Ve
     let lanes: Vec<Vec<Task>> = [[
         Task { name: "check", program: "blood", args: ["check"], env: blood_env.clone() }, Task { name: "lint", program: "blood", args: ["lint"], env: blood_env.clone() }
         Task { name: "tests", program: "blood", args: ["test"], env: blood_env.clone(), proves: .Some(.Tests) }
-    ]]
+    ], [Task { name: "secrets", program: me.clone(), args: ["secrets"], env: env.clone() }]]
     match size {
         .Quick => lanes.push([Task { name: "a short walk", program: me.clone(), args: ["check", "--only", WALK, program.clone()], env: env.clone() }]),
         .Whole { old, .. } => {
-            for suite in [Suite.Scenarios, .Front, .Kills] {
-                let verb = match suite { .Scenarios => "check", .Front => "front", _ => "kill" }
+            for suite in [Suite.Scenarios, .Front, .Kills, .Beside] {
+                let verb = match suite { .Scenarios => "check", .Front => "front", .Beside => "beside", _ => "kill" }
                 lanes.push([Task { name: suite.name(), program: me.clone(), args: [verb, program.clone()], env: env.clone(), proves: .Some(suite) }])
             }
             if !old.is_empty() {
@@ -135,13 +135,13 @@ priv fn all_of(lanes: Vec<Vec<Task>>) -> Vec<Task> {
     all
 }
 
-test "a pull request runs all tests and one walk, and a whole proof every suite and both mixtures" {
+test "before a merge there are all tests and one walk, and a whole proof every suite and both mixtures" {
     let quick = all_of(lanes_of(.Quick, "me", "/p", [], []))
-    assert [std.text.join(t.args, " ") for t in quick] == ["check", "lint", "test", "check --only $WALK /p"]
+    assert [std.text.join(t.args, " ") for t in quick] == ["check", "lint", "test", "secrets", "check --only $WALK /p"]
     let whole = all_of(lanes_of(.Whole { old: "/o", mistakes: .None }, "me", "/p", [], []))
-    assert [std.text.join(t.args, " ") for t in whole] == ["check", "lint", "test", "check /p", "front /p", "kill /p", "kill /p -- node /o", "kill node /o -- /p"]
-    // Only the checks may end without saying that they were whole.
-    assert [t.name.clone() for t in whole if t.proves is .None] == ["check", "lint"]
+    assert [std.text.join(t.args, " ") for t in whole] == ["check", "lint", "test", "secrets", "check /p", "front /p", "kill /p", "beside /p", "kill /p -- node /o", "kill node /o -- /p"]
+    // Only the checks may end without saying that they were whole. The scan says how much it read.
+    assert [t.name.clone() for t in whole if t.proves is .None] == ["check", "lint", "secrets"]
 }
 
 test "what a task fails at stops the ones after it" {
@@ -184,7 +184,7 @@ pub fn prove(size: Size, env: Vec<str>, at: str) -> u8 needs { Outside, std.task
         left_out.push("the action, which only GitHub can run")
         if old.is_empty() { left_out.push("a release that another version carries on (--old)") }
         if mistakes is .None { left_out.push("the planted mistakes (--mistakes)") }
-    } else { left_out.push("every scenario but one, the front trials, the kills and the optimised build, which `trial prove` runs") }
+    } else { left_out.push("every scenario but one, the front trials, the kills, the comparison with v1.3.14 and the optimised build, which `trial prove` runs") }
     std.sys.Stdio.write_out("not tried here: ${std.text.join(left_out, "; ")}\n")?
     std.sys.Stdio.write_out("${if !ok { "NOT PROVED" } else if quick { "good enough to merge" } else { "proved" }} in ${seconds_since(from)}\n")?
     if ok { 0 } else { 1 }
