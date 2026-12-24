@@ -338,9 +338,14 @@ on stdin, followed by a newline.
   out as `\n`, and a long number that was rounded or written with an exponent.
   One field taken out of such a document is not recognised: list that field's
   value in its own variable. Both standard and URL-safe Base64 work,
-  with or without padding. If an HTTP Basic credential contains a listed
-  value, the machine masks the whole encoded username and password. It
-  also checks these forms inside URL query parameters. When it removes
+  with or without padding, also when the value stood inside
+  "user:value" at any byte offset and when it was escaped (JSON, URL)
+  before encoding. Whatever follows "Authorization:" is hidden as a
+  credential in its own right, listed or not. If an HTTP Basic credential
+  contains a listed value, the machine masks the whole encoded username
+  and password. It also checks these forms inside URL query parameters.
+  Output from a detached worker and its launcher passes through the same
+  removal before it reaches the run log. When it removes
   a value from stdout it names the variable on stderr. Values shorter than
   8 characters and the standard variables above are left alone. Later steps
   receive the redacted evidence, so read a credential from the environment,

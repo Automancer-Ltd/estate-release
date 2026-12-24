@@ -14,7 +14,8 @@ import {
   type ReleaseConfig,
 } from "./contract.ts"
 import { driveRelease, hasIssuedWrite, moveRelease, runReleaseStep } from "./machine.ts"
-import { notifyRelease, readLiveNow, Refusal } from "./steps.ts"
+import { listedSecretValues, notifyRelease, readLiveNow, Refusal } from "./steps.ts"
+import { lineRedactor, secretsFrom } from "./redact.ts"
 import { Busy, fileStore, Stale, withLocalLock, type ReleaseStore } from "./store.ts"
 
 const Commands = Schema.Literals(["plan", "rehearse", "ship", "status", "resume", "rollback", "verify", "supersede"])
@@ -234,13 +235,48 @@ const ChildStarted = Schema.Struct({ started: Schema.Literal(true) })
 
 // The child runs apart from this process. `launcher` is the project's own way to
 // start it somewhere that outlives the caller; it must exec the command it is given.
+// Its stdout and stderr reach the log through a relay process of this same CLI
+// (`--redact-relay`), which removes listed credentials line by line, so what
+// the child and its detach hook print cannot carry a credential into the log.
+// Where a relay cannot be started, the log file is used directly, as before.
 async function spawnLogged(
   path: string, cwd: string, directory: string, argv: string[], launcher?: string, expect: "reply" | "started" = "started",
+  secretValues?: Record<string, string>,
 ): Promise<typeof WorkerReply.Type | undefined> {
   const log = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600)
   try {
     await log.chmod(0o600)
     const command = [process.execPath, fileURLToPath(import.meta.url), ...argv]
+    // Start the relay first; the child then writes its output to the relay's
+    // stdin pipe. The parent's copy of that pipe is closed once the child is
+    // spawned, so the relay sees the child's end of stream and the log is
+    // complete before this function returns a finished reply.
+    let relayDone: Promise<void> | undefined
+    let relayStdin: { destroy(): void } | undefined
+    let outFd = log.fd
+    if (secretValues && Object.keys(secretValues).length > 0) {
+      try {
+        const relay = spawn(process.execPath, [fileURLToPath(import.meta.url), "--redact-relay"], {
+          cwd,
+          env: { ...process.env, ESTATE_RELEASE_RELAY_SECRETS: JSON.stringify(secretValues) },
+          detached: true,
+          stdio: ["pipe", log.fd, log.fd],
+        })
+        relay.unref()
+        relayDone = new Promise<void>(ready => relay.once("close", () => ready()))
+        await new Promise<void>((ready, reject) => {
+          relay.once("spawn", ready)
+          relay.once("error", reject)
+        })
+        const writeFd = (relay.stdin as unknown as { _handle?: { fd?: number } } | null)?._handle?.fd
+        if (typeof writeFd !== "number") throw Error("relay pipe unavailable")
+        outFd = writeFd
+        relayStdin = relay.stdin as unknown as { destroy(): void }
+      } catch {
+        relayDone = undefined
+        outFd = log.fd
+      }
+    }
     const start = async (via?: string) => {
       const [file, ...rest] = via ? [resolve(cwd, via), ...command] : command
       const child = spawn(file ?? process.execPath, rest, {
@@ -250,7 +286,7 @@ async function spawnLogged(
           ESTATE_RELEASE_CHILD_ACK: expect,
         },
         detached: true,
-        stdio: ["ignore", log.fd, log.fd, "ipc"],
+        stdio: ["ignore", outFd, outFd, "ipc"],
       })
       await new Promise<void>((ready, reject) => {
         child.once("spawn", () => { child.unref(); ready() })
@@ -270,15 +306,27 @@ async function spawnLogged(
         })
       })
     }
-    if (!launcher) return await start()
-    try {
-      return await start(launcher)
-    } catch (error) {
-      // A release worker may already hold the release, so only a read-only child starts again.
-      if (expect === "reply") throw error
-      process.stderr.write(`release: ${launcher} did not start the child; starting it here\n`)
-      return await start()
+    let result: typeof WorkerReply.Type | undefined
+    if (!launcher) {
+      result = await start()
+    } else {
+      try {
+        result = await start(launcher)
+      } catch (error) {
+        // A release worker may already hold the release, so only a read-only child starts again.
+        if (expect === "reply") throw error
+        process.stderr.write(`release: ${launcher} did not start the child; starting it here\n`)
+        result = await start()
+      }
     }
+    // The child's output ends when it exits; close the parent's copy of the
+    // relay pipe so the relay finishes the last line and the log is complete.
+    // A "started" child keeps running detached, so only a finished reply waits.
+    if (relayDone && outFd !== log.fd) {
+      try { relayStdin?.destroy() } catch { /* already closed */ }
+      if (expect === "reply") await Promise.race([relayDone, delay(5000)])
+    }
+    return result
   } finally {
     await log.close()
   }
@@ -442,7 +490,7 @@ async function runRelease(s: Session, target: Target): Promise<Outcome> {
     const path = resolve(s.directory, `${latest.id}.run.log`)
     const reply = await spawnLogged(path, s.cwd, s.directory, [
       "--release-worker", latest.id, String(latest.seq), ...s.argv.filter(arg => arg !== "--detach"),
-    ], config.detach, "reply")
+    ], config.detach, "reply", listedSecretValues(config))
     if (!reply) throw Error("Missing detached release result")
     return reply
   }
@@ -458,7 +506,7 @@ async function runRelease(s: Session, target: Target): Promise<Outcome> {
   }
   if (!s.github && final.state === "live" && (command === "ship" || command === "resume")) {
     const verifyLog = resolve(s.directory, `${final.id}.verify.log`)
-    await spawnLogged(verifyLog, s.cwd, s.directory, ["verify", final.id], config.detach)
+    await spawnLogged(verifyLog, s.cwd, s.directory, ["verify", final.id], config.detach, "started", listedSecretValues(config))
     result = { ...result, verifyLog }
   }
   return { code, result }
@@ -713,6 +761,18 @@ async function failureOutcome(s: Session, error: unknown): Promise<Outcome> {
 async function main() {
   const invokedAt = new Date().toISOString()
   const argv = process.argv.slice(2)
+  // Relay mode: copy stdin to stdout with listed credentials removed, line by
+  // line. spawnLogged starts this for a detached child's log.
+  if (argv[0] === "--redact-relay") {
+    let values: Record<string, string> = {}
+    try { values = JSON.parse(process.env.ESTATE_RELEASE_RELAY_SECRETS ?? "{}") as Record<string, string> } catch { values = {} }
+    const secrets = secretsFrom(values, Object.keys(values))
+    const relay = lineRedactor(secrets, text => { process.stdout.write(text) })
+    process.stdin.setEncoding("utf8")
+    process.stdin.on("data", chunk => relay.push(chunk as string))
+    await new Promise<void>(ready => process.stdin.on("end", () => { relay.flush(); ready() }))
+    return
+  }
   const worker = process.send && argv[0] === "--release-worker" ? argv.splice(0, 3) : undefined
   const log = process.env.ESTATE_RELEASE_CHILD_LOG ?? null
   if (process.send && process.env.ESTATE_RELEASE_CHILD_ACK === "started") {

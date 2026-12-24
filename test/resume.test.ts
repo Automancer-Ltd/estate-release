@@ -898,6 +898,52 @@ test("stderr masks split Basic credentials and padding without hiding unrelated 
   }
 })
 
+test("Base64 forms at every offset, escaped first, and Authorization headers stay hidden", () => {
+  const value = "fake >>>? dummy!!"
+  const secrets = secretsFrom({ TOKEN: value }, ["TOKEN"])
+  const encode = (text: string) => Buffer.from(text).toString("base64")
+  const jsonEscaped = JSON.stringify(value).slice(1, -1)
+  const urlForm = new URLSearchParams({ v: value }).toString().slice("v=".length)
+  const uriForm = encodeURIComponent(value)
+  // Each form alone, and inside "user:<value>" at each byte offset ("", "a:",
+  // "aa:", "aaa:" and a named user), stands for the value and must not survive.
+  const spellings = [value, jsonEscaped, urlForm, uriForm]
+  for (const spelling of spellings) {
+    for (const prefix of ["", "a:", "aa:", "aaa:", "test-user:"]) {
+      const cleaned = redactOutput(encode(prefix + spelling), secrets).text
+      assert.ok(!cleaned.includes(encode(spelling)), `${JSON.stringify(prefix)} ${JSON.stringify(spelling)}: ${cleaned}`)
+      assert.ok(!cleaned.includes(spelling), `${JSON.stringify(prefix)}: ${cleaned}`)
+    }
+  }
+  // No window of the encoding at any offset decodes back to six or more
+  // characters of the value.
+  const windows = (text: string) => Array.from({ length: text.length - 7 }, (_, at) => text.slice(at, at + 8))
+  for (const prefix of ["", "a:", "aa:", "aaa:", "test-user:"]) {
+    const cleaned = redactOutput(encode(prefix + value), secrets).text.replaceAll("[redacted]", "")
+    for (const window of windows(encode(prefix + value))) {
+      if (!cleaned.includes(window)) continue
+      const decoded = Buffer.from(window, "base64").toString("utf8")
+      assert.ok(!decoded.includes(value.slice(0, 6)), `${prefix} window ${window}`)
+    }
+  }
+  // Whatever follows Authorization: is hidden, listed credential or not,
+  // as curl -v prints it and as a JSON key carries it.
+  const headers: Array<[string, string]> = [
+    [`Authorization: Basic ${encode("test-user:" + value)}`, "Authorization: Basic [redacted]"],
+    [`> Authorization: Bearer ${value}`, `> Authorization: [redacted]`],
+    [`Authorization: Bearer totally-unlisted-token-value`, "Authorization: [redacted]"],
+    [`authorization: basic ${encode("someone:unlisted-password")}`, "authorization: [redacted]"],
+    [`{"authorization":"Bearer abcdefghijklmnop"}`, `{"authorization":"[redacted]"}`],
+  ]
+  for (const [input, expected] of headers) {
+    assert.equal(redactOutput(input, secrets).text, expected, input)
+  }
+  // An empty or already hidden Authorization value is left alone.
+  for (const untouched of ["Authorization:", "Authorization: [redacted]", "Authorization: Basic [redacted]"]) {
+    assert.equal(redactOutput(untouched, secrets).text, untouched, untouched)
+  }
+})
+
 async function readUploadIssue(app: Awaited<ReturnType<typeof project>>, id: string) {
   const issue = (await app.store.read(id))?.context.doIssued?.upload
   assert.ok(issue && typeof issue === "object")
@@ -1067,6 +1113,39 @@ test("detached ship survives the original process group and status waits for pro
     if (parent.exitCode === null && parent.signalCode === null) process.kill(-parent.pid, "SIGKILL")
     await closed
   }
+})
+
+test("a detach launcher cannot print a listed credential or a header into the log", async t => {
+  const app = await project(t, "fleet")
+  const token = "fake >>>? dummy!!"
+  app.env.FIXTURE_STEP_TOKEN = token
+  // The launcher prints a raw token, a curl -v style header and a Base64 form
+  // of user:token before exec'ing the worker, as a careless hook might.
+  const header = "dGVzdC11c2VyOmZha2UgPj4+PyBkdW1teSEh"
+  await writeFile(join(app.cwd, "detach"), `#!/bin/sh
+printf '%s\\n' "hook token=${token}"
+printf '%s\\n' "> Authorization: Basic ${header}"
+printf '%s\\n' "hook done"
+exec "$@"
+`, { mode: 0o700 })
+  await app.configure({ detach: "detach", pass_env: ["FIXTURE_STEP_TOKEN"] })
+  const started = verdict(app.run("ship", "--detach"), 0, "started")
+  assert.ok(started.release)
+  assert.ok(started.log)
+  const settled = output(app.run("status", started.release, "--wait", "10").stdout ?? "")
+  assert.ok(settled.state === "live" || settled.state === "verified", settled.state)
+  const log = join(app.cwd, ".release-records", `${started.release}.run.log`)
+  let text = ""
+  for (let i = 0; i < 100; i++) {
+    text = await readFile(log, "utf8").catch(() => "")
+    if (text.includes("hook done") && text.includes('"state":"live"')) break
+    await delay(50)
+  }
+  assert.ok(text.includes("hook token=[redacted]"), text)
+  assert.ok(text.includes("Authorization: Basic [redacted]"), text)
+  assert.ok(!text.includes(token), text)
+  assert.ok(!text.includes(header), text)
+  assert.ok(!text.includes("ZmFrZSA"), text)
 })
 
 test("a configured launcher starts the after-live checks and the detached worker", async t => {

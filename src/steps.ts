@@ -149,6 +149,13 @@ const fleetEnv = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR"
 // can name a helper, so it is redacted like a listed value rather than passed as run metadata.
 const fleetListedEnv = ["GIT_CONFIG_PARAMETERS"]
 
+// The listed credential values a detached log must hide, by name. The same
+// names stepEnvironment treats as secrets, without the rest of the step env.
+export function listedSecretValues(config: Config): Record<string, string> {
+  const { env, secrets } = stepEnvironment(config)
+  return Object.fromEntries(secrets.map(secret => [secret.name, env[secret.name] ?? secret.value]))
+}
+
 function stepEnvironment(config: Config): StepEnvironment {
   // Project-listed variables carry credentials; the standard ones are run metadata.
   const listed = [...(config.pass_env ?? [])]
