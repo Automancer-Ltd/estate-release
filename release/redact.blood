@@ -11,7 +11,7 @@ priv const LONGEST_LINE: u64 = 65_536
 priv struct Secret {
     name: str
     value: str
-    /// Every way the value may be written, longest first.
+    /// Every way the value may be written.
     forms: Vec<str>
 }
 
@@ -43,7 +43,6 @@ priv fn Secret.of(name: str, value: str) -> Secret {
         // A link can carry an already encoded value in a query.
         for f in [form.clone(), percent(form, false)] { if !forms.contains(f) { forms.push(f.clone()) } }
     }
-    forms.sort_by { a, b => b.len().cmp(a.len()) }
     Secret { name: name.clone(), value: value.clone(), forms }
 }
 

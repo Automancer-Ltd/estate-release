@@ -11,6 +11,15 @@ priv layer Provenance.Forged: Provenance { fn is_ours(_path: str, _tag: str) -> 
 
 priv fn route(path: str, body: str) -> http.StubRoute { http.StubRoute.text(.Get, .Exact { path: "/$REPOSITORY$path" }, 200, body) }
 
+/// A GitHub that also has `more`, asked first.
+priv fn github_with(more: Vec<http.StubRoute>) -> http.ClientStubConfig {
+    let c = github()
+    let all = more.clone()
+    for r in c.routes { all.push(r.clone()) }
+    c.routes = all
+    c
+}
+
 priv fn github() -> http.ClientStubConfig {
     let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("node program")))
     let c = http.ClientStubConfig.empty()
@@ -66,5 +75,168 @@ test "offline, a moving pin runs what it last stood for, and refuses if it never
         std.sys.write_text("/home/.cache/estate-release/v1.9.0/release", "program")?
         std.sys.write_text("/home/.cache/estate-release/v1.9.0/release.sha256", std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("program"))))?
         assert chosen("v1") == "/home/.cache/estate-release/v1.9.0/release plan"
+    }
+}
+
+const KEPT: str = "/home/.cache/estate-release"
+
+test "a bridge that does not match its published hash is refused, and so is one without a hash" {
+    for sums in ["${std.text.repeat("0", 64)}  release.mjs", "", "${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("node program")))}  other.mjs"] {
+        provide { Machine, http.Client.Stub(github_with([route("/releases/download/v1.3.5/SHA256SUMS", sums)])), Provenance.Ours } {
+            assert chosen("v1.3.5") == "release-hash-mismatch"
+            assert !std.sys.Fs.exists("$KEPT/v1.3.5/release.mjs")?
+        }
+    }
+    let gone = http.StubRoute.text(.Get, .Exact { path: "/$REPOSITORY/releases/download/v1.3.5/SHA256SUMS" }, 404, "")
+    provide { Machine, http.Client.Stub(github_with([gone])), Provenance.Ours } { assert chosen("v1.3.5") == "release-assets-unavailable" }
+}
+
+test "an old release without an attestation is known by its tag and hash together" {
+    for u in UNATTESTED {
+        assert is_unattested(u.0, u.1) && !is_unattested(u.0, std.text.repeat("0", 64)) && !is_unattested("v1.3.5", u.1)
+    }
+    let sums = "${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("forged")))}  release.mjs"
+    provide { Machine, http.Client.Stub(github_with([route("/releases/download/v0.1.0/release.mjs", "forged"), route("/releases/download/v0.1.0/SHA256SUMS", sums)])), Provenance.Forged } {
+        assert chosen("v0.1.0") == "release-provenance-unverified"
+        // Not even under a passing name.
+        assert (std.sys.Fs.list("$KEPT/v0.1.0") ?? []).len() == 0
+    }
+}
+
+test "what is kept is not fetched again, and a new version is not trusted because an old one was" {
+    provide { Machine, http.Client.Stub(github()), Provenance.Ours } {
+        for pin in ["v1.9.0", "v1.3.5"] {
+            let first = chosen(pin)
+            let asked = http.ClientStubCtrl.request_count()
+            assert asked > 0 && chosen(pin) == first && http.ClientStubCtrl.request_count() == asked
+        }
+        let _ = chosen("v$VERSION")
+        assert http.ClientStubCtrl.requests().all({ r => !r.url.contains("v$VERSION") })
+    }
+}
+
+test "only a whole commit, v1 or a numbered tag is a pin, and an empty override is none" {
+    provide { Machine, http.Client.Stub(github()), Provenance.Ours } {
+        for pin in ["1111111", "${ONE}1", std.text.repeat("g", 40), std.text.repeat("A", 40)] { assert chosen(pin) == "invalid-machine-ref" }
+        // With no override and no deploy.json there is no pin, and the program itself says what is wrong.
+        assert chosen("") == "stay"
+        std.sys.Env.TestControl.set(CHOSEN, "1")
+        assert chosen("v1.3.5") == "stay" && chosen("nonsense") == "stay"
+    }
+}
+
+test "a pin that moves is noted when it is seen, and a damaged note is not believed" {
+    provide { Machine, http.Client.Stub(github()), Provenance.Ours } {
+        let _ = chosen("v1")
+        assert std.sys.Fs.read_text("$KEPT/v1.tag")? == "v1.9.0"
+        http.ClientStubCtrl.clear_routes()
+        assert chosen("v1") == "$KEPT/v1.9.0/release plan"
+        std.sys.Fs.make_dir_all("$KEPT/elsewhere")?
+        std.sys.write_text("$KEPT/elsewhere/release", "planted")?
+        std.sys.write_text("$KEPT/elsewhere/release.sha256", std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("planted"))))?
+        std.sys.write_text("$KEPT/v1.tag", "elsewhere")?
+        assert chosen("v1") == "release-assets-unavailable"
+    }
+}
+
+test "without Node 24 or a writable cache the command says so" {
+    provide { Machine, http.Client.Stub(github()), Provenance.OursWithoutNode } {
+        assert chosen("v1.3.5") == "node-24-required" && chosen("v1.9.0") == "$KEPT/v1.9.0/release plan"
+    }
+    provide { Machine, http.Client.Stub(github()), Provenance.Ours } {
+        std.sys.Fs.make_dir_all("/home/.cache")?
+        std.sys.write_text(KEPT, "a file where the folder should be")?
+        assert chosen("v1.9.0") == "cache-unavailable"
+    }
+}
+
+priv layer Provenance.OursWithoutNode: Provenance { fn is_ours(_path: str, _tag: str) -> bool { true } fn has_node() -> bool { false } }
+
+priv fn pinned_to(machine: str) -> str {
+    let steps = "\"steps\":{\"identify\":\"a\",\"plan\":\"b\",\"upload\":\"c\",\"read_live\":\"d\",\"verify\":\"e\",\"rollback\":\"f\"}"
+    "{\"machine\":\"$machine\",\"route\":\"r\",\"runs_in\":\"fleet\",\"verify_minutes\":1,$steps}"
+}
+
+test "the pin comes from the environment that the command names, or that its release was made for" {
+    provide { std.sys.SystemFs } {
+        let old = std.json.decode<Record>(std.sys.Fs.read_text("contract/node-records.jsonl")?.lines()[0])?
+        provide { Machine } {
+            std.sys.Fs.make_dir_all("/app/.release-records")?
+            std.sys.write_text("/app/deploy.json", "{\"environments\":{\"one\":${pinned_to("v1.0.1")},\"two\":${pinned_to("v1.0.2")}}}")?
+            old.env = "two"
+            std.sys.write_text("/app/.release-records/${old.id}.json", std.json.encode(old))?
+            assert pin_for(["plan", "--env", "one"], "/app", NOTHING) == .Some("v1.0.1")
+            assert pin_for(["resume", old.id.clone()], "/app", NOTHING) == .Some("v1.0.2")
+            assert pin_for(["plan"], "/app", NOTHING) is .None && pin_for(["launch"], "/app", NOTHING) is .None
+        }
+    }
+}
+
+// The real commands, given to stand-ins that write down what they were given.
+
+/// Puts a script called `name` in `dir`. A shell of its own writes it, so that no program started
+/// meanwhile by another test holds it open.
+priv fn stand_in(dir: str, name: str, script: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("/bin/sh")
+    for a in ["-c", "printf '%s\\n' '#!/bin/sh' \"$$2\" > \"$$1\" && chmod 700 \"$$1\"", "sh", "$dir/$name", script.clone()] { std.sys.arg(mut command, a) }
+    let _ = std.sys.run_bytes(command, 1000)?
+}
+
+priv const WRITE_DOWN: str = "printf '%s\\n' \"$$@\" \"token=$$GH_TOKEN\" \"asks=$$GH_PROMPT_DISABLED\" > \"$$0.said\"\nexit $$(cat \"$$0.code\")"
+
+/// What `gh` was given to check a program with, and whether the program passed.
+priv fn asked_gh(dir: str, code: str) -> (bool, Vec<str>) needs { Provenance, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.write_text("$dir/gh.code", code)?
+    let passed = Provenance.is_ours("/cache/.release-1", "v1.9.0")
+    (passed, [l.clone() for l in std.sys.Fs.read_text("$dir/gh.said")?.lines() if !l.is_empty()])
+}
+
+test "gh is asked for exactly this repository, workflow and tag, built on GitHub's own machines" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("gh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let at = dir.path().clone()
+        stand_in(at, "gh", WRITE_DOWN)?
+        let wanted = [
+            "attestation", "verify", "/cache/.release-1", "--repo", "Automancer-Ltd/estate-release"
+            "--signer-workflow", "Automancer-Ltd/estate-release/.github/workflows/release.yml"
+            "--source-ref", "refs/tags/v1.9.0", "--deny-self-hosted-runners"
+        ]
+        // The token that is meant for it goes before the project's own.
+        for c in [("one", "", "one"), ("one", "two", "two"), ("", "two", "two")] {
+            provide { std.sys.Env.Test, Provenance.Live("$at/gh", "") } {
+                std.sys.Env.TestControl.set("PATH", "/usr/bin:/bin")
+                if !c.0.is_empty() { std.sys.Env.TestControl.set("GH_TOKEN", c.0) }
+                if !c.1.is_empty() { std.sys.Env.TestControl.set("ESTATE_RELEASE_GH_TOKEN", c.1) }
+                assert [v.clone() for v in gh_environment() if v.starts_with("GH_TOKEN=")] == ["GH_TOKEN=${c.2}"]
+                let (passed, said) = asked_gh(at, "0")?
+                assert passed && said.len() == 12
+                for i in 0..10 { assert said[i] == wanted[i] }
+                assert said[10] == "token=${c.2}" && said[11] == "asks=1"
+                assert !asked_gh(at, "1")?.0
+            }
+        }
+    }
+}
+
+test "Node is new enough from version 24, and only if it answers" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("node")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for c in [("v24.0.0", "0", true), ("v26.15.1", "0", true), ("v100.0.0", "0", true), ("v23.11.1", "0", false), ("v9.0.0", "0", false), ("24.0.0", "0", false), ("124.0.0", "0", false), ("", "0", false), ("v24.0.0", "1", false)] {
+            stand_in(dir.path(), "node", "[ \"$$1\" = --version ] && echo '${c.0}'\nexit ${c.1}")?
+            provide { Provenance.Live("", "${dir.path()}/node") } { assert Provenance.has_node() == c.2 }
+        }
+    }
+}
+
+test "what is kept can be run by its owner" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kept")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        keep_file("${dir.path()}/v1.9.0", "release", std.bytes.of_str("#!/bin/sh\necho kept\n"))?
+        let command = std.sys.command("/bin/sh")
+        for a in ["-c", "test -x \"$$1\"", "sh", "${dir.path()}/v1.9.0/release"] { std.sys.arg(mut command, a) }
+        assert std.sys.run_bytes(command, 1000)?.status is .Code { code: 0 }
     }
 }

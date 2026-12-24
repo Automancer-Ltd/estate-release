@@ -69,3 +69,106 @@ test "a long line without an end is passed on in parts, never showing the value"
     out.push(s.finish(r))
     assert !out.contains("secret-value") && std.text.count(out, "[redacted]") == 40
 }
+
+/// Three values and every way each may be written, worked out with JavaScript's own encoders.
+priv const WRITTEN: [(str, [str; 11]); 3] = [
+    ("a+b/c d\"é!'()*~.-_%", [
+        "a+b/c d\"é!'()*~.-_%", "a%2Bb%2Fc%20d%22%C3%A9!'()*~.-_%25", "a+b/c d\\\"é!'()*~.-_%", "a%2Bb%2Fc%20d%5C%22%C3%A9!'()*~.-_%25"
+        "a%2Bb%2Fc+d%22%C3%A9%21%27%28%29*%7E.-_%25", "a%252Bb%252Fc%2Bd%2522%25C3%25A9%2521%2527%2528%2529*%257E.-_%2525"
+        "YStiL2MgZCLDqSEnKCkqfi4tXyU=", "YStiL2MgZCLDqSEnKCkqfi4tXyU%3D", "YStiL2MgZCLDqSEnKCkqfi4tXyU", "", ""
+    ])
+    ("~~~???>>>e", [
+        "~~~???>>>e", "~~~%3F%3F%3F%3E%3E%3Ee", "%7E%7E%7E%3F%3F%3F%3E%3E%3Ee", "%257E%257E%257E%253F%253F%253F%253E%253E%253Ee"
+        "fn5+Pz8/Pj4+ZQ==", "fn5%2BPz8%2FPj4%2BZQ%3D%3D", "fn5+Pz8/Pj4+ZQ", "fn5%2BPz8%2FPj4%2BZQ", "fn5-Pz8_Pj4-ZQ", "fn5-Pz8_Pj4-ZQ==", "fn5-Pz8_Pj4-ZQ%3D%3D"
+    ])
+    ("~~~???>>>", [
+        "~~~???>>>", "~~~%3F%3F%3F%3E%3E%3E", "%7E%7E%7E%3F%3F%3F%3E%3E%3E", "%257E%257E%257E%253F%253F%253F%253E%253E%253E"
+        "fn5+Pz8/Pj4+", "fn5%2BPz8%2FPj4%2B", "fn5-Pz8_Pj4-", "", "", "", ""
+    ])
+]
+
+test "each way of writing a value is hidden whole, with nothing of it left over" {
+    for w in WRITTEN {
+        let r = Redactor.new([("TOKEN", w.0.clone())])
+        for form in w.1 {
+            if form.is_empty() { continue }
+            let clean = r.clean("x $form y, $form")
+            assert clean.text == "x [redacted] y, [redacted]" && clean.found == ["TOKEN"]
+        }
+    }
+}
+
+test "a value written in two ways is told of once" {
+    let clean = Redactor.new([("TOKEN", "abcdefgh")]).clean("abcdefgh YWJjZGVmZ2g= abcdefgh")
+    assert clean.text == "[redacted] [redacted] [redacted]" && clean.found == ["TOKEN"]
+}
+
+test "a value of eight characters is hidden, and one of seven is left alone" {
+    assert Redactor.new([("A", "12345678")]).clean("12345678").text == "[redacted]"
+    let short = Redactor.new([("A", "1234567")]).clean("1234567 MTIzNDU2Nw==")
+    assert short.text == "1234567 MTIzNDU2Nw==" && short.found.is_empty()
+}
+
+test "a Basic token is looked into however it is separated, encoded or spelled" {
+    // `me:pa~~~~ss?1` and `me?:pa~~~~ss?`, whose tokens hold a `+`, a `/` and padding.
+    let r = Redactor.new([("PASS", "pa~~~~ss?1"), ("OTHER", "pa~~~~ss?")])
+    for shown in [
+        "Basic bWU6cGF+fn5+c3M/MQ==", "basic bWU6cGF+fn5+c3M/MQ==", "BASIC bWU6cGF+fn5+c3M/MQ==", "Basic   bWU6cGF+fn5+c3M/MQ==", "Basic\tbWU6cGF+fn5+c3M/MQ==", "Basic \t bWU6cGF+fn5+c3M/MQ=="
+        "Basic+bWU6cGF+fn5+c3M/MQ==", "Basic%20bWU6cGF+fn5+c3M/MQ==", "Basic%20bWU6cGF%2Bfn5%2Bc3M%2FMQ%3D%3D", "Basic%20bWU6cGF%2bfn5%2bc3M%2fMQ%3d%3d", "Basic bWU6cGF+fn5+c3M/MQ"
+    ] {
+        let clean = r.clean("h: $shown.")
+        let scheme = shown[0..std.text.find(shown, "bWU6")?].clone()
+        assert clean.text == "h: $scheme[redacted]." && clean.found == ["PASS"]
+    }
+    // Twice in one text, and told once. Somebody else's token between them stays.
+    let twice = r.clean("Basic bWU6cGF+fn5+c3M/MQ== Basic dXNlcjpvdGhlcg== Basic bWU6cGF+fn5+c3M/MQ==")
+    assert twice.text == "Basic [redacted] Basic dXNlcjpvdGhlcg== Basic [redacted]" && twice.found == ["PASS"]
+}
+
+/// What comes out of a stream after each piece, and at the end.
+priv fn passed_on(r: Redactor, pieces: Vec<str>) -> Vec<str> {
+    let s = Redactor.Stream.new()
+    let out = [s.push(r, std.bytes.of_str(p)) for p in pieces]
+    out.push(s.finish(r))
+    out
+}
+
+test "a line is passed on once it ends, by a line feed or a carriage return" {
+    let r = Redactor.new([("TOKEN", "secret-value-1")])
+    assert passed_on(r, ["10%\r20", "%\nhalf secret-", "value-1"]) == ["10%\r", "20%\n", "", "half [redacted]"]
+}
+
+test "a value of several lines is held back until all of it is there" {
+    for end in ["\n", "\r", "\r\n"] {
+        let key = "-----BEGIN KEY-----${end}bGluZSBvbmU${end}bGluZSB0d28${end}-----END KEY-----"
+        let r = Redactor.new([("KEY", key.clone())])
+        let pieces: Vec<str> = ["one${end}before "]
+        for line in key.split(end) { pieces.push("$line$end") }
+        let out = passed_on(r, pieces)
+        assert std.text.join(out, "") == "one${end}before [redacted]$end"
+    }
+}
+
+test "a value across the cut in a very long line is hidden, wherever the cut falls" {
+    let value = "secret-value-1"
+    let r = Redactor.new([("TOKEN", value.clone())])
+    // The line is cut once it is longer than twice 65,536, and a tail of 65,536 is kept.
+    for before in [131_060u64, 131_065, 131_072, 65_530, 65_536, 65_545] {
+        let fill = std.text.repeat("é", before / 2)
+        for at in [0u64, 1, 7, 13, 14] {
+            let first = "$fill${value[0..at].clone()}"
+            let second = "${value[at..value.len()].clone()}${std.text.repeat("y", 70_000)}"
+            assert std.text.join(passed_on(r, [first, second]), "") == "$fill[redacted]${std.text.repeat("y", 70_000)}"
+        }
+    }
+    // A long line is not held for ever, and not cut before it has to be.
+    let out = passed_on(r, [std.text.repeat("x", 131_072), "x"])
+    assert out[0].is_empty() && out[1].len() == 65_537 && out[2].len() == 65_536
+}
+
+test "a value longer than the tail that is kept is still hidden" {
+    let value = std.text.repeat("0123456789", 7_000)
+    let r = Redactor.new([("LONG", value.clone())])
+    let out = std.text.join(passed_on(r, ["${std.text.repeat("x", 90_000)}${value[0..69_000].clone()}", value[69_000..value.len()].clone()]), "")
+    assert out == "${std.text.repeat("x", 90_000)}[redacted]"
+}

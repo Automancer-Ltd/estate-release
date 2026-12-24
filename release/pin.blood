@@ -28,32 +28,40 @@ pub service Provenance {
     fn has_node() -> bool;
 }
 
-pub layer Provenance.Live: Provenance needs { std.sys.Process, std.sys.Env } {
+/// Asks the programs `gh` and `node`, by these names or paths.
+pub layer Provenance.Live(move gh: str, move node: str): Provenance needs { std.sys.Process, std.sys.Env } {
     fn is_ours(path: str, tag: str) -> bool {
-        let command = std.sys.command("gh")
+        let command = std.sys.command(gh)
         for a in ["attestation", "verify", path.clone(), "--repo", REPOSITORY, "--signer-workflow", "$REPOSITORY/.github/workflows/release.yml", "--source-ref", "refs/tags/$tag", "--deny-self-hosted-runners"] {
             std.sys.arg(mut command, a)
         }
-        let env: Vec<str> = ["GH_PROMPT_DISABLED=1"]
-        let own = std.sys.Env.var("ESTATE_RELEASE_GH_TOKEN")
-        for v in std.sys.Env.vars() { if !(v.0 == "GH_TOKEN" && own is .Some(_)) { env.push("${v.0}=${v.1}") } }
-        if own is .Some(t) { env.push("GH_TOKEN=$t") }
-        command.env = .Some(env)
+        command.env = .Some(gh_environment())
         std.sys.timeout(mut command, 60_000_000_000)
-        ends_well(command)
+        said_well(command) is .Some(_)
     }
     fn has_node() -> bool {
-        let command = std.sys.command("node")
-        std.sys.arg(mut command, "-e")
-        std.sys.arg(mut command, "process.exit(+process.versions.node.split('.')[0] < 24 ? 1 : 0)")
+        let command = std.sys.command(node)
+        std.sys.arg(mut command, "--version")
         std.sys.timeout(mut command, 10_000_000_000)
-        ends_well(command)
+        let said = std.text.from_utf8_lossy(said_well(command) ?? return false)
+        said.starts_with("v") && (std.num.parse_u64(said[1..said.len()].clone().split(".")[0]) ?? 0) >= 24
     }
 }
 
-priv fn ends_well(command: std.sys.Command) -> bool needs { std.sys.Process } {
-    let out = std.sys.run_bytes(command, 1_000_000) catch { std.sys.IoError { .. } => return false }
-    out.status is .Code { code: 0 } && !out.timed_out
+/// This program's environment, with the token that is meant for `gh` in place of the project's own.
+/// Only one may be passed on: programs differ in which of two they take.
+priv fn gh_environment() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = ["GH_PROMPT_DISABLED=1"]
+    let own = std.sys.Env.var("ESTATE_RELEASE_GH_TOKEN")
+    for v in std.sys.Env.vars() { if !(v.0 == "GH_TOKEN" && own is .Some(_)) { env.push("${v.0}=${v.1}") } }
+    if own is .Some(t) { env.push("GH_TOKEN=$t") }
+    env
+}
+
+/// What a program printed, if it ended with exit 0 in time.
+priv fn said_well(command: std.sys.Command) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let out = std.sys.run_bytes(command, 1_000_000) catch { std.sys.IoError { .. } => return .None }
+    if out.status is .Code { code: 0 } { .Some(out.stdout.clone()) } else { .None }
 }
 
 /// `linux-x64`, `linux-arm64` or `darwin-arm64`: the name this program is published under.
@@ -115,6 +123,8 @@ priv fn unavailable() -> Refusal {
     Refusal.new("release-assets-unavailable", "Go online and use a published release ref.")
 }
 
+priv fn is_unattested(tag: str, digest: str) -> bool { UNATTESTED.any({ u => u.0 == tag && u.1 == digest }) }
+
 /// Whether a file is here and is still the one that was checked.
 priv fn is_kept(folder: str, name: str) -> bool needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read("$folder/$name") catch { std.sys.IoError { .. } => return false }
@@ -135,8 +145,7 @@ priv fn get(tag: str, cache: str) -> bool needs { http.Client, Provenance, std.s
     // Checked under a name of its own, and given its real name only once it has passed.
     let candidate = ".$name-${std.sys.Clock.wall().ns}"
     keep_file(folder, candidate, bytes)?
-    let known = UNATTESTED.any({ u => u.0 == tag && u.1 == digest })
-    let passed = known || Provenance.is_ours("$folder/$candidate", tag)
+    let passed = is_unattested(tag, digest) || Provenance.is_ours("$folder/$candidate", tag)
     remove_quiet("$folder/$candidate")
     if !passed {
         fail Refusal.new("release-provenance-unverified", "Sign in with gh auth login or set GH_TOKEN and rerun release. If it still refuses, the program was not built by the estate-release publish workflow: do not run it.")

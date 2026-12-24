@@ -86,7 +86,7 @@ pub fn interpret(step: Step, ending: Ending, cut_short: bool) -> Result<Reply, S
         return .Err(if ending is .OutOfTime && cut_short { .Temporary { reason: "$name-deadline-expired", next: .None, pending: false } } else { .Crashed { reason: .None } })
     }
     let line = one_line(said)
-    let diagnostic: Option<Diagnostic> = if line is .Some(l) && code != 0 { Diagnostic.parse(l) } else { .None }
+    let diagnostic: Option<Diagnostic> = if line is .Some(l) { Diagnostic.parse(l) } else { .None }
     if code == 75 { return .Err(temporary(name, diagnostic)) }
     let .Some(text) = line else { return .Err(.Crashed { reason: .None }) }
     let reply = Reply.parse(text)
@@ -109,7 +109,7 @@ pub fn interpret_rehearsal(step: Step, ending: Ending) -> Result<Reply, Stop> {
         .TooMuch | .NotStarted => return .Err(.Crashed { reason: .Some("$name-probe-crashed") }),
     }
     let .Some(line) = one_line(said) else { return .Err(invalid) }
-    let diagnostic: Option<Diagnostic> = if code != 0 { Diagnostic.parse(line) } else { .None }
+    let diagnostic = Diagnostic.parse(line)
     let reply = Reply.parse(line)
     let speaks = diagnostic is .Some(_) || reply is .Some(_)
     if code == 0 && reply is .Some(r) { return .Ok(r.clone()) }

@@ -1,0 +1,95 @@
+/// What is read from GitHub: tags, files of a release, and the journal kept with a run.
+namespace release
+
+priv const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+priv const OBJECT: str = "cccccccccccccccccccccccccccccccccccccccc"
+
+test "only v1.2.3 is a numbered tag, and later ones rank higher" {
+    for bad in ["1.2.3", "v1", "v1.2", "v1.2.3.4", "v1.2.x", "v1..3", "v1.2.-3", "v1.2.1000000", "v1.2.99999999999999999999", "main", ""] { assert version_rank(bad) is .None }
+    let last: u64 = 0
+    for tag in ["v0.0.1", "v0.0.999999", "v0.1.0", "v0.10.0", "v0.999999.999999", "v1.0.0", "v1.0.2", "v1.0.10", "v1.2.0", "v2.0.0"] {
+        let rank = version_rank(tag) ?? 0
+        assert rank > last
+        last = rank
+    }
+}
+
+test "a tag stands for the commit it points to, and a pin for the newest numbered tag there" {
+    let all = tags_in("001e# service\n$OBJECT refs/heads/main\nshort refs/tags/v9.0.0\n003d$OBJECT refs/tags/v1\n003d$A refs/tags/v1^{}\n003d$A refs/tags/v1.2.0\n003d$A refs/tags/v1.10.0\n003d$A refs/tags/v1.9.0\n003d$A refs/tags/nightly\n003d$B refs/tags/v2.0.0\n003d$OBJECT refs/tags/v2.0.0\n0000")
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    assert ["${t.0} ${t.1[0..1].clone()}" for t in all] == ["nightly a", "v1 a", "v1.10.0 a", "v1.2.0 a", "v1.9.0 a", "v2.0.0 b"]
+    assert numbered_tag(all, "v1") == .Some("v1.10.0") && numbered_tag(all, A) == .Some("v1.10.0") && numbered_tag(all, B) == .Some("v2.0.0")
+    assert numbered_tag(all, OBJECT) is .None && numbered_tag([("v1.2.0", A)], "v1") is .None
+}
+
+test "a page that is not a success is no file, and nobody is sent a token for it" {
+    let c = http.ClientStubConfig.empty()
+    c.routes = [
+        http.StubRoute.text(.Get, .Url { url: "https://github.com/$REPOSITORY/releases/download/v1.0.0/file" }, 200, "content")
+        http.StubRoute.text(.Get, .Url { url: "https://github.com/$REPOSITORY/releases/download/v1.0.0/gone" }, 404, "Not Found")
+    ]
+    provide { http.Client.Stub(c) } {
+        assert release_file("v1.0.0", "file") is .Some(body) && std.text.from_utf8_lossy(body) == "content"
+        assert release_file("v1.0.0", "gone") is .None && release_file("v1.0.0", "unreachable") is .None
+        for r in http.ClientStubCtrl.requests() { assert !r.headers.contains("Authorization") }
+    }
+}
+
+priv const ID1: str = "rel_00000000-0000-4000-8000-000000000001"
+priv const ID2: str = "rel_00000000-0000-4000-8000-000000000002"
+
+priv fn listed(id: u64, name: str, day: u64, expired: bool) -> str { "{\"id\":$id,\"name\":\"$name\",\"created_at\":\"2026-01-${10 + day}T00:00:00Z\",\"expired\":$expired}" }
+
+priv fn page(n: u64, artifacts: Vec<str>) -> http.StubRoute {
+    http.StubRoute.text(.Get, .Url { url: "https://api.github.com/repos/acme/web/actions/runs/7/artifacts?per_page=100&page=$n" }, 200, "{\"total_count\":1,\"artifacts\":[${std.text.join(artifacts, ",")}]}")
+}
+
+/// An artifact whose record says which one it is.
+priv fn zipped(id: u64, files: Vec<(str, str)>) -> http.StubRoute fails { zip.Error } {
+    let a = zip.Archive.new()
+    for f in files { a.put(f.0, std.bytes.of_str(f.1), .Deflated)? }
+    http.StubRoute { method: .Some(.Get), matcher: .Url { url: "https://api.github.com/repos/acme/web/actions/artifacts/$id/zip" }, reply: .Ok { status: 200, body: a.to_bytes() } }
+}
+
+/// The files that come back for a release, each as `name=content`.
+priv fn restored(routes: Vec<http.StubRoute>, release: Option<str>) -> str {
+    let c = http.ClientStubConfig.empty()
+    c.routes = routes.clone()
+    provide { http.Client.Stub(c) } {
+        let files = stored_journal("acme/web", "7", release, .Some("the-token")) ?? return "nothing"
+        for r in http.ClientStubCtrl.requests() { if r.headers.get("Authorization") != .Some("Bearer the-token") { return "asked without the token" } }
+        std.text.join(["${f.0}=${f.1}" for f in files], " ")
+    }
+}
+
+test "the newest journal of a release that has not expired is the one that comes back" {
+    let list = page(1, [
+        listed(1, "release-record-$ID1-ship-1", 1, false), listed(2, "release-record-$ID1-verify-2", 5, false), listed(3, "release-record-$ID1-verify-3", 3, false)
+        listed(4, "release-record-$ID1-verify-4", 9, true), listed(5, "release-record-$ID2-ship-5", 8, false), listed(6, "release-record-${ID1}0-ship-6", 8, false), listed(7, "logs", 9, false)
+    ])
+    let routes: Vec<http.StubRoute> = [list.clone()]
+    for id in 1u64..8 { routes.push(zipped(id, [("$ID1.json", "$id")])?) }
+    assert restored(routes, .Some(ID1)) == "$ID1.json=2"
+    assert restored(routes, .None) == "$ID1.json=5"
+    assert restored(routes, .Some("rel_other")) == "nothing"
+    // The first versions of the action used one bare name for every release.
+    assert restored([page(1, [listed(1, "release-record", 1, false)]), zipped(1, [("$ID1.json", "old")])?], .Some(ID1)) == "$ID1.json=old"
+}
+
+test "a run with more than a hundred artifacts is read to its end" {
+    let full = [listed(n, "logs-$n", 1, false) for n in 100u64..200]
+    let routes: Vec<http.StubRoute> = [page(1, full), page(2, full), page(3, [listed(1, "release-record-$ID1-ship-1", 1, false)]), zipped(1, [("$ID1.json", "found")])?]
+    assert restored(routes, .Some(ID1)) == "$ID1.json=found"
+    assert restored([page(1, full)], .Some(ID1)) == "nothing"
+}
+
+test "only plain record names are taken out of an archive" {
+    let list = page(1, [listed(1, "release-record-$ID1-ship-1", 1, false)])
+    let bad: Vec<(str, str)> = [("notes.json", "x"), ("$ID1.txt", "x"), ("$ID1.text", "x"), ("a/$ID1.json", "x"), ("$ID1.run.log", "x"), (".json", "x")]
+    assert restored([list.clone(), zipped(1, bad)?], .Some(ID1)) == "nothing"
+    bad.push(("$ID2.json", "two"))
+    bad.push(("$ID1.json", "one"))
+    assert restored([list.clone(), zipped(1, bad)?], .Some(ID1)) == "$ID2.json=two $ID1.json=one"
+    assert restored([list.clone(), zipped(1, [])?], .Some(ID1)) == "nothing"
+}

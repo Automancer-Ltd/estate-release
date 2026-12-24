@@ -225,8 +225,8 @@ in both directions.
 | Going back and forth | `trial kill` with v1.3.8 finishing what this began, and the other way round | 40 of 40, 36 of 36 |
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115 |
-| P6 | Properties: no listed value survives in any form, split at any byte | 900 random cases |
-| P8 | The launcher against a made-up GitHub and forged programs; then against the real `v1` | Refused, and 115 of 115 |
+| P6 | Properties: no listed value survives in any form, split at any byte. Every form of three values, worked out with JavaScript's own encoders. Values of several lines, longer than what is held back, and across the cut in a very long line | 900 random cases, and none shown |
+| P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 115 of 115 |
 | D2 | Real records in 24 states, byte for byte, and records that only hold a count | Same bytes |
 
 v1.3.5 fails five of the 33 kills it can be put through, all of them orphans that write twice or after a rollback.
@@ -246,7 +246,9 @@ It does **not** run the code around them, and its copy of that code proves nothi
 | Who may touch the route (`release/session`, `release/journal`) | The simulated world and the scenarios |
 
 Every guard in `write`, `watch`, `call`, `steps`, `drive`, `journal`, `session` and `journey` that protects P1 to P5 has
-been taken out, one at a time, to see something fail: 123 mistakes in all. A new guard needs the same.
+been taken out, one at a time, to see something fail: 123 mistakes in all. The same was done with every accepted form,
+limit and refusal in `redact`, `protocol`, `config`, `pin`, `github` and `steps`: 245 more. A new guard needs the same, and
+a warning from the linter does not count as noticing.
 
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
 within the settle time, and an orphan that nobody can find ends by its time limit.
@@ -287,7 +289,7 @@ own time shows.
 | Program | 1.29 MB, and Node 24 | 3.75 MB (Linux x86-64), 3.06 MB (Linux arm64), 3.16 MB (macOS) |
 | `release.mjs` | 1.29 MB | 6.7 MB |
 | Everything, from a clean clone | 152 s | 67 s on 4 cores |
-| Source, lines | 1,936, and 336 of shell and 176 of action | 3,721, and 115 of action |
+| Source, lines | 1,936, and 336 of shell and 176 of action | 3,723, and 115 of action |
 
 The program is bigger than the 2 MB aimed for: HTTP, TLS and Git make up about half of it. The source is longer because it
 now holds what shell scripts, `git`, `gh` and four libraries did.

@@ -1,0 +1,103 @@
+/// What a program sees and how it ends, with real programs.
+namespace release
+
+/// How `/bin/sh` running `script` ended, and what went to stderr.
+priv fn ran(script: str, input: str, limit_ms: u64, hidden: Vec<(str, str)>) -> (Ending, str)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Stdio.CaptureControl.clear_stderr()
+    let command = std.sys.command("/bin/sh")
+    std.sys.arg(mut command, "-c")
+    std.sys.arg(mut command, script)
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+    let ending = attend(move child, input, limit_ms, Redactor.new(hidden), "upload")
+    (ending, std.sys.Stdio.CaptureControl.stderr_text()?)
+}
+
+bundle Real = { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Stdio.Capture }
+
+priv fn said(text: str) -> Ending { .Exited { code: 0, said: text.clone() } }
+
+test "a program is given its input and the end of it, and its exit code and output are kept" {
+    provide { Real } {
+        assert ran("cat; exit 7", "hello\n", 20_000, [])?.0 == .Exited { code: 7, said: "hello\n" }
+        assert ran("exit 0", std.text.repeat("x", 300_000), 20_000, [])?.0 == said("")
+        assert ran("kill -9 $$$$", "", 20_000, [])?.0 == .Signalled
+    }
+}
+
+test "65,536 bytes of output are taken, and one more is too much, whoever stops first" {
+    provide { Real } {
+        assert ran("head -c 65536 /dev/zero | tr '\\0' 0", "", 20_000, [])?.0 == said(std.text.repeat("0", 65_536))
+        assert ran("head -c 65537 /dev/zero | tr '\\0' 0", "", 20_000, [])?.0 == .TooMuch
+        // One that never stops is ended for it, long before its time is up.
+        let from = std.sys.Clock.now()
+        assert ran("yes", "", 30_000, [])?.0 == .TooMuch
+        assert std.sys.Clock.now() - from < 15_000_000_000
+    }
+}
+
+test "a program is ended when its time is up, with everything in its group" {
+    provide { Real } {
+        let from = std.sys.Clock.now()
+        assert ran("sleep 60 & sleep 60", "", 300, [])?.0 == .OutOfTime
+        assert std.sys.Clock.now() - from < 20_000_000_000
+    }
+}
+
+test "a listed value reaches neither the answer nor stderr, and its owner is told" {
+    provide { Real } {
+        let hidden: Vec<(str, str)> = [("TOKEN", "secret-value-1")]
+        let (ending, errors) = ran("echo out secret-value-1; echo err secret-value-1 >&2; printf 'last secret-val' >&2; sleep 0.2; printf ue-1 >&2", "", 20_000, hidden)?
+        assert ending == said("out [redacted]\n")
+        assert errors == "err [redacted]\nlast [redacted]release: removed the value of TOKEN from the upload step's output. Keep credentials out of step output.\n"
+        // Nothing to tell when nothing was removed from the answer.
+        assert ran("echo fine; echo also fine >&2", "", 20_000, hidden)?.1 == "also fine\n"
+    }
+}
+
+test "all that was written before the exit is kept, on both outputs" {
+    provide { Real } {
+        let (ending, errors) = ran("head -c 60000 /dev/zero | tr '\\0' a; head -c 60000 /dev/zero | tr '\\0' b >&2", "", 20_000, [])?
+        assert ending == said(std.text.repeat("a", 60_000)) && errors == std.text.repeat("b", 60_000)
+    }
+}
+
+test "a step runs in the checkout, with one argument and only the environment that is meant for it" {
+    let c = step_command("/work/app", "steps/upload", "do", ["A=1"])
+    assert c.program == "/work/app/steps/upload" && c.args == ["do"] && c.cwd == "/work/app" && c.env == .Some(["A=1"])
+}
+
+/// The names that every step sees, on GitHub and in the fleet.
+priv const EVERYWHERE: str = "CI GITHUB_ACTION GITHUB_ACTIONS GITHUB_ACTION_PATH GITHUB_ACTION_REPOSITORY GITHUB_ACTOR GITHUB_ACTOR_ID GITHUB_API_URL GITHUB_BASE_REF GITHUB_EVENT_NAME GITHUB_EVENT_PATH GITHUB_GRAPHQL_URL GITHUB_HEAD_REF GITHUB_JOB GITHUB_REF GITHUB_REF_NAME GITHUB_REF_PROTECTED GITHUB_REF_TYPE GITHUB_REPOSITORY GITHUB_REPOSITORY_ID GITHUB_REPOSITORY_OWNER GITHUB_REPOSITORY_OWNER_ID GITHUB_RETENTION_DAYS GITHUB_RUN_ATTEMPT GITHUB_RUN_ID GITHUB_RUN_NUMBER GITHUB_SERVER_URL GITHUB_SHA GITHUB_TRIGGERING_ACTOR GITHUB_WORKFLOW GITHUB_WORKFLOW_REF GITHUB_WORKFLOW_SHA GITHUB_WORKSPACE HOME LANG PATH SYSTEMROOT TMPDIR"
+priv const FLEET_ONLY: str = "DBUS_SESSION_BUS_ADDRESS GH_CONFIG_DIR LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS LANE_MACHINE_HOME LANE_MACHINE_XDG_RUNTIME_DIR XDG_RUNTIME_DIR"
+
+/// The names a step sees in `place`, and the ones among them that are hidden, with every name there is set.
+priv fn seen(place: str) -> (Vec<str>, Vec<str>) {
+    let steps = "\"steps\":{\"identify\":\"a\",\"plan\":\"b\",\"upload\":\"c\",\"read_live\":\"d\",\"verify\":\"e\",\"rollback\":\"f\"}"
+    let d = Deploy.parse("{\"release\":{\"machine\":\"v1\",\"route\":\"r\",\"runs_in\":\"$place\",\"verify_minutes\":1,\"pass_env\":[\"LISTED\",\"HOME\",\"ABSENT\"],\"pass_env_prefixes\":[\"PRE_\"],$steps}}")
+    let .Some(Deploy { release: .Some(c), .. }) = d else { return ([], []) }
+    provide { std.sys.Env.Test } {
+        for name in "$EVERYWHERE $FLEET_ONLY LISTED PRE_ONE XPRE_TWO GIT_CONFIG_PARAMETERS GH_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN OTHER".split(" ") { std.sys.Env.TestControl.set(name, "a=value=of $name") }
+        let e = StepEnvironment.read(c)
+        // Each hidden value is whole, whatever it holds.
+        for name in e.hidden { if e.redactor().clean("a=value=of $name").text != "[redacted]" { return ([], []) } }
+        let names = [entry.split("=")[0].clone() for entry in e.entries if entry.ends_with("=a=value=of ${entry.split("=")[0]}")]
+        names.sort()
+        let hidden = e.hidden.clone()
+        hidden.sort()
+        (names, hidden)
+    }
+}
+
+priv fn sorted(text: str) -> Vec<str> {
+    let names = text.split(" ")
+    names.sort()
+    names
+}
+
+test "a step sees the documented names and the listed ones, and every listed value is hidden" {
+    let (on_github, hidden_there) = seen("github-actions")
+    assert on_github == sorted("$EVERYWHERE LISTED") && hidden_there == ["LISTED"]
+    let (in_fleet, hidden_here) = seen("fleet")
+    assert in_fleet == sorted("$EVERYWHERE $FLEET_ONLY LISTED PRE_ONE GIT_CONFIG_PARAMETERS") && hidden_here == ["GIT_CONFIG_PARAMETERS", "LISTED", "PRE_ONE"]
+}
