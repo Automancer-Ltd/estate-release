@@ -57,7 +57,7 @@ test "a private key is hidden however its lines are broken, joined, indented or 
     }
     // Some programs write a file's plus and slash as an escape. The key is what a reader of the file sees.
     let odd = "{\"private_key\":${std.json.encode(key).replace("+", "\\u002B").replace("/", "\\u002f")}}"
-    assert odd.contains("u002") && !is_left(Redactor.new([("FILE", odd)]).clean(key).text, body)
+    assert odd.contains("u002") && !is_left(Redactor.new([("FILE", odd)]).clean(broken(body, 10, "")).text.replace("\n", ""), body)
     // Fifteen letters are left alone, and so is a short last line without the one before it.
     let r = Redactor.new([("KEY", "-----BEGIN $label\n$body\n-----END $label")])
     for part in [body[30..45].clone(), body[128..body.len()].clone()] { assert r.clean("see $part.").text == "see $part." }
@@ -142,12 +142,12 @@ test "an ordinary log passes at once and as it is, with a key and a key file lis
 }
 
 test "of a listed document everything is hidden but what stands under a harmless name" {
-    let doc = "{\"type\":\"made_up_account\",\"client_id\":\"public-client-0001\",\"projectId\":\"made-up-project\",\"pin\":\"first-hidden-value\",\"a\":[{\"xyz\":\"second-hidden-value\"}],\"notes\":[\" third-hidden-value\\n\"],\"token_uri\":\"https://oauth.example/token\",\"password\":\"short\",\"webhook\":\"https://hooks.example/T0/B0/made\",\"dsn\":\"postgres://app:fourth-hidden@db.example/main\",\"n\":1234567890123,\"m\":1234567,\"project_number\":9876543210987,\"text\":\"{\\\"deep\\\":\\\"fifth-hidden\\\"}\"}"
+    let doc = "{\"type\":\"made_up_account\",\"client_id\":\"public-client-0001\",\"projectId\":\"made-up-project\",\"pin\":\"first-hidden-value\",\"a\":[{\"xyz\":\"second-hidden-value\"}],\"notes\":[\" third-hidden-value\\n\"],\"region\":[\"made-up-region-1\",\"made-up-region-2\"],\"token_uri\":\"https://oauth.example/token\",\"password\":\"short\",\"webhook\":\"https://hooks.example/T0/B0/made\",\"dsn\":\"postgres://app:fourth-hidden@db.example/main\",\"n\":1234567890123,\"m\":1234567,\"project_number\":9876543210987,\"text\":\"{\\\"deep\\\":\\\"fifth-hidden\\\"}\"}"
     let r = Redactor.new([("DOC", doc)])
     for hidden in ["first-hidden-value", "second-hidden-value", "third-hidden-value", "fourth-hidden", "fifth-hidden", "https://hooks.example/T0/B0/made", "postgres://app:fourth-hidden@db.example/main", "1234567890123", "1.234567890123e12"] {
         assert r.clean("it is $hidden.").text == "it is [redacted]." && r.clean(hidden).found == ["DOC"]
     }
-    for kept in ["made_up_account", "public-client-0001", "made-up-project", "https://oauth.example/token", "short", "1234567", "9876543210987", "app", "db.example/main", "deep"] { assert r.clean("it is $kept.").text == "it is $kept." }
+    for kept in ["made_up_account", "public-client-0001", "made-up-project", "made-up-region-1", "made-up-region-2", "https://oauth.example/token", "short", "1234567", "9876543210987", "app", "db.example/main", "deep"] { assert r.clean("it is $kept.").text == "it is $kept." }
 }
 
 test "an address under a harmless name is hidden if it leads somewhere private" {
@@ -161,7 +161,8 @@ test "an address under a harmless name is hidden if it leads somewhere private" 
         assert "${c.0} ${clean == "to ${c.0}."}" == "${c.0} ${c.1}" && (c.1 || clean == "to [redacted].")
     }
     // A key is one under any name, and a text that also stands under another name is not harmless.
-    let (body, key) = made_key("eight", 99)
+    let (body, key) = made_key("eight", 102)
+    assert Redactor.new([("DOC", "{\"type\":${std.json.encode(key)}}")]).clean("see ${body[128..136].clone()}.").text == "see [redacted]."
     assert !is_left(Redactor.new([("DOC", "{\"type\":${std.json.encode(key)}}")]).clean(key).text, body)
     assert Redactor.new([("DOC", "{\"type\":\"made_up_account\",\"x\":\"made_up_account\"}")]).clean("made_up_account").text == "[redacted]"
 }

@@ -208,7 +208,7 @@ pub fn secrets_in(v: std.json.Value, name: str) -> Vec<str> {
     match v {
         .Str { value } => {
             let all: Vec<str> = []
-            if !is_harmless(name, value) { all.push(value.trim()) }
+            if !is_harmless(name, value) { all.push(value.clone()) }
             if password_in(value) is .Some(password) { all.push(password) }
             // A document may stand in another one as a text.
             let inside: Option<std.json.Value> = try { std.json.Value.parse(value)? }

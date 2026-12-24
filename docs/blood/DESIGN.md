@@ -387,7 +387,7 @@ P5 has been taken out, one at a time, to see something fail. The same was done w
 in `redact`, `key`, `protocol`, `config`, `pin`, `github`, `checkout` and `steps`, and with every rule of `trial publish`. A new
 guard needs the same, and a warning from the linter does not count as noticing.
 
-On 24 December 2026 that was 638 mistakes, each planted alone. A test or trial noticed 633, and one of these, git's part in
+On 24 December 2026 that was 651 mistakes, each planted alone. A test or trial noticed 646, and one of these, git's part in
 a reftable repository, only where git is 2.45 or later. The other five change nothing that can be seen:
 
 - The age of a rehearsal compared in milliseconds and not in seconds: the largest age that `deploy.json` takes still fits.
@@ -470,8 +470,8 @@ and one `ship`.
 The rows with 10,000 releases come from two busier machines. Before old releases were cut down to what a command needs of
 them, that `ship` took 2,018 to 2,493 ms and 82 MB here.
 
-What a step writes to stderr is passed on at 24 to 45 MB each second with a listed key file and a listed number, and at 6 MB
-when every line is JSON full of escapes. On the same machine v1.3.13 manages 8 to 12 MB in all of them.
+What a step writes to stderr is passed on at 19 to 39 MB each second with a listed key file and a listed number, and at 4 MB
+when every line is JSON full of escapes. On the same machine v1.3.13 manages 5 to 8 MB in all of them.
 
 HTTP, TLS and Git make up about half of the program. The source holds what shell scripts, `git`, `gh` and four libraries
 did.
