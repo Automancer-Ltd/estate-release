@@ -215,7 +215,7 @@ priv fn Site.write(s: Site, route: permit.Route, mut right: permit.Right, mut r:
                 },
                 .Err(stop) => return .Err(stop.clone()),
             },
-            .Adopt => return .Ok(found ?? fail Unreadable { path: "" }),
+            .Adopt => return if found is .Some(reply) { .Ok(reply.clone()) } else { .Err(.Crashed { reason: .None }) },
             .Wait(why) => {
                 let reason = if blocker is .Some(other) { "${other.name()}-still-running" } else if why is .StillRunning { "${step.name()}-still-running" } else { "${step.name()}-readback-pending" }
                 let most = if why is .Settling { until } { std.num.max(until - now.ms, 1).to_u64() } else { 0 }
@@ -529,7 +529,7 @@ pub fn Site.is_fresh(s: Site, r: Record, step: Step, run_now: Vec<Step>, now: Mo
     if !passed { return false }
     if run_now.contains(step) { return true }
     if s.here.is_empty() || r.context.rehearsed_on != .Some(s.here.clone()) { return false }
-    p.checked_at is .Some(at) && at <= now && now.after(at) < s.config.rehearsal_max_age_seconds * 1000
+    p.checked_at is .Some(at) && at <= now && now.after(at) / 1000 < s.config.rehearsal_max_age_seconds
 }
 
 /// Reads the artifact and the plan, and keeps no record.

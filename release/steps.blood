@@ -19,10 +19,10 @@ pub fn WritingStep.step(s: WritingStep) -> Step { match s { .Migrate => .Migrate
 
 pub fn Question.name(q: Question) -> str { match q { .Read => "read", .Check => "check" } }
 
-/// How a program ended, with everything it wrote to stdout already cleaned.
+/// How a program ended, with what it said on stdout.
 @derive(std.Json, Eq, Show)
 pub enum Ending {
-    Exited { code: u8, said: str }
+    Exited { code: u8, said: said.Said }
     Signalled
     OutOfTime
     /// More than [[MOST_OUTPUT]] on stdout.
@@ -128,46 +128,80 @@ pub fn step_command(checkout: str, program: str, argument: str, environment: Vec
     command
 }
 
+/// What is still to be written to a program. A program may read slowly, or not at all, so this never
+/// waits for it.
+pub struct Feed { priv bytes: Vec<u8>, priv at: u64 = 0, priv closed: bool = false }
+
+pub fn Feed.of(text: str) -> Feed { Feed { bytes: [b for b in std.bytes.of_str(text)] } }
+
+/// Writes as much as the program takes now, and closes its input after the last of it, or once it has
+/// stopped reading. A program may exit without reading its input.
+pub fn Feed.push(mut f: Feed, mut child: std.sys.IoChild) needs { std.sys.Process } {
+    while !f.closed {
+        if f.at >= f.bytes.len() {
+            child.close_stdin()
+            f.closed = true
+            return
+        }
+        let took = child.write_some(f.bytes.view_of()[f.at..f.bytes.len()]) catch { std.sys.IoError { kind, .. } => {
+            if kind is .WouldBlock { return }
+            f.at = f.bytes.len()
+            0
+        } }
+        f.at += took
+    }
+}
+
+/// How long the last output of a program that has ended may take to arrive. Something that it left
+/// running may write for ever.
+priv const LAST_WORDS_NS: u64 = 1_000_000_000
+
 /// Feeds a program its input, passes on what it writes to stderr, and waits until it exits or its
-/// time is up. Then its whole process group is ended, unless it exited by itself.
+/// time is up. Then its whole process group is ended, unless it exited by itself. All of it, the input
+/// too, is inside the one time limit.
 pub fn attend(move child: std.sys.IoChild, input: str, limit_ms: u64, redactor: Redactor, label: str) -> Ending
     needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let until = std.sys.Clock.now() + limit_ms * 1_000_000
-    // A program may exit without reading its input.
-    let _ = try child.write_all(std.bytes.of_str(input))
-    child.close_stdin()
-    let said = std.bytes.Bytes.new()
+    let feed = Feed.of(input)
+    let answer = std.bytes.Bytes.new()
     let errors = Redactor.Stream.new()
     let piece = std.bytes.Bytes.new()
     let exited: Option<std.sys.Exit> = .None
-    let slice: u64 = 20_000_000
-    while exited is .None && std.sys.Clock.now() < until && said.len() <= MOST_OUTPUT {
+    while exited is .None && std.sys.Clock.now() < until && answer.len() <= MOST_OUTPUT {
+        feed.push(mut child)
+        let slice: u64 = if feed.closed { 20_000_000 } else { 1_000_000 }
         // Each read also drains the other pipe, and both end when the program does, unless
         // something it started keeps them open.
         piece.clear()
         let more = child.read_stderr_within(mut piece, slice) catch { std.sys.IoError { .. } => 0 }
         if more > 0 { complain(errors.push(redactor, piece)) }
-        let _ = child.read_stdout_within(mut said, 0) catch { std.sys.IoError { .. } => 0 }
+        let _ = child.read_stdout_within(mut answer, 0) catch { std.sys.IoError { .. } => 0 }
         exited = child.wait_within(if more > 0 { 0 } else { slice }) catch { std.sys.IoError { .. } => .None }
     }
-    piece.clear()
-    while (child.read_stderr_within(mut piece, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+    let enough = std.sys.Clock.now() + LAST_WORDS_NS
+    loop {
+        piece.clear()
+        let more = child.read_stderr_within(mut piece, 0) catch { std.sys.IoError { .. } => 0 }
+        if more == 0 || std.sys.Clock.now() >= enough { break }
+        complain(errors.push(redactor, piece))
+    }
     complain(errors.push(redactor, piece))
     complain(errors.finish(redactor))
-    while said.len() <= MOST_OUTPUT && (child.read_stdout_within(mut said, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+    while answer.len() <= MOST_OUTPUT && (child.read_stdout_within(mut answer, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
     if exited is .Some(_) {
         let _ = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
     } else {
         std.sys.IoChild.abort(move child)
     }
-    if said.len() > MOST_OUTPUT { return .TooMuch }
+    if answer.len() > MOST_OUTPUT { return .TooMuch }
     match exited {
         .Some(.Code { code }) => {
-            let clean = redactor.clean(std.text.from_utf8_lossy(said))
-            if !clean.found.is_empty() {
-                complain("release: removed the value of ${std.text.join(clean.found, ", ")} from the $label step's output. Keep credentials out of step output.\n")
+            let heard = said.hear(std.text.from_utf8_lossy(answer), redactor)
+            if !heard.found.is_empty() {
+                complain("release: removed the value of ${std.text.join(heard.found, ", ")} from the $label step's output. Keep credentials out of step output.\n")
             }
-            .Exited { code, said: clean.text }
+            if heard.spoiled { complain("release: the $label step's answer makes no sense without it, so none of it was kept.\n") }
+            .Exited { code, said: heard.said }
         },
         .Some(_) => .Signalled,
         .None => .OutOfTime,

@@ -18,6 +18,8 @@ struct Controls {
     hide_write: bool = false
     /// Echo the listed credential in every way a careless step might.
     leak: bool = false
+    /// A file of spellings. Every one of the listed credential goes into each answer and to stderr.
+    spellings: str = ""
     /// Write down the names of the variables a step can see.
     show_env: bool = false
     /// Stop at this state and mode until `go` appears: `uploading do`, or `uploading did` after the write.
@@ -88,7 +90,7 @@ fn step(name: str, mode: str) -> u8 needs { Outside, std.sys.Env } {
     a.1
 }
 
-fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails { std.json.Bad, std.sys.IoError } {
+fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails { std.json.Bad, std.sys.IoError, std.Malformed } {
     let text = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut text)? > 0 {}
     let input = std.json.decode_bytes<Input>(text)?
@@ -103,6 +105,15 @@ fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails {
 
     let secret = std.sys.Env.var("ACME_TOKEN") ?? ""
     if controls.leak { std.sys.Stdio.eprintln("provider accepted token=$secret and Basic ${std.enc.base64_str(std.bytes.of_str("someone:$secret"), .Standard)}") }
+    let more = ""
+    let spoken = ""
+    if !controls.spellings.is_empty() {
+        let all = [w.clone() for w in [std.json.decode<Spelling>(l)? for l in (std.sys.Fs.read_text(controls.spellings)?).lines() if !l.is_empty()] if w.value == secret]
+        for w in all { std.sys.Stdio.eprintln("the step says ${w.written}.") }
+        more = ",${careless(all)}"
+        spoken = std.json.encode(std.text.join([w.written.clone() for w in all], " "))
+        add_line("given.log", std.text.from_utf8_lossy(text))?
+    }
     let phase = if saved.state == "plan" { if name == "identify" { "identifying" } else { "planning" } } else { saved.state.clone() }
     if mode == "do" && name == "upload" && controls.worker_seconds > 0 { start_worker(controls, input.release)? }
     if controls.pause == "$phase $mode" { wait_here()? }
@@ -113,6 +124,7 @@ fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails {
         "failed" => return (reply(false, "{}"), 1),
         "failed with a reason" => return ("{\"reason\":\"provider-error\",\"fix\":\"release rehearse\"}", 1),
         "refused" => return ("{\"reason\":\"fixture-refusal\",\"fix\":\"release rehearse\"}", 10),
+        "failed in every spelling" => return ("{\"reason\":$spoken,\"fix\":$spoken}", 1),
         "refused with the secret" => return ("{\"reason\":\"token-$secret-rejected\",\"fix\":\"rotate $secret\"}", 10),
         "not json" => return ("{not-json}", 0),
         "two lines" => return ("${reply(true, "{}")}\n${reply(true, "{}")}", 0),
@@ -136,7 +148,7 @@ fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails {
         if controls.again { add_line("writes.log", "late $name ${input.release}")? }
         if behaviour == "lost reply" { return ("", 75) }
         let link = if controls.leak { ",\"link\":\"https://acme.example/?token=$secret\"" } else { "" }
-        return (reply(true, "{\"operation\":\"${input.release}\"$link}"), 0)
+        return (reply(true, "{\"operation\":\"${input.release}\"$link$more}"), 0)
     }
 
     let polls = provider.polls.get(key) ?? 0
@@ -167,7 +179,7 @@ fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails {
             "{\"restored\":{\"web\":\"$commit\"}}"
         },
     }
-    (reply(mode != "check" || written, evidence), 0)
+    (reply(mode != "check" || written, "${evidence[0..evidence.len() - 1]}$more}"), 0)
 }
 
 fn start_worker(controls: Controls, release: str) needs { std.sys.Process } fails { std.sys.IoError } {

@@ -95,7 +95,7 @@ test "a held lock is a running call; a keeper's word outlives the lock and the f
         let .Some(held) = try_lock(lock_of(AT, NAME), .ReadWriteNoFollow)? else { return }
         defer std.sys.Fs.close_quiet(move held)
         assert told_of(made(here()))? == .Running(11_000)
-        save_progress(AT, NAME, .Ended { at: Moment { ms: 5000 }, ending: .Exited { code: 0, said: "{}" }, certain: true })?
+        save_progress(AT, NAME, .Ended { at: Moment { ms: 5000 }, ending: .Exited { code: 0, said: heard("{}") }, certain: true })?
         // A helper of a finished step may keep the lock for as long as it likes.
         assert told_of(made(here()))? == .Ended(5000)
         assert told_of(made(.Some("boot-9/space:/copy")))? == .Ended(5000)
@@ -173,7 +173,7 @@ fn seen_as(on: Option<str>) -> str needs { std.sys.Fs, std.sys.Clock, keep.Keep 
 test "only a saved word, or a lock that is free for a call that has none, says that a call has ended" {
     let words = [
         ("", "none"), ("garbage", "damaged"), ("{\"Ended\":{\"at\":\"1970-01-01T00:00:05.000Z\"}}", "damaged"), ("\"Finished\"", "damaged"), ("\"Running\"", "running")
-        ("{\"Ended\":{\"at\":\"1970-01-01T00:00:05.000Z\",\"ending\":{\"Exited\":{\"code\":0,\"said\":\"{}\"}},\"certain\":true}}", "over"), ("{\"Closed\":{\"at\":\"1970-01-01T00:00:05.000Z\"}}", "over")
+        ("{\"Ended\":{\"at\":\"1970-01-01T00:00:05.000Z\",\"ending\":{\"Exited\":{\"code\":0,\"said\":{\"Object\":{\"text\":\"{}\"}}}},\"certain\":true}}", "over"), ("{\"Closed\":{\"at\":\"1970-01-01T00:00:05.000Z\"}}", "over")
         ("{\"Ended\":{\"at\":\"1970-01-01T00:00:05.000Z\",\"ending\":\"Signalled\",\"certain\":false}}", "unsure"), ("{\"Gone\":{\"at\":\"1970-01-01T00:00:05.000Z\"}}", "unsure")
     ]
     let looked: u64 = 0
@@ -226,10 +226,10 @@ test "a marker of the Node version that cannot be read stops the command, and on
 
 /// A step that ends as it is told to.
 priv service Fate.Of { fn ending() -> Ending; }
-priv layer Fate.Of.Failed: Fate.Of { fn ending() -> Ending { .Exited { code: 1, said: "" } } }
+priv layer Fate.Of.Failed: Fate.Of { fn ending() -> Ending { .Exited { code: 1, said: heard("") } } }
 priv layer Fate.Of.Killed: Fate.Of { fn ending() -> Ending { .Signalled } }
 priv layer Fate.Of.Late: Fate.Of { fn ending() -> Ending { .OutOfTime } }
-priv layer Fate.Of.Good: Fate.Of { fn ending() -> Ending { .Exited { code: 0, said: "{}" } } }
+priv layer Fate.Of.Good: Fate.Of { fn ending() -> Ending { .Exited { code: 0, said: heard("{}") } } }
 priv layer Fate.Of.Never: Fate.Of { fn ending() -> Ending { .NotStarted } }
 
 priv layer Steps.Ending: Steps needs { Fate.Of } {

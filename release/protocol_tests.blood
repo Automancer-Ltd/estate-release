@@ -37,7 +37,7 @@ test "each exit code means one thing, and a step that does not speak the protoco
         (1, WHY, "failed no-quota, buy more"), (1, OK, "failed upload-exit-1, -"), (7, OK, "failed upload-exit-7, -"), (1, "x", "crashed -"), (1, "", "crashed -")
         // A reason without a way on is no diagnostic, and neither is a way on without a reason.
         (1, "{\"reason\":\"\",\"fix\":\"f\"}", "crashed -"), (1, "{\"reason\":\"r\",\"fix\":\"\"}", "crashed -"), (10, "{\"reason\":\"r\",\"fix\":\"\"}", "crashed -")
-    ] { assert "${c.0} ${c.1}: ${heard_as(interpret(.Upload, .Exited { code: c.0, said: c.1.clone() }, false))}" == "${c.0} ${c.1}: ${c.2}" }
+    ] { assert "${c.0} ${c.1}: ${heard_as(interpret(.Upload, .Exited { code: c.0, said: heard(c.1) }, false))}" == "${c.0} ${c.1}: ${c.2}" }
     for ending in [Ending.Signalled, .OutOfTime, .TooMuch, .NotStarted] { assert heard_as(interpret(.Upload, ending, false)) == "crashed -" }
     // Only running out of a shortened time is the release's own doing.
     assert heard_as(interpret(.Upload, .OutOfTime, true)) == "temporary upload-deadline-expired, -, false"
@@ -51,7 +51,7 @@ test "a rehearsal names each way a step can break" {
         (10, WHY, "refused no-quota, buy more"), (10, OK, "crashed upload-invalid-response"), (10, "", "crashed upload-invalid-response")
         (75, WHY, "temporary no-quota, buy more, false"), (75, "", "temporary upload-temporary, -, false"), (75, OK, "temporary upload-temporary, -, false"), (75, "x", "crashed upload-invalid-response")
         (1, WHY, "failed no-quota, buy more"), (1, OK, "failed upload-exit-1, -"), (1, "x", "crashed upload-invalid-response"), (1, "", "crashed upload-invalid-response")
-    ] { assert "${c.0} ${c.1}: ${heard_as(interpret_rehearsal(.Upload, .Exited { code: c.0, said: c.1.clone() }))}" == "${c.0} ${c.1}: ${c.2}" }
+    ] { assert "${c.0} ${c.1}: ${heard_as(interpret_rehearsal(.Upload, .Exited { code: c.0, said: heard(c.1) }))}" == "${c.0} ${c.1}: ${c.2}" }
     assert heard_as(interpret_rehearsal(.Upload, .OutOfTime)) == "crashed upload-timed-out"
     assert heard_as(interpret_rehearsal(.Upload, .Signalled)) == "crashed upload-terminated-by-signal"
     assert heard_as(interpret_rehearsal(.Upload, .TooMuch)) == "crashed upload-probe-crashed"

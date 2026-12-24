@@ -16,7 +16,7 @@ may replace that one.
 | `rollback [ID]` | Same. It looks at what is live first, and holds if that is not this release's | Better |
 | None | `rollback ID --take-away DEPLOYMENT`: replaces somebody else's version, by name | Better |
 | `--env NAME`, `--route`, `--wait SECONDS`, `--instruction-ref`, `--instruction-at`, `--detach` | Same | Same |
-| `--wait` with a number too large for the clock | Crashes without a result | **Poorer** |
+| `--wait` with any whole number up to 18446744073709551615 | Same. More is refused, not cut short | Same |
 | None: refused as `invalid-arguments` | `--help`, `--version` | Better |
 
 ## Results
@@ -32,6 +32,9 @@ may replace that one.
 | `required-tools-missing`: `timeout` or `sha256sum` is not there | Never: neither is needed | Better |
 | `node-24-required` | Only for a pin before 1.4.0 | Better |
 | None | `live-version-not-ours`, `release-record-inconsistent`, `unsupported-platform` | Better |
+| `release-machine-crashed` for a damaged journal file, with `release status` as `next` | `journal-file-unreadable`: names the file and says what to do with it (test "a damaged file of the journal") | Better |
+| Evidence is kept as it was written | Same, to the byte; a credential in it is replaced. An answer that makes no sense without the credential is refused (`trial front`) | Same |
+| Exit code when nobody reads the result any more | Same. If the result cannot be written for another reason, such as a full disk, exit 5 | Better |
 | `next` | Same. For the new reasons it says what to check and what to run | Same |
 
 ## What goes to stderr
@@ -40,7 +43,7 @@ may replace that one.
 |---|---|---|
 | `RELEASE_RECORD_JSON=` for each save on GitHub | Same | Same |
 | What a step writes, without listed values | Same | Same |
-| A listed value in any JSON spelling is hidden, in a step's answer and on stderr | Only the usual spellings | **Poorer** |
+| A listed value in any JSON spelling is hidden, in a step's answer and on stderr | Any JSON, address, form or Base64 spelling, up to three of them one inside another (`trial front`) | Better |
 | Which variable was removed from a step's answer | Same | Same |
 | That a `detach` hook did not start the child | Same | Same |
 | That the machine's launcher is outdated | Same | Same |

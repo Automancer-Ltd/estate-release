@@ -56,7 +56,7 @@ Exit codes: 0 done, 1 step failed, 2 verified bad and rolled back, 3 held, 4 rol
 | B6 | Waiting: three tries for a temporary error, doubling waits up to 15 s, a total per phase, pending polls that do not spend a try |
 | B7 | Writes: a settle time before writing again, and a limit on the number of `do` calls that survives resumes |
 | B8 | Steps see only listed variables, prefixes and standard run metadata; fleet and GitHub sets differ |
-| B9 | Credentials are removed in plain, URL, form, JSON, Base64 and HTTP Basic forms, even split across writes; the variable is named on stderr |
+| B9 | Credentials are removed in plain, URL, form, JSON, Base64 and HTTP Basic forms, in any spelling, one inside another, and even split across writes; the variable is named on stderr |
 | B10 | `notify` hook: once per stop, with where to resume; a failing hook never changes the result |
 | B11 | `detach` hook: starts checks after live, and `--detach` workers, somewhere that outlives the caller |
 | B12 | Time to live counts from the request; over 600 s is flagged, not failed |
@@ -108,7 +108,7 @@ the next write until the step and everything it started have ended.
 | P3 | Tests "a plan that changed", "the product permits exactly", "whatever changes while"; scenarios "plan changed", "plan needs approval" |
 | P4 | Tests "a measured failure rolls back", "the product permits exactly", "whatever changes while", "what a first write rests on", "a rollback restored what was live"; scenario "rollback that restores something else" |
 | P5 | Tests "no write lands twice", "a verification that fails after", "a verification that fails while", "only one of two commands", "nothing is written while the Node version"; scenario "a newer release takes over" |
-| P6, B9 | Tests "a listed value is hidden", "each way of writing a value", "a value split", "a value of several lines", "a value across the cut", "a Basic token is looked into"; scenarios "a credential ..." |
+| P6, B9 | Tests "a listed value is hidden", "whatever program spelled a value", "a value behind other letters", "a value split", "a value of several lines", "a value across the cut", "a Basic token is looked into", "an answer with nothing to hide", "an answer that cannot be mended"; scenarios "a credential ..."; `trial front`, which reads what the built program left with `jq` |
 | P7 | Tests "only the documented forms", "the result's fields"; every scenario compares exit code and line |
 | P8, W1, W4 | Tests "a pin becomes", "a program somebody else built", "gh is asked for exactly", "a bridge that does not match", "only a whole commit", "offline"; `PIN=v1 trial check` |
 | C1 to C9 | Scenarios, by command name |

@@ -212,6 +212,12 @@ example `uploading` without a plan. No version saves such a file, so it was edit
 run. Check at the provider what that release did, move the file it names out of the journal, and run
 `release ship`.
 
+### When a file of the journal is damaged
+
+`journal-file-unreadable` means that a file is there and cannot be read. Nothing was run. `next` names the file
+and says what to do, which depends on what the file is for: a record, the order of the route's releases
+(`writers-*.json`), or how one write ended.
+
 ### After a write is interrupted
 
 Resume or roll back on the original host with the original journal. A keeper
@@ -351,13 +357,13 @@ on stdin, followed by a newline.
   machine removes the value of every `pass_env` and `pass_env_prefixes`
   variable from everything a step writes before it reaches the journal, the
   workflow artifact, the JSON result, the notify payload or the logs. It
-  replaces the value and its URL-encoded, form-encoded, JSON-escaped and
-  Base64 forms with `[redacted]`. A JSON-escaped form also matches any
-  spelling of a character as `\uXXXX` in any case, or `/` as `\/`, in stdout
-  and in stderr. Both standard and URL-safe Base64 work,
-  with or without padding. If an HTTP Basic credential contains a listed
-  value, the machine masks the whole encoded username and password. It
-  also checks these forms inside URL query parameters. When it removes
+  replaces the value with `[redacted]`, however it was written: plain,
+  URL-encoded, form-encoded, JSON-escaped with any `\uXXXX`, or in either
+  kind of Base64, and up to three of these one inside another. If a Base64
+  token such as an HTTP Basic credential contains a listed value, the whole
+  token is masked. The rest of the evidence is kept as it was written, to the
+  byte. An answer that makes no sense without the value, because two of its
+  keys would become the same, is refused. When the machine removes
   a value from stdout it names the variable on stderr. Values shorter than
   8 characters and the standard variables above are left alone. Later steps
   receive the redacted evidence, so read a credential from the environment,

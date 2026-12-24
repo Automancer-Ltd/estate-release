@@ -228,12 +228,12 @@ priv fn share_address(address: Option<i32>, with_children: bool) needs { keep.Ke
 /// Passes on what the keeper writes until it ends, but no longer than the call may take.
 priv fn wait_for(move keeper: std.sys.IoChild, order: Order) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     // A keeper that is already gone leaves its lock free, and the release finds that out.
-    let _ = try keeper.write_all(std.bytes.of_str(std.json.encode(order)))
-    keeper.close_stdin()
+    let feed = Feed.of(std.json.encode(order))
     let allowed = std.num.max(order.until.ms - Moment.now().ms, 0).to_u64() + GRACE_MS
     let until = std.sys.Clock.now() + allowed * 1_000_000
     let exited = false
     while !exited && std.sys.Clock.now() < until {
+        feed.push(mut keeper)
         let piece = std.bytes.Bytes.new()
         let more = keeper.read_stderr_within(mut piece, 50_000_000) catch { std.sys.IoError { .. } => 0 }
         if more > 0 { complain(std.text.from_utf8_lossy(piece)) } else {

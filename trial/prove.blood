@@ -6,7 +6,7 @@ namespace trial
 
 /// The slow proofs. The rest of `blood test` always runs.
 @derive(Copy, Eq)
-enum Proof { Models, Scenarios, Kills, Action }
+enum Proof { Models, Scenarios, Front, Kills, Action }
 
 struct Ground { name: str, protects: str, leaves_out: Vec<str>, tests: str = "" }
 
@@ -18,6 +18,7 @@ fn Proof.ground(p: Proof) -> Ground {
             leaves_out: ["release/action.blood", "release/github.blood", "release/pin.blood", "release/redact.blood", "trial/", "contract/", "action.yml", "bridge/", "docs/"]
         },
         .Scenarios => Ground { name: "scenarios", protects: "every answer that projects rely on", leaves_out: ["release/action.blood", "release/github.blood", "trial/publish.blood", "action.yml", "bridge/", "docs/"] },
+        .Front => Ground { name: "front", protects: "that the built program uses each of its parts", leaves_out: ["release/github.blood", "trial/publish.blood", "trial/kills.blood", "action.yml", "bridge/", "docs/"] },
         .Kills => Ground { name: "kills", protects: "no write twice, whatever is killed", leaves_out: ["release/action.blood", "release/github.blood", "release/pin.blood", "release/redact.blood", "trial/publish.blood", "contract/", "action.yml", "bridge/", "docs/"] },
         .Action => Ground { name: "action", protects: "the GitHub action", leaves_out: ["trial/kills.blood", "trial/publish.blood", "contract/", "bridge/", "docs/"] },
     }
@@ -110,7 +111,7 @@ fn prove(changed: bool, env: Vec<str>, outputs: str) -> u8 needs { Outside, std.
     if !env.any({ v => v.starts_with("BLOOD_TEST_TIMEOUT_MS=") }) { blood_env.push("BLOOD_TEST_TIMEOUT_MS=240000") }
     // Blood commands take turns, because they share a store. The trials run beside them.
     let lanes: Vec<Vec<Task>> = [[for_blood("check", blood_env), for_blood("lint", blood_env)]]
-    for proof in [Proof.Models, .Scenarios, .Kills, .Action] {
+    for proof in [Proof.Models, .Scenarios, .Front, .Kills, .Action] {
         let g = proof.ground()
         let digest = g.digest(files)?
         let stamp = "${g.name}-$digest"
@@ -123,6 +124,7 @@ fn prove(changed: bool, env: Vec<str>, outputs: str) -> u8 needs { Outside, std.
                 lanes[0].push(tests)
             },
             .Scenarios => if !known { lanes.push([Task { name: "scenarios", program: me.clone(), args: ["check", program.clone()], env: env.clone(), stamp }]) },
+            .Front => if !known { lanes.push([Task { name: "front", program: me.clone(), args: ["front", program.clone()], env: env.clone(), stamp }]) },
             .Kills => if !known { lanes.push([Task { name: "kills", program: me.clone(), args: ["kill", program.clone()], env: env.clone(), stamp }]) },
             // Only GitHub can run it, so the workflow is told what to look for and tries it in `self-test`.
             .Action => if !outputs.is_empty() { add_line(outputs, "action=$stamp")? },

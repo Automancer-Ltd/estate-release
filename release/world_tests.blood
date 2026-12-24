@@ -137,7 +137,10 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
     fn look() -> Acme.State { std.sync.Shared.with_mutex(state) { mut a => a.clone() } }
 }
 
-fn say_done(done: bool, evidence: str) -> Ending { .Exited { code: 0, said: "{\"done\":$done,\"evidence\":$evidence}\n" } }
+/// What a step said, when there is nothing to hide.
+fn heard(text: str) -> said.Said { said.hear(text, Redactor.new([])).said }
+
+fn say_done(done: bool, evidence: str) -> Ending { .Exited { code: 0, said: heard("{\"done\":$done,\"evidence\":$evidence}\n") } }
 
 fn services(commit: str, deployment: str) -> str {
     "{\"services\":{\"web\":{\"commit\":\"$commit\",\"deployment\":\"$deployment\",\"activatedAt\":\"2026-01-01T00:00:00.000Z\"}}}"
@@ -161,7 +164,7 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
             },
             _ => { a.live = ""; a.rolled_back = true },
         }
-        if step == "upload" && a.upload_code != 0 { return .Exited { code: a.upload_code, said: "{\"reason\":\"provider-error\",\"fix\":\"release resume\"}\n" } }
+        if step == "upload" && a.upload_code != 0 { return .Exited { code: a.upload_code, said: heard("{\"reason\":\"provider-error\",\"fix\":\"release resume\"}\n") } }
         return say_done(true, "{\"operation\":\"${a.writes.len()}\"}")
     }
     if step == "plan" && a.plans_left > 0 {
@@ -243,7 +246,7 @@ layer Keeper.Acme: Keeper needs { Acme, Steps, std.sys.Fs, std.sys.Env, std.sys.
                 Acme.set("is hanging")
             } else if Acme.look().end_unsure {
                 let _ = Acme.call(order.program, "do", release_in(order.input))
-                save_progress(order.journal, order.call, .Ended { at: Moment.now(), ending: .Exited { code: 75, said: "" }, certain: false })?
+                save_progress(order.journal, order.call, .Ended { at: Moment.now(), ending: .Exited { code: 75, said: heard("") }, certain: false })?
             } else { keep_watch(order)? }
         }
     }
@@ -991,7 +994,7 @@ test "a record that cannot be read stops the route instead of being passed over"
             std.sys.write_text("$JOURNAL/$id.json", broken)?
             Acme.set("new commit")
             let a = command(["ship"])
-            assert a.code == 5 && a.output.reason == .Some("release-machine-crashed")
+            assert a.code == 5 && a.output.reason == .Some("journal-file-unreadable")
             assert Acme.look().writes == ["migrate", "upload"]
         }
     }
@@ -1444,5 +1447,91 @@ test "every mixture of old, new and somebody else's services is told apart" {
         assert if confirmed { again is .Foreign { .. } } else { again is .Ours }
         // One that is gone was not replaced by anybody.
         assert r.what_is_live(std.json.decode<Live>("{\"services\":{${service_text("web", (BEFORE, "w0"))}}}")?) is .Ours
+    }
+}
+
+// Files and outputs that fail
+
+test "a damaged file of the journal is named, nothing is run, and the advice for it works" {
+    for c in [
+        ("writers", "It only says in which order releases wrote. Move it out of the journal, then run release ship.")
+        ("record", "Put back a sound copy of it, from the workflow's artifact or from the last RELEASE_RECORD_JSON line of its log. Without one, check at the provider what that release did, move the file out of the journal, then run release ship.")
+        ("reply", "It says how one write ended. Only if nothing of that step still runs, move it and .ID.upload.1.lock out of the journal, then run release resume ID.")
+        ("writing", "Wait for or stop the previous step, workers and helpers. Only if all have exited, move it out of the journal, then run release resume ID.")
+    ] {
+        for torn in ["", "{", "{\"route\":\"another\",\"order\":[]}"] {
+            // A marker that can be read is always sound.
+            if c.0 == "writing" && !torn.is_empty() { continue }
+            provide { World } {
+                set_up()?
+                let id = command(["ship"]).output.release ?? ""
+                if c.0 == "reply" || c.0 == "writing" {
+                    let _ = rewrite({ mut r => {
+                        if r.issue(.Upload) is .Some(i) { r.set_issue(.Upload, Issue { until: .Some(Moment { ms: 999_999_999 }), ended: .None, ..i }) }
+                        r.context.upload = .None
+                        r.context.live = .None
+                        r.state = .Doing(.Uploading)
+                    } })?
+                }
+                let name = match c.0 { "writers" => writers_name(ROUTE), "record" => "$id.json", "reply" => ".$id.upload.1.reply", _ => ".$id.writing" }
+                if c.0 == "writing" { std.sys.Fs.write_atomic("$JOURNAL/$name", [0xFFu8, 0xFE])? } else { note("$JOURNAL/$name", torn)? }
+                let before = files_in(JOURNAL)?
+                let calls = Acme.look().calls.len()
+                Acme.set("new commit")
+                let words: Vec<str> = if c.0 == "reply" || c.0 == "writing" { Acme.set("the first commit again"); ["resume", id.clone()] } else { ["ship"] }
+                let a = command(words)
+                assert a.code == 5 && a.output.state == "crash" && a.output.reason == .Some("journal-file-unreadable")
+                assert a.output.next == .Some("The command stopped, because $name in the journal cannot be read. ${c.1.replace("ID", id)}")
+                assert Acme.look().calls.len() == calls && files_in(JOURNAL)? == before
+                // As it says.
+                std.sys.Fs.remove("$JOURNAL/$name")?
+                if c.0 == "reply" { remove_quiet(lock_of(JOURNAL, call_name(id, .Upload, 1))) }
+                for _ in 0..5 { if command(words).output.state == "live" { break } }
+                let last = command(["status"]).output
+                assert last.state == "live" && last.reason is .None
+            }
+        }
+    }
+}
+
+/// A place to write to that fails as it is told to.
+priv shareable service Broken { fn how() -> std.sys.IoKind; }
+priv layer Broken.Pipe: Broken { fn how() -> std.sys.IoKind { .BrokenPipe } }
+priv layer Broken.Disk: Broken { fn how() -> std.sys.IoKind { .Other(28) } }
+priv layer std.sys.Stdio.Broken: std.sys.Stdio needs { Broken } {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn read_in_max(mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } { fail std.sys.io(Broken.how(), "<stdout>") }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } { fail std.sys.io(Broken.how(), "<stderr>") }
+    fn eprintln(_s: str) {}
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+test "a reader that has gone does not change the exit code, and a result that could not be written is a crash" {
+    provide { std.sys.Stdio.Capture } { assert say("x\n", 3) == 3 && std.sys.Stdio.CaptureControl.stdout_text()? == "x\n" }
+    provide { Broken.Pipe, std.sys.Stdio.Broken } { for code in [0u8, 3, 10] { assert say("x\n", code) == code } }
+    provide { Broken.Disk, std.sys.Stdio.Broken } { for code in [0u8, 3, 10] { assert say("x\n", code) == 5 } }
+}
+
+test "no number of seconds is too large to wait, or for a rehearsal to last" {
+    provide { World } {
+        set_up()?
+        let id = command(["rehearse"]).output.release ?? ""
+        let _ = rewrite({ mut r => r.state = .Doing(.Uploading) })?
+        let from = Moment.now()
+        let a = command(["status", id.clone(), "--wait", "5"])
+        assert a.code == 75 && Moment.now().after(from) >= 5000 && Moment.now().after(from) < 5200
+        let _ = rewrite({ mut r => r.state = .Failed })?
+        for wait in ["0", "18446744074", "18446744073709551615"] { assert command(["status", id.clone(), "--wait", wait.clone()]).code == 0 }
+        for bad in ["18446744073709551616", "-1", "1.5", "x", ""] { assert command(["status", id.clone(), "--wait", bad.clone()]).output.reason == .Some("invalid-arguments") }
+    }
+    for c in [("18446744073709551615", 1u64), ("3601", 1), ("3600", 2), ("0", 2)] {
+        provide { World } {
+            set_up()?
+            std.sys.write_text("$FOLDER/deploy.json", DEPLOY.replace("\"verify_minutes\":1", "\"verify_minutes\":1,\"rehearsal_max_age_seconds\":${c.0}"))?
+            let _ = command(["rehearse"])
+            std.sys.Clock.TestControl.advance(std.time.seconds(3600))
+            assert command(["ship"]).output.state == "live" && count_calls("verify read") == c.1
+        }
     }
 }

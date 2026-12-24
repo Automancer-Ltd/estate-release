@@ -98,6 +98,7 @@
     "machine": [
       {"reason": "release-journal-busy", "exit": 75, "next": "release resume ID | release status", "when": "another command holds the route or the record"},
       {"reason": "release-machine-crashed", "exit": 5, "next": "release resume ID | release status", "when": "an error inside the release itself"},
+      {"reason": "journal-file-unreadable", "exit": 5, "next": "the file, and what to do with it", "when": "a file of the journal is damaged; nothing was run", "since": "1.4.0"},
       {"reason": "superseded", "exit": 0, "next": "release ship", "when": "status or supersede on a superseded record; retrySafe is false"}
     ],
     "launcher": [

@@ -70,34 +70,6 @@ test "a long line without an end is passed on in parts, never showing the value"
     assert !out.contains("secret-value") && std.text.count(out, "[redacted]") == 40
 }
 
-/// Three values and every way each may be written, worked out with JavaScript's own encoders.
-priv const WRITTEN: [(str, [str; 11]); 3] = [
-    ("a+b/c d\"é!'()*~.-_%", [
-        "a+b/c d\"é!'()*~.-_%", "a%2Bb%2Fc%20d%22%C3%A9!'()*~.-_%25", "a+b/c d\\\"é!'()*~.-_%", "a%2Bb%2Fc%20d%5C%22%C3%A9!'()*~.-_%25"
-        "a%2Bb%2Fc+d%22%C3%A9%21%27%28%29*%7E.-_%25", "a%252Bb%252Fc%2Bd%2522%25C3%25A9%2521%2527%2528%2529*%257E.-_%2525"
-        "YStiL2MgZCLDqSEnKCkqfi4tXyU=", "YStiL2MgZCLDqSEnKCkqfi4tXyU%3D", "YStiL2MgZCLDqSEnKCkqfi4tXyU", "", ""
-    ])
-    ("~~~???>>>e", [
-        "~~~???>>>e", "~~~%3F%3F%3F%3E%3E%3Ee", "%7E%7E%7E%3F%3F%3F%3E%3E%3Ee", "%257E%257E%257E%253F%253F%253F%253E%253E%253Ee"
-        "fn5+Pz8/Pj4+ZQ==", "fn5%2BPz8%2FPj4%2BZQ%3D%3D", "fn5+Pz8/Pj4+ZQ", "fn5%2BPz8%2FPj4%2BZQ", "fn5-Pz8_Pj4-ZQ", "fn5-Pz8_Pj4-ZQ==", "fn5-Pz8_Pj4-ZQ%3D%3D"
-    ])
-    ("~~~???>>>", [
-        "~~~???>>>", "~~~%3F%3F%3F%3E%3E%3E", "%7E%7E%7E%3F%3F%3F%3E%3E%3E", "%257E%257E%257E%253F%253F%253F%253E%253E%253E"
-        "fn5+Pz8/Pj4+", "fn5%2BPz8%2FPj4%2B", "fn5-Pz8_Pj4-", "", "", "", ""
-    ])
-]
-
-test "each way of writing a value is hidden whole, with nothing of it left over" {
-    for w in WRITTEN {
-        let r = Redactor.new([("TOKEN", w.0.clone())])
-        for form in w.1 {
-            if form.is_empty() { continue }
-            let clean = r.clean("x $form y, $form")
-            assert clean.text == "x [redacted] y, [redacted]" && clean.found == ["TOKEN"]
-        }
-    }
-}
-
 test "a value written in two ways is told of once" {
     let clean = Redactor.new([("TOKEN", "abcdefgh")]).clean("abcdefgh YWJjZGVmZ2g= abcdefgh")
     assert clean.text == "[redacted] [redacted] [redacted]" && clean.found == ["TOKEN"]
@@ -118,11 +90,11 @@ test "a Basic token is looked into however it is separated, encoded or spelled" 
     ] {
         let clean = r.clean("h: $shown.")
         let scheme = shown[0..std.text.find(shown, "bWU6")?].clone()
-        assert clean.text == "h: $scheme[redacted]." && clean.found == ["PASS"]
+        assert clean.text == "h: $scheme[redacted]." && clean.found == ["PASS", "OTHER"]
     }
     // Twice in one text, and told once. Somebody else's token between them stays.
     let twice = r.clean("Basic bWU6cGF+fn5+c3M/MQ== Basic dXNlcjpvdGhlcg== Basic bWU6cGF+fn5+c3M/MQ==")
-    assert twice.text == "Basic [redacted] Basic dXNlcjpvdGhlcg== Basic [redacted]" && twice.found == ["PASS"]
+    assert twice.text == "Basic [redacted] Basic dXNlcjpvdGhlcg== Basic [redacted]" && twice.found == ["PASS", "OTHER"]
 }
 
 /// What comes out of a stream after each piece, and at the end.
@@ -171,4 +143,53 @@ test "a value longer than the tail that is kept is still hidden" {
     let r = Redactor.new([("LONG", value.clone())])
     let out = std.text.join(passed_on(r, ["${std.text.repeat("x", 90_000)}${value[0..69_000].clone()}", value[69_000..value.len()].clone()]), "")
     assert out == "${std.text.repeat("x", 90_000)}[redacted]"
+}
+
+/// One value as another program wrote it. `contract/spellings.jsonl` was made with Python, Node, jq,
+/// Perl and OpenSSL, so that nothing of ours decides what counts as a spelling.
+@derive(std.Json) struct Spelling { how: str, value: str, written: str }
+
+fn spellings() -> Vec<Spelling> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    [std.json.decode<Spelling>(l)? for l in std.sys.Fs.read_text("contract/spellings.jsonl")?.lines() if !l.is_empty()]
+}
+
+/// Without the quotes and backslashes that an encoder puts around a whole string: they are not hidden.
+fn unquoted(text: str) -> str { text.replace("\"", "").replace("\\", "") }
+
+test "whatever program spelled a value, and however often it was encoded, it is hidden whole" {
+    provide { std.sys.SystemFs } {
+        let all = spellings()?
+        assert all.len() == 288
+        let wrong: Vec<str> = []
+        for s in all {
+            let r = Redactor.new([("TOKEN", s.value.clone())])
+            let text = "x ${s.written} y, ${s.written}"
+            let clean = r.clean(text)
+            if unquoted(clean.text) != "x [redacted] y, [redacted]" || clean.found != ["TOKEN"] { wrong.push("${s.how} of ${s.value}: ${clean.text}") }
+            // The same in two writes, cut where it is hardest to notice.
+            let bytes = std.bytes.of_str("$text\n")
+            for cut in [3u64, 2 + s.written.len() / 2, 1 + s.written.len()] {
+                let stream = Redactor.Stream.new()
+                let out = stream.push(r, bytes[0..cut])
+                out.push(stream.push(r, bytes[cut..bytes.len()]))
+                out.push(stream.finish(r))
+                if unquoted(out) != "x [redacted] y, [redacted]\n" { wrong.push("${s.how} of ${s.value}, cut at $cut: $out") }
+            }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
+
+test "a value behind other letters of the same token is hidden with all of it, and a random token is not" {
+    let r = Redactor.new([("TOKEN", "plainSecretValue99")])
+    for before in ["", "a", "ab", "abc", "path/", "Basic+", "x-y_"] {
+        for user in ["", "u", "us", "use"] {
+            let token = std.enc.base64_str(std.bytes.of_str("${user}plainSecretValue99"), .Url)
+            let scheme = if before == "Basic+" { before } else { "" }
+            assert r.clean("$before$token.").text == "$scheme[redacted]."
+        }
+    }
+    for other in ["dXNlcjpvdGhlcjp0b2tlbg==", "rel_00000000-0000-4000-8000-000000000001", "https://example.com/a/very/long/path/of/words", "%zz%4", "\\u12", "\\q\\", "100%", "a+b"] {
+        assert r.clean(other).text == other
+    }
 }

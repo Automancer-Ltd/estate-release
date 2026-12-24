@@ -79,12 +79,13 @@ fn Project.command(p: Project, program: Vec<str>, args: Vec<str>, env: Map<str, 
     for a in program.slice(1, program.len()) { std.sys.arg(mut command, a) }
     for a in args { std.sys.arg(mut command, a) }
     std.sys.in_dir(mut command, p.dir)
-    let all: Vec<str> = [
+    let usual: Vec<str> = [
         "PATH=${p.machine.path}", "GITHUB_ACTIONS=${p.github}", "RELEASE_JOURNAL_DIR=.release-records"
         "GITHUB_RUN_ID=1234", "CI=true", "ACME_TOKEN=synthetic-listed-value", "ACME_FLEET_VALUE=synthetic-fleet-value"
         "GITHUB_TOKEN=synthetic-unlisted-token", "PRIVATE_MARKER=synthetic-private-value", "XDG_RUNTIME_DIR=/fixture/runtime"
         "GIT_CONFIG_PARAMETERS='synthetic.helper=value'"
     ]
+    let all = [u.clone() for u in usual if !env.contains(u.split("=")[0])]
     if p.machine.pin is .Some(pin) {
         for v in ["RELEASE_MACHINE_REF=$pin", "HOME=${p.machine.home}", "ESTATE_RELEASE_GH_TOKEN=${p.machine.token}"] { all.push(v.clone()) }
     } else { for v in ["ESTATE_RELEASE_CHOSEN=1", "HOME=${p.dir}/home"] { all.push(v.clone()) } }

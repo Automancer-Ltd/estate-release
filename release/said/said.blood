@@ -1,0 +1,100 @@
+/// What a step said, once it is safe to keep. This is the only way in: a step's words reach a reply
+/// file, a record, a result, a log or a hook as a [[Said]], and only [[hear]] makes one.
+///
+/// The answer is read before it is cleaned, so it does not matter how a credential was spelled. Where
+/// nothing is hidden, not a byte changes: numbers, order, spaces and strings that hold JSON stay as
+/// they were written.
+namespace release.said
+
+/// One line that is a JSON object, or what kind of nothing it was instead.
+@derive(std.Json, Eq, Show)
+pub enum Said {
+    Nothing
+    /// Not one line, or no JSON object. What it was is not kept.
+    Rubbish
+    Object { priv text: str }
+}
+
+/// The object as text, if there is one.
+pub fn Said.object(s: Said) -> Option<str> { if s is .Object { text } { .Some(text.clone()) } else { .None } }
+
+/// What was heard, whose values were taken out of it, and whether that spoiled it.
+pub struct Heard { pub said: Said, pub found: Vec<str>, pub spoiled: bool }
+
+pub fn hear(raw: str, hide: release.Redactor) -> Heard {
+    let line = raw.clone()
+    if line.ends_with("\n") { line = line[0..line.len() - 1].clone() }
+    if line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
+    if line.is_empty() { return Heard { said: .Nothing, found: [], spoiled: false } }
+    let rubbish = Heard { said: .Rubbish, found: hide.clean(line).found, spoiled: false }
+    if line.contains("\n") || line.contains("\r") || !line.trim().starts_with("{") { return rubbish }
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(line)
+    if parsed is .Err(_) { return rubbish }
+    let c = Cleaning { out: "", found: [], open: [], clash: false }
+    c.go_over(line, hide)
+    // Two keys that are the same now were two different things, and a value that reaches from one part
+    // of the answer into the next cannot be taken out of it.
+    let across = hide.clean(c.out)
+    if c.clash || !across.found.is_empty() {
+        for name in across.found { c.note(name) }
+        return Heard { said: .Rubbish, found: c.found.clone(), spoiled: true }
+    }
+    Heard { said: .Object(c.out.clone()), found: c.found.clone(), spoiled: false }
+}
+
+/// The keys of an object so far, and which of them were changed.
+priv struct Keys { names: Vec<str>, changed: Vec<bool> }
+
+priv struct Cleaning { out: str, found: Vec<str>, open: Vec<Keys>, clash: bool }
+
+priv fn Cleaning.note(mut c: Cleaning, name: str) { if !c.found.contains(name) { c.found.push(name.clone()) } }
+
+/// Copies valid JSON, with each string and number cleaned by what it means.
+priv fn Cleaning.go_over(mut c: Cleaning, line: str, hide: release.Redactor) {
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        let start = i
+        if b == '"' {
+            i += 1
+            while line.byte(i) != '"' { i += if line.byte(i) == '\\' { 2 } else { 1 } }
+            i += 1
+            c.string(line[start..i].clone(), hide, is_key(line, i))
+        } else if b == '-' || (b >= '0' && b <= '9') {
+            while i < line.len() && is_number(line.byte(i)) { i += 1 }
+            let number = line[start..i].clone()
+            let clean = hide.clean(number)
+            for name in clean.found { c.note(name) }
+            c.out.push(if clean.found.is_empty() { number } else { std.json.encode(clean.text) })
+        } else {
+            if b == '{' { c.open.push(Keys { names: [], changed: [] }) }
+            if b == '}' { let _ = c.open.pop() ?? Keys { names: [], changed: [] } }
+            c.out.push(line[i..i + 1].clone())
+            i += 1
+        }
+    }
+}
+
+priv fn is_number(b: u8) -> bool { (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E' }
+
+/// Whether a colon follows.
+priv fn is_key(line: str, after: u64) -> bool {
+    let i = after
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    i < line.len() && line.byte(i) == ':'
+}
+
+priv fn Cleaning.string(mut c: Cleaning, written: str, hide: release.Redactor, key: bool) {
+    let plain = std.json.decode<str>(written) ?? ""
+    let clean = hide.clean(plain)
+    for name in clean.found { c.note(name) }
+    let changed = !clean.found.is_empty()
+    if key && c.open.len() > 0 {
+        let last = c.open.len() - 1
+        let keys = c.open[last]
+        for i in 0..keys.names.len() { if keys.names[i] == clean.text && (changed || keys.changed[i]) { c.clash = true } }
+        c.open[last].names.push(clean.text.clone())
+        c.open[last].changed.push(changed)
+    }
+    c.out.push(if changed { std.json.encode(clean.text) } else { written.clone() })
+}

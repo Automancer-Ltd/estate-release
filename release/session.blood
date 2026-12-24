@@ -64,7 +64,7 @@ pub fn Session.run(mut s: Session) -> Answered needs { Working } {
         Refusal { reason, next } => s.refuse(Refusal { reason, next }),
         Busy {} => { s.refresh(); s.busy("release-journal-busy") },
         StillRunning { step } => s.busy("${step.name()}-still-running"),
-        Unreadable { path } => s.crashed("cannot read $path"),
+        Unreadable { path } => s.damaged(Unreadable { path }),
         std.sys.IoError { kind, path } => s.crashed("cannot use $path: $kind"),
     }
     // A worker that stopped before it got under way answers for the command that started it.
@@ -87,12 +87,20 @@ priv fn Session.busy(s: Session, reason: str) -> Answered {
     Answered { code: 75, output: out }
 }
 
-priv fn Session.crashed(mut s: Session, why: str) -> Answered needs { Working } {
+priv fn Session.crashed(mut s: Session, why: str) -> Answered needs { Working } { s.broke(why, "release-machine-crashed", .None) }
+
+/// A file of the journal cannot be read. Says which, and what a person can do.
+priv fn Session.damaged(mut s: Session, what: Unreadable) -> Answered needs { Working } {
+    s.broke("cannot read ${what.path}", "journal-file-unreadable", .Some(what.way_out()))
+}
+
+priv fn Session.broke(mut s: Session, why: str, reason: str, next: Option<str>) -> Answered needs { Working } {
     complain("release: $why\n")
     s.refresh()
     let out = s.show(.Some("crash"))
-    out.reason = .Some("release-machine-crashed")
-    out.next = .Some(if out.release is .Some(id) { "release resume $id" } else { "release status" })
+    out.reason = .Some(reason.clone())
+    let usual = if out.release is .Some(id) { "release resume $id" } else { "release status" }
+    out.next = .Some(if next is .Some(way) { way.clone() } else { usual })
     if s.telling is .Some(config) && s.latest is .Some(_) {
         s.tell(config, out)
         if s.latest is .Some(r) && r.context.notifications is .Some(all) && all.lookup("crash") is .Some(sent) { out.notify = .Some(sent) }
@@ -150,9 +158,10 @@ priv fn Session.status(mut s: Session, saved: Option<Record>, route: Option<str>
     }
     let code: u8 = 0
     if wait is .Some(seconds) {
-        let until = std.sys.Clock.now() + seconds * 1_000_000_000
+        let from = std.sys.Clock.now()
         while s.latest is .Some(r) && !r.settled() {
-            if std.sys.Clock.now() >= until { code = 75; break }
+            // Whole seconds are compared, so that no number of them is too large.
+            if (std.sys.Clock.now() - from) / 1_000_000_000 >= seconds { code = 75; break }
             std.sys.Clock.sleep(std.time.millis(100))
             if s.journal.read(r.id)? is .Some(newer) { s.latest = .Some(newer) }
         }
@@ -242,10 +251,10 @@ pub fn Session.release(mut s: Session, command: Command, saved: Option<Record>, 
         defer permit.Route.release(move taken)
         s.under_lock(command, saved, p, taken, mut acked)?
     }
-    let .Some(latest) = s.latest.clone() else { fail Unreadable { path: s.journal.dir.clone() } }
+    let .Some(latest) = s.latest.clone() else { return s.crashed("the release left no record") }
     if command.detaches() && s.worker is .None { return s.hand_over(latest, p)? }
     if latest.state is .Doing { phase: .Verifying } { s.verify(p, latest)? }
-    let .Some(final) = s.latest else { fail Unreadable { path: s.journal.dir.clone() } }
+    let .Some(final) = s.latest else { return s.crashed("the release left no record") }
     let out = s.show(.None)
     let code = exit_code(final, command)
     // The record keeps its failed state; the command itself succeeded.
@@ -533,11 +542,11 @@ pub fn Session.acknowledge(s: Session, a: Answered) needs { std.sys.Fs } {
     if s.ack is .Some(path) { let _ = try note(path, std.json.encode(Ack { code: a.code, output: a.output.clone() })) }
 }
 
-priv fn Session.hand_over(s: Session, r: Record, p: Project) -> Answered needs { Working } fails { Unreadable, std.sys.IoError } {
+priv fn Session.hand_over(mut s: Session, r: Record, p: Project) -> Answered needs { Working } fails { Unreadable, std.sys.IoError } {
     let argv: Vec<str> = ["--release-worker", r.id.clone(), "${r.seq}"]
     for a in s.argv { if a != "--detach" { argv.push(a.clone()) } }
     let log = "${s.journal.dir}/${r.id}.run.log"
-    s.start_child(argv, log, p.config.detach, true)? ?? fail Unreadable { path: log }
+    s.start_child(argv, log, p.config.detach, true)? ?? return s.crashed("the command that was to go on did not start; see $log")
 }
 
 /// Starts this program again so that it outlives the caller, and waits until it says that it is

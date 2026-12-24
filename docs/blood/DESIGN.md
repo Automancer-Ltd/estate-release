@@ -175,7 +175,8 @@ trials always leave two such files open, and every step says which files it was 
 | `release/record`, `moment` | The record as types, with the saved names and JSON | No |
 | `release/protocol` | What a step reads, and what its answer means | No |
 | `release/config`, `command` | `deploy.json`, the command line and the result line | No |
-| `release/redact` | Removing credentials from text and streams | No |
+| `release/redact` | Removing credentials from text and streams, however they were encoded | No |
+| `release/said` | What a step answered, once it is safe to keep. The only way in | No |
 | `release/drive` | Runs each phase, saves, and goes on until the goal or a stop | Through services |
 | `release/session` | One command: who may touch the route, who is told, what goes on afterwards | Through services |
 | `release/journal` | The folder of records and its locks | Files |
@@ -189,6 +190,14 @@ trials always leave two such files open, and every step says which files it was 
   into one of seven places, each with the evidence that it must have. A command is one of the eight documented forms, and
   what is known of a call is one of three cases.
 - **Each phase has its own outcomes.** Only a verification can measure a failure or hold.
+- **What a step says has one way in.** `said.hear` reads the answer as JSON, cleans every string, key and number by what
+  it means, and makes a `Said`. Replies, records, results and hooks take only a `Said`, so none of them can hold an
+  answer that was not cleaned. Where nothing is hidden, not a byte changes. Two keys that would become one, or a value
+  that reaches from one part of the answer into the next, spoil the answer, and it is refused.
+- **No list of spellings.** `redact` reads a text as its next reader would, through JSON's escapes, percent codes, forms
+  and Base64, up to three deep. Each byte remembers where it came from, so whatever spelled a credential is covered.
+  Deeper nesting is not read.
+- **One time limit covers a whole call**: the input that the step is slow to read, both of its outputs, and its exit.
 - **Failures are typed.** `Refused`, `Failed`, `Temporary`, `Crashed` and `Held` are cases, and exit codes come from
   one exhaustive `match`.
 - **A held lock is a linear value**, so forgetting to release one does not compile. The compiler caught exactly that

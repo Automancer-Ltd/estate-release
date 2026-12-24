@@ -87,11 +87,10 @@ pub fn interpret(step: Step, ending: Ending, cut_short: bool) -> Result<Reply, S
     let .Exited { code, said } = ending else {
         return .Err(if ending is .OutOfTime && cut_short { .Temporary { reason: "$name-deadline-expired", next: .None, pending: false } } else { .Crashed { reason: .None } })
     }
-    let line = one_line(said)
-    let diagnostic: Option<Diagnostic> = if line is .Some(l) { Diagnostic.parse(l) } else { .None }
+    let line = said.object() ?? ""
+    let diagnostic = Diagnostic.parse(line)
     if code == 75 { return .Err(temporary(name, diagnostic)) }
-    let .Some(text) = line else { return .Err(.Crashed { reason: .None }) }
-    let reply = Reply.parse(text)
+    let reply = Reply.parse(line)
     match code {
         0 => if reply is .Some(r) { .Ok(r.clone()) } else { .Err(.Crashed { reason: .None }) },
         10 => if diagnostic is .Some(d) { .Err(.Refused { reason: d.reason.clone(), next: d.fix.clone() }) } else { .Err(.Crashed { reason: .None }) },
@@ -110,13 +109,13 @@ pub fn interpret_rehearsal(step: Step, ending: Ending) -> Result<Reply, Stop> {
         .Signalled => return .Err(.Crashed { reason: .Some("$name-terminated-by-signal") }),
         .TooMuch | .NotStarted => return .Err(.Crashed { reason: .Some("$name-probe-crashed") }),
     }
-    let .Some(line) = one_line(said) else { return .Err(invalid) }
+    let line = said.object() ?? ""
     let diagnostic = Diagnostic.parse(line)
     let reply = Reply.parse(line)
     let speaks = diagnostic is .Some(_) || reply is .Some(_)
     if code == 0 && reply is .Some(r) { return .Ok(r.clone()) }
     if code == 10 && diagnostic is .Some(d) { return .Err(.Refused { reason: d.reason.clone(), next: d.fix.clone() }) }
-    if code == 75 && (line.is_empty() || speaks) { return .Err(temporary(name, diagnostic)) }
+    if code == 75 && (said is .Nothing || speaks) { return .Err(temporary(name, diagnostic)) }
     if code != 0 && code != 10 && code != 75 && speaks { return .Err(failed(name, code, diagnostic)) }
     .Err(invalid)
 }
@@ -133,14 +132,6 @@ priv fn failed(name: str, code: u8, said: Option<Diagnostic>) -> Stop {
         .Some(d) => .Failed { reason: d.reason.clone(), next: .Some(d.fix.clone()) },
         .None => .Failed { reason: "$name-exit-$code", next: .None },
     }
-}
-
-/// The text without its line ending, if it is one line.
-priv fn one_line(text: str) -> Option<str> {
-    let line = text.clone()
-    if line.ends_with("\n") { line = line[0..line.len() - 1].clone() }
-    if line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
-    if line.contains("\n") || line.contains("\r") { .None } else { .Some(line) }
 }
 
 /// Evidence as its step's own type, held to the contract.

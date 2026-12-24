@@ -4,6 +4,8 @@ namespace release
 
 pub fn main() -> u8 {
     provide { std.sys.Host, keep.OnThisSystem } {
+        // Whoever reads what this writes may go away. That must not end a release in the middle.
+        std.sys.Process.ignore_sigpipe()
         let argv = std.os.args()
         if help_for(argv) is .Some(text) { return say(text, 0) }
         let folder = std.path.resolve(".") ?? "."
@@ -18,15 +20,19 @@ pub fn main() -> u8 {
 /// The hidden command that `action.yml` uses.
 priv const ACTION: str = "--action"
 
-/// Writes to stdout and answers the exit code to end with.
-priv fn say(text: str, code: u8) -> u8 needs { std.sys.Stdio } {
-    let _ = try std.sys.Stdio.write_out(text)
+/// Writes the result to stdout and answers the exit code to end with. If nobody reads it any more, the
+/// code still says how it went. If it could not be written, a caller must not take the code alone for a
+/// result, so that is a crash.
+pub fn say(text: str, code: u8) -> u8 needs { std.sys.Stdio } {
+    let written: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(text)
+    if written is .Err(e) && !(e.kind is .BrokenPipe) {
+        complain("release: could not write the result: ${e.kind}\n")
+        return 5
+    }
     code
 }
 
 priv fn keep_as_told() -> u8 needs { Working } {
-    // The release that started this may be gone, and with it whoever reads its stderr.
-    std.sys.Process.ignore_sigpipe()
     let text = std.bytes.Bytes.new()
     let kept: Option<()> = try {
         while std.sys.Stdio.read_in(mut text)? > 0 {}
@@ -73,8 +79,11 @@ priv fn act(folder: str) -> u8 needs { Working, Api } {
     let s = Session.start(i.words, folder, i.journal)
     let done = s.answer()
     let line = std.json.encode(done.output)
-    if !i.report(line, done.code, done.output) { complain("release: could not write the action's outputs\n") }
-    say("$line\n", done.code)
+    let code = say("$line\n", done.code)
+    if i.report(line, done.code, done.output) { return code }
+    // The next step of the workflow would go on without knowing which release this was.
+    complain("release: could not write the action's outputs\n")
+    if code == 0 { 5 } else { code }
 }
 
 /// What this process knows before it reads anything.
@@ -95,6 +104,8 @@ priv fn Session.start(argv: Vec<str>, folder: str, journal: str) -> Session need
 priv fn Session.answer(mut s: Session) -> Answered needs { Working } {
     let place = std.sys.Env.var("GITHUB_ACTIONS")
     if !(place is .None | .Some("true") | .Some("false")) || std.sys.Env.var("RELEASE_JOURNAL_DIR") == .Some("") {
+        // Where this runs is not known then, so the result does not say that it is on GitHub.
+        s.journal.github = false
         return s.refuse(Refusal.new("invalid-release-environment", "release status"))
     }
     if s.outdated_launcher {

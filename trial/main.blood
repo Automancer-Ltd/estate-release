@@ -3,6 +3,7 @@
 /// where `contract/meant.json` says that a difference is meant.
 /// `trial kill PROGRAM... [-- OTHER...]`: real kills at every stage, carried on by the same
 /// program or by the other one.
+/// `trial front PROGRAM...`: the parts that only count when the built program uses them.
 /// `trial prove [--changed]`: builds the program and runs all of it.
 /// `trial project DIR`: leaves a throwaway project behind, for the workflows.
 /// `trial pack OUT PLATFORM=FILE...`: makes `release.mjs`.
@@ -45,6 +46,7 @@ pub fn main() -> u8 {
                     0
                 },
                 "pack" => pack(args[1], args.slice(2, args.len()))?,
+                "front" => front(rest, m, only)?,
                 "kill" => kill_all(rest, m, only)?,
                 _ => usage(),
             }
@@ -56,7 +58,7 @@ pub fn main() -> u8 {
 }
 
 fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: trial prove [--changed], or trial check|record|kill PROGRAM... [-- OTHER...], or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
+    std.sys.Stdio.eprintln("usage: trial prove [--changed], or trial check|record|front|kill PROGRAM... [-- OTHER...], or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
     2
 }
 

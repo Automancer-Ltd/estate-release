@@ -1,0 +1,74 @@
+/// What may be kept of an answer, and what an answer has to keep.
+namespace release
+
+test "an answer with nothing to hide is kept to the byte" {
+    let r = Redactor.new([("TOKEN", "plainSecretValue99")])
+    for line in [
+        "{}", "{ \"a\" : 1 }", "{\"a\":9007199254740993,\"b\":1.0,\"c\":1e3,\"d\":-0,\"e\":0.1000,\"f\":123456789012345678901234567890}", "{\"z\":1,\"a\":2,\"z\":3}"
+        "{\"text\":\"\\u00e4 \\/ \\n \\\"{\\\\\\\"k\\\\\\\": 1}\\\"\"}", "{\"json\":\"{\\\"n\\\": 1.0}\"}", "{\"deep\":[[{\"a\":[true,false,null,\"\"]}]]}", "\t{\"a\":1} "
+    ] {
+        let h = said.hear("$line\r\n", r)
+        assert h.said.object() == .Some(line.clone()) && h.found.is_empty() && !h.spoiled
+    }
+}
+
+test "what is no line with an object is not kept, and nothing at all is told apart from that" {
+    let r = Redactor.new([])
+    for nothing in ["", "\n", "\r\n"] { assert said.hear(nothing, r).said == .Nothing }
+    for bad in ["x", " ", "[]", "\"{}\"", "1", "{", "{}{}", "{}\n{}", "{}\r{}", "{}\n\n", "{\"a\":}", "{'a':1}", "null"] { assert said.hear(bad, r).said == .Rubbish }
+}
+
+/// Whether anything of the answer spells `value`, for a reader that decodes it once more.
+fn still_spells(text: str, value: str) -> bool {
+    !Redactor.new([("ONE", value.clone())]).clean(text).found.is_empty()
+}
+
+test "whatever program spelled a value, no part of an answer keeps it" {
+    provide { std.sys.SystemFs } {
+        for s in spellings()? {
+            let r = Redactor.new([("TOKEN", s.value.clone())])
+            let text = std.json.encode(s.written)
+            let whole = [
+                ("{\"done\":true,\"evidence\":{\"a\":$text}}", "{\"done\":true,\"evidence\":{\"a\":\"[redacted]\"}}"), ("{\"evidence\":{\"list\":[1,{\"b\":$text}],\"c\":2.50}}", "{\"evidence\":{\"list\":[1,{\"b\":\"[redacted]\"}],\"c\":2.50}}")
+                ("{\"evidence\":{$text:{\"n\":1}}}", "{\"evidence\":{\"[redacted]\":{\"n\":1}}}"), ("{\"reason\":$text,\"fix\":\"f\"}", "{\"reason\":\"[redacted]\",\"fix\":\"f\"}")
+            ]
+            for c in whole {
+                let h = said.hear(c.0, r)
+                assert "${s.how} of ${s.value}: ${unquoted(h.said.object() ?? "nothing")}" == "${s.how} of ${s.value}: ${unquoted(c.1)}"
+                // It is still JSON.
+                let _ = std.json.Value.parse(h.said.object() ?? "")?
+                assert h.found == ["TOKEN"] && !h.spoiled && !still_spells(h.said.object() ?? "", s.value)
+            }
+        }
+    }
+}
+
+test "a number that is a credential is hidden, and one that is not is left" {
+    let r = Redactor.new([("PIN", "12345678")])
+    assert said.hear("{\"a\":12345678,\"b\":[-9123456780,1234567,12345678.0]}", r).said.object() == .Some("{\"a\":\"[redacted]\",\"b\":[\"-9[redacted]0\",1234567,\"[redacted].0\"]}")
+}
+
+test "an answer that cannot be mended is not kept" {
+    let r = Redactor.new([("A", "plainSecretValue99"), ("B", "otherSecretValue1"), ("C", "\"a\":1,\"b\":2")])
+    for bad in [
+        // Two keys that are one now.
+        "{\"plainSecretValue99\":1,\"otherSecretValue1\":2}", "{\"e\":{\"[redacted]\":1,\"plainSecretValue99\":2}}", "{\"plainSecretValue99\":2,\"[redacted]\":1}"
+        // A value that is itself a piece of JSON.
+        "{\"a\":1,\"b\":2}", "{\"e\":{\"a\":1,\"b\":2}}"
+    ] {
+        let h = said.hear(bad, r)
+        assert h.said == .Rubbish && h.spoiled && !h.found.is_empty()
+    }
+    // The same name in two objects is no clash.
+    let two = said.hear("{\"x\":{\"plainSecretValue99\":1},\"y\":{\"plainSecretValue99\":1}}", r)
+    assert two.said.object() == .Some("{\"x\":{\"[redacted]\":1},\"y\":{\"[redacted]\":1}}") && !two.spoiled
+}
+
+test "a reply file holds only what was heard, and reads back as that" {
+    let r = Redactor.new([("A", "plainSecretValue99")])
+    for line in ["", "x", "{\"a\":1.0}", "{\"a\":\"plainSecretValue99\"}"] {
+        let ending = Ending.Exited { code: 3, said: said.hear(line, r).said }
+        let text = std.json.encode(ending)
+        assert !text.contains("plainSecretValue99") && std.json.decode<Ending>(text)? == ending
+    }
+}

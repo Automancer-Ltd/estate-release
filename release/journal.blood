@@ -13,8 +13,21 @@ pub struct Journal {
 @derive(Copy)
 pub struct Busy {}
 
-/// A record that cannot be read. Guessing past it could write twice.
+/// A file of the journal that is there and cannot be read. Guessing past it could write twice.
 pub struct Unreadable { pub path: str }
+
+/// What a person can safely do about it, by what the file is for.
+pub fn Unreadable.way_out(u: Unreadable) -> str {
+    let name = std.path.file_name(u.path) ?? u.path.clone()
+    let stopped = "The command stopped, because $name in the journal cannot be read."
+    if name.starts_with("writers-") { return "$stopped It only says in which order releases wrote. Move it out of the journal, then run release ship." }
+    if name.ends_with(".writing") { return "$stopped Wait for or stop the previous step, workers and helpers. Only if all have exited, move it out of the journal, then run release resume ${name[1..name.len() - 8].clone()}." }
+    if name.ends_with(".reply") {
+        let call = name[1..name.len() - 6].clone()
+        return "$stopped It says how one write ended. Only if nothing of that step still runs, move it and .$call.lock out of the journal, then run release resume ${call.split(".")[0]}."
+    }
+    "$stopped Put back a sound copy of it, from the workflow's artifact or from the last RELEASE_RECORD_JSON line of its log. Without one, check at the provider what that release did, move the file out of the journal, then run release ship."
+}
 
 /// A held lock. The kernel frees it however this program ends.
 pub linear struct Held {
