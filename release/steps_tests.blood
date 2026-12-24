@@ -72,10 +72,10 @@ test "a listed value reaches neither the answer nor stderr, and its owner is tol
         assert errors == "err [redacted]\nlast [redacted]release: removed the value of TOKEN from the upload step's output. Keep credentials out of step output.\n"
         // Nothing to tell when nothing was removed from the answer.
         assert ran("echo '{}'; echo also fine >&2", "", 20_000, hidden)?.1 == "also fine\n"
-        // What cannot be mended is not kept, and that is said as well.
-        let (spoiled, why) = ran("echo '{\"secret-value-1\":1,\"[redacted]\":2}'", "", 20_000, hidden)?
-        assert spoiled == .Exited { code: 0, said: .Rubbish }
-        assert why == "release: removed the value of TOKEN from the upload step's output. Keep credentials out of step output.\nrelease: the upload step's answer makes no sense without it, so none of it was kept.\n"
+        // Two names that would be the same are numbered.
+        let (numbered, why) = ran("echo '{\"secret-value-1\":1,\"[redacted]\":2}'", "", 20_000, hidden)?
+        assert numbered == answered("{\"[redacted] 2\":1,\"[redacted]\":2}")
+        assert why == "release: removed the value of TOKEN from the upload step's output. Keep credentials out of step output.\n"
     }
 }
 

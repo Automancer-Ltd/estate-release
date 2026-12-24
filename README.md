@@ -368,8 +368,7 @@ on stdin, followed by a newline.
   [what is hidden and what is not](#what-is-hidden-and-what-is-not). If a Base64
   token such as an HTTP Basic credential contains a listed value, the whole
   token is masked. The rest of the evidence is kept as it was written, to the
-  byte. An answer that makes no sense without the value, because two of its
-  keys would become the same, is refused. When the machine removes
+  byte. An answer stays an answer whatever is listed. When the machine removes
   a value from stdout it names the variable on stderr. Values shorter than
   8 characters and the standard variables above are left alone. Later steps
   receive the redacted evidence, so read a credential from the environment,
@@ -411,13 +410,21 @@ journal, the result and the notification.
   Sixteen letters are 96 bits, so no ordinary word is ever taken for a part of a key.
 - **A listed value of several lines** is hidden whole, and so is each of its lines with at least 8 characters, wherever it
   stands. The `-----BEGIN` and `-----END` lines of a key stay.
-- **In a listed JSON document, every text and number with at least 8 characters,** wherever it stands alone, unless its name
-  says that it is harmless. The harmless names are `type`, `project_id`, `project_number`, `quota_project_id`,
-  `private_key_id`, `client_email`, `client_id`, `auth_uri`, `token_uri`, `auth_provider_x509_cert_url`,
-  `client_x509_cert_url`, `universe_domain`, `storage_bucket`, `region`, `location`, `zone`, `environment`, `tenant_id`,
-  `subscription_id`. They count in any case, and with or without `_` or `-`.
-- Under a harmless name an address is still hidden if it has a user, a query or a part that looks random: 8 digits, 16
-  letters and digits in a row that mix cases or have a digit among them, or 24 of any kind. So is a text that also stands under another name.
+- **Every text and long number inside a listed value,** wherever it stands alone: in a JSON document, also one that is
+  damaged, or on each line; behind `=` or `: ` in settings; between quotation marks. Only what stands directly under a
+  harmless name stays. The names of an identifier are `project_id`, `project_number`, `quota_project_id`, `private_key_id`,
+  `client_email`, `client_id`, `tenant_id` and `subscription_id`. Under these a text stays unless it is an address that is
+  not open. The names of a word are `type`, `region`, `location`, `zone`, `environment`, `auth_uri`, `token_uri`,
+  `auth_provider_x509_cert_url`, `client_x509_cert_url`, `universe_domain` and `storage_bucket`. Under these a text stays only
+  if it is open: no user, no query, and no part that looks random. They count in any case, and with or without `_` or `-`.
+- **Of a hidden text, each part that looks random and each password in an address,** because an error often names only that. A
+  part looks random with 8 digits, with 16 letters and digits in a row that mix cases or have a digit among them, or with 24
+  of any kind. A name in a document that looks random is hidden as well.
+
+**An answer keeps its form.** Only its texts, names and numbers are cleaned, each for itself, so no listed value can turn an
+answer into none. That is why these stay, even if a listed value is the same: the names of the protocol, its words for
+`change`, `schema` and a check, a full commit under `commit` or in `restored`, and the time in `activatedAt`. Two names that
+become the same are numbered.
 
 **Do not rely on it for these. They stay readable:**
 
@@ -427,7 +434,9 @@ journal, the result and the notification.
 - A key or a credential that is encrypted, compressed, reversed, or in Base64 twice.
 - Base64 of a credential that is broken into lines of fewer than 20 letters.
 - A credential with other text in the middle of it, or inside more than three encodings.
-- A text in a listed document with fewer than 8 characters, or under a harmless name.
+- A text in a listed value with fewer than 8 characters, or an identifier under a harmless name.
+- A short word in a file of another form, such as the password after `password` in a `.netrc`, unless it looks random.
+- In an answer, a listed value that is only punctuation and names of JSON. On stderr it is hidden.
 
 ### Starting work that outlives the caller
 

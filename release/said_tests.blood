@@ -8,7 +8,7 @@ test "an answer with nothing to hide is kept to the byte" {
         "{\"text\":\"\\u00e4 \\/ \\n \\\"{\\\\\\\"k\\\\\\\": 1}\\\"\"}", "{\"json\":\"{\\\"n\\\": 1.0}\"}", "{\"deep\":[[{\"a\":[true,false,null,\"\"]}]]}", "\t{\"a\":1} "
     ] {
         let h = said.hear("$line\r\n", r)
-        assert h.said.object() == .Some(line.clone()) && h.found.is_empty() && !h.spoiled
+        assert h.said.object() == .Some(line.clone()) && h.found.is_empty()
     }
 }
 
@@ -43,7 +43,7 @@ test "whatever program spelled a value, no part of an answer keeps it" {
                 assert "${s.how} of ${s.value}: ${unquoted(h.said.object() ?? "nothing")}" == "${s.how} of ${s.value}: ${unquoted(c.1)}"
                 // It is still JSON.
                 let _ = std.json.Value.parse(h.said.object() ?? "")?
-                assert h.found == ["TOKEN"] && !h.spoiled && !still_spells(h.said.object() ?? "", s.value)
+                assert h.found == ["TOKEN"] && !still_spells(h.said.object() ?? "", s.value)
             }
         }
     }
@@ -66,7 +66,7 @@ test "a credential that comes back as a number or as a document is hidden" {
     for n in ["4827159360", "4.82715936e9", "4.82715936E+09", "48271593600e-1", "4827159360.0", "-4827159360", "1.482715936e10", "91827364550918273645", "91827364550918270000", "9.182736455091827e+19", "-9.182736455091827e+19"] {
         let h = said.hear("{\"evidence\":{\"n\":$n,\"size\":48271593,\"e\":4.827e3}}", r)
         assert "$n: ${h.said.object()}" == "$n: ${Option.Some("{\"evidence\":{\"n\":\"[redacted]\",\"size\":48271593,\"e\":4.827e3}}")}"
-        assert h.found.len() == 1 && !h.spoiled
+        assert h.found.len() == 1
     }
     // By their digits too, where the value alone is too common to count or is one end of the number.
     let small = Redactor.new([("CODE", "1234.5678901"), ("ZEROS", "00000012"), ("LIST", "[       ]"), ("KEY", "0x5b8d80fe21"), ("TINY", "0.012345678"), ("DEBT", "-7364551827")])
@@ -76,10 +76,11 @@ test "a credential that comes back as a number or as a document is hidden" {
     for line in ["{\"n\":12,\"m\":1.2e1,\"l\":[],\"o\":12345678901,\"p\":1.2345678901e999999999999999999999}"] { assert said.hear(line, small).said.object() == .Some(line.clone()) }
     for d in [KEY_FILE.clone(), "{\"n\":[1.0,null,true],\"key\":\"fixture-only-inner-value\",\"type\":\"\\u0064ummy\"}", "{ \"key\" :\t\"fixture-only-inner-value\" , \"type\" : \"dummy\", \"n\":[ 1e0 ,null, true ] }"] {
         let h = said.hear("{\"a\":$d,\"b\":[$d],\"c\":${std.json.encode(d)}}", r)
-        assert h.said.object() == .Some("{\"a\":\"[redacted]\",\"b\":[\"[redacted]\"],\"c\":\"[redacted]\"}") && h.found == ["ACCOUNT"]
-        // The answer itself is the key file, so nothing of it can be kept.
-        let whole = said.hear(d, r)
-        assert whole.said == .Rubbish && whole.spoiled && whole.found == ["ACCOUNT"]
+        // Its texts and numbers go, whatever their length, and its names stay.
+        let left = d.clone()
+        for gone in ["\"fixture-only-inner-value\"", "\"dummy\"", "\"\\u0064ummy\""] { left = left.replace(gone, "\"[redacted]\"") }
+        for one in ["[1,", "[1.0,", "[ 1e0 ,"] { left = left.replace(one, one.replace("1.0", "1").replace("1e0", "1").replace("1", "\"[redacted]\"")) }
+        assert "$d: ${h.said.object()}" == "$d: ${Option.Some("{\"a\":$left,\"b\":[$left],\"c\":\"[redacted]\"}")}" && h.found == ["ACCOUNT"]
     }
     // Another document is not touched, however much of it is the same.
     for other in ["{\"type\":\"dummy\",\"public_key\":\"fixture-only-inner-value\"}".replace("only", "public"), "{\"type\":\"dummy\"}", "{\"type\":\"dummy\",\"key\":\"other\",\"n\":[1,null,true]}", "[]", "{}", "[1,null,true]"] {
@@ -88,26 +89,50 @@ test "a credential that comes back as a number or as a document is hidden" {
     }
 }
 
-test "an answer that cannot be mended is not kept" {
+test "names that are the same once they are cleaned are numbered, and none is lost" {
     let r = Redactor.new([("A", "plainSecretValue99"), ("B", "otherSecretValue1"), ("C", "\"a\":1,\"b\":2")])
-    for bad in [
-        // Two keys that are one now.
-        "{\"plainSecretValue99\":1,\"otherSecretValue1\":2}", "{\"plainSecretValue99\" :1,\"otherSecretValue1\"\t:2}", "{\"plainSecretValue99\"\n:1,\"otherSecretValue1\"\r\n:2}", "{\"e\":{\"[redacted]\":1,\"plainSecretValue99\":2}}", "{\"plainSecretValue99\":2,\"[redacted]\":1}"
-        // A value that is itself a piece of JSON.
-        "{\"a\":1,\"b\":2}", "{\"e\":{\"a\":1,\"b\":2}}"
-    ] {
-        let h = said.hear(bad, r)
-        assert h.said == .Rubbish && h.spoiled && !h.found.is_empty()
-    }
-    // Without a credential it would only be rubbish, and it says whose was in it either way.
+    for c in [
+        ("{\"plainSecretValue99\":1,\"otherSecretValue1\":2}", "{\"[redacted] 2\":1,\"[redacted]\":2}"), ("{\"otherSecretValue1\"\n:2,\"plainSecretValue99\"\t:1}", "{\"[redacted]\":2,\"[redacted] 2\"\t:1}")
+        ("{\"e\":{\"[redacted]\":1,\"plainSecretValue99\":2}}", "{\"e\":{\"[redacted]\":1,\"[redacted] 2\":2}}"), ("{\"plainSecretValue99\":1,\"plainSecretValue99\":2}", "{\"[redacted]\":1,\"[redacted]\":2}")
+        // The same name in two objects, and the same text twice.
+        ("{\"[redacted]\":1,\"x\":{\"plainSecretValue99\":2}}", "{\"[redacted]\":1,\"x\":{\"[redacted]\":2}}"), ("{\"x\":\"plainSecretValue99\",\"y\":[\"plainSecretValue99\"],\"z\":0}", "{\"x\":\"[redacted]\",\"y\":[\"[redacted]\"],\"z\":0}")
+        // A listed value that is itself a piece of JSON does not take the answer apart.
+        ("{\"a\":1,\"b\":2}", "{\"a\":1,\"b\":2}")
+    ] { assert "${c.0}: ${said.hear(c.0, r).said.object()}" == "${c.0}: ${Option.Some(c.1.clone())}" }
     let rubbish = said.hear("token otherSecretValue1", r)
-    assert rubbish.said == .Rubbish && rubbish.found == ["B"] && !rubbish.spoiled
-    // Values may well be the same.
-    assert said.hear("{\"x\":\"plainSecretValue99\",\"y\":\"plainSecretValue99\",\"z\":0}", r).said.object() == .Some("{\"x\":\"[redacted]\",\"y\":\"[redacted]\",\"z\":0}")
-    // The same name in two objects is no clash.
-    assert said.hear("{\"[redacted]\":1,\"x\":{\"plainSecretValue99\":2}}", r).said.object() == .Some("{\"[redacted]\":1,\"x\":{\"[redacted]\":2}}")
-    let two = said.hear("{\"x\":{\"plainSecretValue99\":1},\"y\":{\"plainSecretValue99\":1}}", r)
-    assert two.said.object() == .Some("{\"x\":{\"[redacted]\":1},\"y\":{\"[redacted]\":1}}") && !two.spoiled
+    assert rubbish.said == .Rubbish && rubbish.found == ["B"]
+}
+
+/// Whether the reply is evidence of its step, in the only form that the step may give it.
+priv fn is_evidence(kind: str, r: Reply) -> bool {
+    match kind {
+        "identify" => r.artifact() is .Some(_), "plan" => r.plan() is .Some(_), "migrate" => r.migrations() is .Some(_), "upload" => r.deployments() is .Some(_)
+        "read_live" => r.live() is .Some(_), "verify" => r.checks() is .Some(_), _ => r.restored() is .Some(_)
+    }
+}
+
+test "no listed value changes the form of an answer, whatever part of the answer it is" {
+    let commit = "0123456789abcdef0123456789abcdef01234567"
+    for c in [
+        ("identify", "{\"commit\":\"$commit\",\"digest\":\"sha256:1234\",\"location\":\"./made-up/artifact\"}"), ("plan", "{\"hash\":\"made-up-hash\",\"change\":\"needs-approval\",\"schema\":\"additive\"}")
+        ("migrate", "{\"migrations\":[\"add_example_column\",\"add_another_one\"]}"), ("upload", "{\"deployments\":{\"web-frontend\":\"deployment-1\",\"worker-1\":\"deployment-2\"}}")
+        ("read_live", "{\"services\":{\"web-frontend\":{\"commit\":\"$commit\",\"deployment\":\"deployment-1\",\"activatedAt\":\"2026-01-01T00:00:00.000Z\"}}}")
+        ("verify", "{\"checks\":{\"health of web\":\"unknown\",\"another check\":\"failed\"}}"), ("rollback", "{\"restored\":{\"web-frontend\":\"$commit\",\"worker-1\":\"$commit\"}}")
+    ] {
+        let line = "{\"done\":true,\"evidence\":${c.1}}"
+        for from in 0..line.len() - 7 { for length in [8u64, 9, 13, 18, 40, line.len()] {
+            if from + length > line.len() && length != line.len() { continue }
+            let listed = line[from..std.num.min(from + length, line.len())].clone()
+            for value in [listed.clone(), std.json.encode(listed)] {
+                let h = said.hear(line, Redactor.new([("VALUE", value.clone())]))
+                assert "${c.0} with $value: ${Reply.parse(h.said.object() ?? "") is .Some(r) && r.done && is_evidence(c.0, r)}" == "${c.0} with $value: true"
+            }
+        } }
+    }
+    // The reason of a refusal, and the document that is the answer itself.
+    for line in ["{\"reason\":\"made-up-reason\",\"fix\":\"made-up fix\"}", "{\"done\":true,\"evidence\":{\"checks\":{\"a\":\"ok\"}}}"] {
+        assert heard_as(interpret(.Verify, .Exited { code: if line.contains("reason") { 10 } else { 0 }, said: said.hear(line, Redactor.new([("ALL", line.clone())])).said }, false)) != "crashed -"
+    }
 }
 
 test "a reply file holds only what was heard, and reads back as that" {

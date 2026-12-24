@@ -5,7 +5,7 @@ priv fn answer(evidence: str) -> Reply { Reply { done: true, pending: .None, evi
 priv const COMMIT: str = "0123456789abcdef0123456789abcdef01234567"
 
 /// How an answer was understood, in a word or two.
-priv fn heard_as(r: Result<Reply, Stop>) -> str {
+fn heard_as(r: Result<Reply, Stop>) -> str {
     match r {
         .Ok(reply) => if reply.done { "done" } else if reply.pending == .Some(true) { "pending" } else { "not done" },
         .Err(.Refused { reason, next }) => "refused $reason, $next",

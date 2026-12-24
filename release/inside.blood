@@ -1,0 +1,280 @@
+/// What is secret inside a listed value: a key file, a settings file, an address with a password. Whoever
+/// uses such a value prints one part of it, so each part counts for itself.
+namespace release
+
+/// The names that hold an identifier: a number or a name that a provider gave. What stands directly under
+/// one is no secret. The README lists them, and the next, too.
+pub const IDENTIFIERS: [str; 8] = [
+    "project_id", "project_number", "quota_project_id", "private_key_id", "client_email", "client_id", "tenant_id", "subscription_id"
+]
+
+/// The names that hold an ordinary word or an open address. What stands directly under one is no secret if
+/// it looks like that. Every other text of a listed value is hidden, so that a name nobody thought of
+/// costs a line of evidence and never a secret.
+pub const WORDS: [str; 11] = [
+    "type", "region", "location", "zone", "environment", "auth_uri", "token_uri", "auth_provider_x509_cert_url", "client_x509_cert_url"
+    "universe_domain", "storage_bucket"
+]
+
+priv fn is_one_of(name: str, names: [str]) -> bool {
+    // `type_` is another name than `type`, but `projectId` is `project_id`.
+    if name.ends_with("_") || name.starts_with("_") || name.ends_with("-") || name.starts_with("-") { return false }
+    let plain = std.text.ascii_lower_str(name).replace("_", "").replace("-", "")
+    names.any({ n => n.replace("_", "") == plain })
+}
+
+/// Whether what stands directly under `name` may be read by anybody.
+priv fn is_harmless(name: str, text: str) -> bool {
+    if text.contains("-----BEGIN ") { return false }
+    if is_one_of(name, IDENTIFIERS) { return !text.contains("://") || is_open(text) }
+    is_one_of(name, WORDS) && is_open(text)
+}
+
+/// Whether a text is made of words, and has no user, query or part that looks random.
+priv fn is_open(text: str) -> bool {
+    if text.contains("@") || text.contains("?") || text.contains("#") { return false }
+    !text.split("/").any({ part => looks_random(part) })
+}
+
+/// Whether a part of a text can hardly be a word: eight digits, 16 letters and digits in a row that mix
+/// cases or have a digit among them, or 24 of any kind.
+priv fn looks_random(part: str) -> bool {
+    let bytes = std.bytes.of_str(part)
+    let digits: u64 = 0
+    // Letters and digits in a row, and which kinds are among them.
+    let run: u64 = 0
+    let kinds: u64 = 0
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = bytes[i]
+        // A percent code is one character, and its digits are none.
+        if c == '%' { i += 3; run = 0; kinds = 0; continue }
+        i += 1
+        let kind: u64 = if is_digit(c) { 4 } else if c >= 'a' && c <= 'z' { 1 } else if c >= 'A' && c <= 'Z' { 2 } else { 0 }
+        if kind == 4 { digits += 1 }
+        if kind == 0 { run = 0; kinds = 0 } else { run += 1; kinds = kinds | kind }
+        if digits >= 8 || run >= 24 || (run >= 16 && kinds > 2) { return true }
+    }
+    false
+}
+
+/// The parts of a secret text that look random, because an error often names only that. A date does not.
+priv fn random_parts(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let part = ""
+    for c in std.bytes.of_str("$text ") {
+        if is_digit(c) || (c | 0x20 >= 'a' && c | 0x20 <= 'z') || c == '_' || c == '-' || c == '.' || c == '~' || c == '%' {
+            part.push(std.text.from_utf8_lossy([c]))
+            continue
+        }
+        if has_letters(part) && looks_random(part) { found.push(part.clone()) }
+        let pieces = part.split(".")
+        if pieces.len() > 1 { for piece in pieces { if has_letters(piece) && looks_random(piece) { found.push(piece.clone()) } } }
+        part = ""
+    }
+    found
+}
+
+/// Whether there are too many letters for a date or a time.
+priv fn has_letters(text: str) -> bool { [c for c in std.bytes.of_str(text) if c | 0x20 >= 'a' && c | 0x20 <= 'z'].len() >= 4 }
+
+/// The passwords in `scheme://user:password@host`, however many addresses there are.
+priv fn passwords_in(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let parts = text.split("://")
+    for i in 1..parts.len() {
+        // An address ends at a blank, a comma or a quotation mark.
+        let host = parts[i].split("/")[0].split(" ")[0].split(",")[0].split("\"")[0].split("'")[0].clone()
+        // A password may hold a comma or a slash itself, and then it goes on to the last `@`.
+        for before in [host, parts[i].clone()] {
+            let at = std.text.rfind(before, "@") ?? continue
+            let user = std.text.find(before[0..at], ":") catch { std.NotFound {} => continue }
+            let password = before[user + 1..at].clone()
+            if password.contains(" ") { continue }
+            found.push(password.clone())
+            if password.contains("%") { found.push(without_percent(password)) }
+            break
+        }
+    }
+    found
+}
+
+priv fn without_percent(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == '%' && hex_at(bytes, i + 1, 2) is .Some(value) { out.push(value.to_u8()); i += 3 } else { out.push(bytes[i]); i += 1 }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The JSON that a text holds, also behind a byte mark or with a comma too many.
+pub fn json_in(text: str) -> Option<std.json.Value> {
+    let plain = text.replace("\u{FEFF}", "").trim()
+    let parsed: Option<std.json.Value> = try { std.json.Value.parse(plain)? }
+    if parsed is .Some(_) { return parsed }
+    if !plain.contains(",") { return .None }
+    let out = ""
+    let bytes = std.bytes.of_str(plain)
+    let i: u64 = 0
+    while i < bytes.len() {
+        let start = i
+        if bytes[i] == '"' { i = past_string(bytes, i) } else { i += 1 }
+        if bytes[start] == ',' {
+            let next = i
+            while next < bytes.len() && (bytes[next] == ' ' || (bytes[next] >= 9 && bytes[next] <= 13)) { next += 1 }
+            if next == bytes.len() || bytes[next] == '}' || bytes[next] == ']' { continue }
+        }
+        out.push(std.text.from_utf8_lossy(bytes[start..i]))
+    }
+    try { std.json.Value.parse(out)? }
+}
+
+/// The byte after the string that begins at `from`, or the end.
+priv fn past_string(bytes: [u8], from: u64) -> u64 {
+    let i = from + 1
+    while i < bytes.len() && bytes[i] != bytes[from] { i += if bytes[i] == '\\' { 2 } else { 1 } }
+    std.num.min(i + 1, bytes.len())
+}
+
+/// Every text and long number of a JSON document that is not harmless where it stands, and every name that
+/// looks random. `name` is what `v` stands directly under.
+priv fn secrets_in(v: std.json.Value, name: str) -> Vec<str> {
+    let all: Vec<str> = []
+    match v {
+        .Str { value } => {
+            if !is_harmless(name, value) { all.push(value.clone()) }
+            all.append_move(passwords_in(value))
+            // A document may stand in another one as a text.
+            if json_in(value) is .Some(d) && (d.is_object() || d.is_array()) { all.append_move(secrets_in(d, "")) }
+        },
+        .Number { .. } => if !is_harmless(name, "") { all.push(v.encode()) },
+        .List { items } => for i in 0..items.len() { all.append_move(secrets_in(items.get(i), "")) },
+        .Object { keys, values } => for i in 0..keys.len() {
+            if looks_random(keys.get(i)) { all.push(keys.get(i).clone()) }
+            all.append_move(secrets_in(values.get(i), keys.get(i)))
+        },
+        _ => (),
+    }
+    all
+}
+
+/// The same for a text that is no JSON document: settings such as `NAME=value` and `name: value`, a
+/// document on each line, or one that is damaged.
+priv fn secrets_in_lines(text: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for line in text.replace("\u{FEFF}", "").replace("\r", "\n").split("\n") {
+        if json_in(line) is .Some(d) && (d.is_object() || d.is_array()) { all.append_move(secrets_in(d, "")); continue }
+        all.append_move(settings_in(line))
+    }
+    // Quoted texts, with what stands before them as their name.
+    let bytes = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] != '"' { i += 1; continue }
+        let end = past_string(bytes, i)
+        let written = std.text.from_utf8_lossy(bytes[i..end])
+        let plain = std.json.decode<str>(written) ?? written.replace("\"", "")
+        let next = end
+        while next < bytes.len() && bytes[next] == ' ' { next += 1 }
+        let is_name = next < bytes.len() && (bytes[next] == ':' || bytes[next] == '=')
+        if if is_name { looks_random(plain) } else { !is_harmless(name_before(bytes, i), plain) } { all.push(plain) }
+        i = end
+    }
+    all
+}
+
+/// The name that stands before a `:` or `=` before `at`, or nothing.
+priv fn name_before(bytes: [u8], at: u64) -> str {
+    let to = before_marks(bytes, at, " \t")
+    if to == 0 || !(bytes[to - 1] == ':' || bytes[to - 1] == '=') { return "" }
+    to = before_marks(bytes, to - 1, " \t\"'")
+    let from = to
+    while from > 0 && (bytes[from - 1] == '_' || bytes[from - 1] == '-' || is_digit(bytes[from - 1]) || (bytes[from - 1] | 0x20 >= 'a' && bytes[from - 1] | 0x20 <= 'z')) { from -= 1 }
+    std.text.from_utf8_lossy(bytes[from..to])
+}
+
+/// Where the characters `marks` begin that stand right before `at`.
+priv fn before_marks(bytes: [u8], at: u64, marks: str) -> u64 {
+    let to = at
+    while to > 0 && std.bytes.find_byte(std.bytes.of_str(marks), 0, marks.len(), bytes[to - 1]) < marks.len() { to -= 1 }
+    to
+}
+
+/// What stands after the first `=` or `: ` of a line, and of each part of it between `;` or `&`.
+priv fn settings_in(line: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let parts: Vec<str> = [line.clone()]
+    for mark in [";", "&"] { if line.contains(mark) { for p in line.split(mark) { parts.push(p.clone()) } } }
+    for part in parts {
+        let equals = std.text.find(part, "=") ?? part.len()
+        let colon = std.text.find(part, ": ") ?? part.len()
+        let at = std.num.min(equals, colon)
+        if at == part.len() {
+            // A list has the text alone, behind a dash.
+            let item = part.trim()
+            if item.starts_with("- ") { all.push(bare(item[2..item.len()].clone())) }
+            all.append_move(random_parts(part))
+            continue
+        }
+        all.append_move(random_parts(part[0..at].clone()))
+        let words = bare(part[0..at].clone()).split(" ")
+        let value = part[at + 1..part.len()].clone()
+        for v in [bare(value), bare(value.split(" #")[0].clone())] { if !is_harmless(words[words.len() - 1], v) { all.push(v.clone()) } }
+    }
+    all
+}
+
+/// A value without the blanks, the comma and the quotation marks around it.
+priv fn bare(text: str) -> str {
+    let plain = text.trim()
+    if plain.ends_with(",") { plain = plain[0..plain.len() - 1].trim() }
+    for mark in ["\"", "'"] { if plain.len() >= 2 && plain.starts_with(mark) && plain.ends_with(mark) { return plain[1..plain.len() - 1].clone() } }
+    plain
+}
+
+/// All that is secret in a listed value beside the value itself, each once.
+pub fn secrets_of(value: str) -> Vec<str> {
+    // Of what is no document, or a JSON text, the lines count too. What is random in them, or harmless, is
+    // told by where it stands.
+    let whole: Option<str> = match json_in(value) {
+        .Some(.Str { value: inner }) => .Some(inner.clone()),
+        .Some(d) if d.is_object() || d.is_array() => .None,
+        _ => .Some(value.clone()),
+    }
+    let found: Map<str, ()> = Map.new()
+    let texts: Vec<str> = []
+    if whole is .Some(text) {
+        found.insert(text.clone(), ())
+        for part in lines_of(text) { found.insert(part.clone(), ()) }
+        for part in passwords_in(text) { found.insert(part.clone(), ()) }
+        texts = if json_in(text) is .Some(d) && (d.is_object() || d.is_array()) { secrets_in(d, "") } else { secrets_in_lines(text) }
+    } else if json_in(value) is .Some(d) { texts = secrets_in(d, "") }
+    for text in texts {
+        found.insert(text.clone(), ())
+        for part in lines_of(text) { found.insert(part.clone(), ()) }
+        for part in passwords_in(text) { found.insert(part.clone(), ()) }
+        // The lines of a key are known by their letters.
+        if !text.contains("-----BEGIN ") { for part in random_parts(text) { found.insert(part.clone(), ()) } }
+    }
+    [f.0.clone() for f in found.entries() if f.0 != value]
+}
+
+/// Each line without the blanks around it. What frames a key says nothing of it.
+priv fn lines_of(text: str) -> Vec<str> {
+    let lines = text.replace("\\r", "\n").replace("\\n", "\n").replace("\r", "\n").split("\n")
+    [l.trim() for l in lines if !(l.trim().starts_with("-----") && l.trim().ends_with("-----"))]
+}
+
+/// Every text in a JSON document.
+pub fn texts_in(v: std.json.Value) -> Vec<str> {
+    let all: Vec<str> = []
+    match v {
+        .Str { value } => all.push(value.clone()),
+        .List { items } => for i in 0..items.len() { all.append_move(texts_in(items.get(i))) },
+        .Object { values, .. } => for i in 0..values.len() { all.append_move(texts_in(values.get(i))) },
+        _ => (),
+    }
+    all
+}

@@ -200,8 +200,7 @@ pub fn attend(move child: std.sys.IoChild, input: str, limit_ms: u64, redactor: 
             if !heard.found.is_empty() {
                 complain("release: removed the value of ${std.text.join(heard.found, ", ")} from the $label step's output. Keep credentials out of step output.\n")
             }
-            if heard.said == .Rubbish && !heard.spoiled { complain("release: the $label step's answer is not one JSON object of at most 128 levels.\n") }
-            if heard.spoiled { complain("release: the $label step's answer makes no sense without it, so none of it was kept.\n") }
+            if heard.said == .Rubbish { complain("release: the $label step's answer is not one JSON object of at most 128 levels.\n") }
             .Exited { code, said: heard.said }
         },
         .Some(_) => .Signalled,

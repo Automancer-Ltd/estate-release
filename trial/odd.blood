@@ -85,3 +85,29 @@ pub fn hides_as_much(m: Machine, at: str, program: Vec<str>) -> Option<str> need
     for path in odd.harmless { if !now.any({ l => l.path == path }) { return .Some("harmless, and gone: $path") } }
     .None
 }
+
+/// Every answer of a release has something of this in it, before the write, after it and in a rollback.
+priv fn pieces() -> Vec<str> {
+    let all: Vec<str> = [
+        "\"location\"", "location", "\"sha256:fixture\"", "\"commit\":", "{\"done\":true", "\"evidence\":{", "evidence", "additive", "\"schema\":\"additive\"", "\"same-plan\"", "deployments", "\"deployments\"", "\"services\":{\"web\"", "deployment"
+        "activatedAt", "2026-02-02T00:00:00.000Z", "2026-02-02", "restored", "\"restored\":{", "migrations", "\"add_example_column\"", "{\"checks\":{\"health\":\"failed\"}}", "{\"web\":\"ok\"}", "aaaaaaaaaaaa", std.text.repeat("a", 40)
+    ]
+    all
+}
+
+/// A release goes live, fails its verification and goes back, whatever is listed.
+pub fn keeps_form(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    for i in 0..pieces().len() {
+        let value = pieces()[i].clone()
+        let p = Project.make(m, "$at-$i", program, true, "\"pass_env\":[\"ACME_KEY\"]", "")?
+        let env: Map<str, str> = Map.new()
+        env.insert("ACME_KEY", value.clone())
+        let live = p.run(["ship"], env)
+        if live.code != 0 || text_of(live.line, "state") != "live" { return .Some("with $value a ship ends with ${live.code}: ${live.line}") }
+        p.controls("{\"health\":\"failed\"}")?
+        let back = p.run(["verify", text_of(live.line, "release")], env)
+        if back.code != 2 || text_of(back.line, "state") != "rolledBack" { return .Some("with $value a rollback ends with ${back.code}: ${back.line}") }
+        if p.lines("writes.log").len() != 3 { return .Some("with $value it wrote ${std.text.join(p.lines("writes.log"), ", ")}") }
+    }
+    .None
+}
