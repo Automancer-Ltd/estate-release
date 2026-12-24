@@ -76,8 +76,8 @@ the release ID from the ship step's `json` output. See
 | `release status [ID \| --route ROUTE] [--wait SECONDS]` | Reads a saved release. Without an argument it reads the latest record for the configured route. |
 | `release resume ID [--detach]` | Continues from the saved checkpoint. A writing step starts with `check` again. If the checkpoint is `prepared`, it refreshes the plan and rollback point. |
 | `release supersede ID` | Frees the route from a failed write that a newer release has overtaken. Only a conclusive failure at `migrating`, `uploading`, `promoting` or `rollingBack` that is the latest writer qualifies, and only when every service `read_live` reports now serves a strict descendant of the failed commit (`git merge-base --is-ancestor`, run in the checkout). A write still running, crashed, held, temporary or with an uncertain dispatch is refused, so it keeps blocking `ship`. The record, its dispatch files and logs are kept; it gains `context.supersededBy`, and `resume`, `rollback` and `verify` on it are refused as `release-superseded`. Status on it reports reason `superseded`, `retrySafe: false` and next `release ship`. The checkout may be on any commit. It never writes to the provider. |
-| `release rollback [ID] [--detach] [--take-away DEPLOYMENT]` | Restores the rollback point for the most recently started deployment. It first reads what is live. If somebody else has deployed since, it changes nothing, holds the release with `live-version-not-ours` and says what is live; name that deployment with `--take-away` to replace it. It checks what was restored before reporting success. |
-| `release verify ID` | Runs post-deploy checks. Measured failure triggers rollback while this release still owns the route. An unknown result holds the release. |
+| `release rollback [ID] [--detach] [--take-away DEPLOYMENT]` | Restores the rollback point for the most recently started deployment. It first reads what is live. If somebody else has deployed since, it changes nothing, holds the release with `live-version-changed-elsewhere` and says what is live; name that deployment with `--take-away` to replace it. It checks what was restored before reporting success. |
+| `release verify ID` | Runs post-deploy checks. Measured failure triggers rollback while this release still owns the route. An unknown result holds the release. A version that somebody else made live is left alone in the same way. |
 
 Every command accepts `--env NAME`. When a rollback hits its wait deadline or
 exhausts temporary retries, the command running it exits 75 and saves
@@ -85,7 +85,8 @@ exhausts temporary retries, the command running it exits 75 and saves
 rollback saves `rollbackFailed` and the command exits 4. This applies to
 `rollback`, a resumed rollback, and `verify` when verification triggers rollback.
 Both `release rollback ID` and `release resume ID` continue the rollback
-from a fresh `check` with the saved write evidence.
+from a fresh `check` with the saved write evidence, and look at what is live
+once more before they write.
 
 Pass the original request timestamp as ISO 8601 with a timezone if queue time
 should count. Otherwise the clock starts when `ship` starts. `toLiveMs` stops

@@ -141,7 +141,7 @@ releases can begin in one millisecond, and a clock can go backwards.
 - `writers-….json` in the journal lists the releases of a route in the order they began to write. A release puts itself at
   the end, under the route's lock, before its first writing phase. The name is a digest of the route, and the file holds the
   route itself, so that a clash would be seen. A release whose record has gone is left out when the next one is added.
-- Each also gets the next `writeSeq`, by which v1.3.9 and v1.3.10 go.
+- Each also gets the next `writeSeq`, by which v1.3.9 and later go.
 - **A writer that the file does not know** wrote with an earlier version. It counts as the last only if its record says so
   too, by its number, or by its time if there is none. One that a restore brought in is marked, and does not count.
 - **If that does not settle it**, the answer is `release-order-unknown`. Nothing goes back by itself. A new release settles

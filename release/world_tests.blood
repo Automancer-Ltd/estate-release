@@ -1093,7 +1093,7 @@ test "when nobody can say who wrote last, only what is live decides, and only fo
         // The older of the two: what is live is not its own.
         Acme.set("the first commit again")
         let old = command(["rollback", first])
-        assert old.code == 3 && old.output.reason == .Some("live-version-not-ours") && Acme.look().writes.len() == writes
+        assert old.code == 3 && (old.output.reason ?? "").starts_with("live-version-changed-elsewhere: web=") && Acme.look().writes.len() == writes
         Acme.set("the second commit again")
         assert command(["rollback", second]).output.state == "rolledBack" && Acme.look().writes.len() == writes + 1
     }
@@ -1372,7 +1372,7 @@ test "a rollback takes away only what this release deployed, or what the command
             Acme.set("unhealthy")
             Acme.set("says live ${services(third, "theirs")}")
             let a = command([how.clone(), id.clone()])
-            assert a.code == 3 && a.output.state == "held" && a.output.reason == .Some("live-version-not-ours")
+            assert a.code == 3 && a.output.state == "held" && a.output.reason == .Some("live-version-changed-elsewhere: web=$third (theirs)")
             assert a.output.next == .Some("web runs theirs (commit $third), which this release did not deploy. Nothing was changed. To take it away all the same: release rollback $id --take-away theirs")
             assert Acme.look().writes == ["migrate", "upload"]
             // Naming another one does not help, and naming nothing neither.
@@ -1393,7 +1393,7 @@ test "each version of somebody else has to be named" {
         let third = commit_named(3)
         Acme.set("says live ${web_and_api((third.clone(), "x1"), (third.clone(), "x 2"))}")
         let a = command(["rollback", id.clone(), "--take-away", "x1"])
-        assert a.code == 3 && a.output.next == .Some("api runs x 2 (commit $third), web runs x1 (commit $third), which this release did not deploy. Nothing was changed. To take it away all the same: release rollback $id --take-away 'x 2' --take-away x1")
+        assert a.code == 3 && a.output.reason == .Some("live-version-changed-elsewhere: api=$third (x 2), web=$third (x1)") && a.output.next == .Some("api runs x 2 (commit $third), web runs x1 (commit $third), which this release did not deploy. Nothing was changed. To take it away all the same: release rollback $id --take-away 'x 2' --take-away x1")
         assert Acme.look().writes == ["migrate", "upload"]
         assert command(["rollback", id, "--take-away", "x1", "--take-away", "x 2"]).code != 3 && Acme.look().writes == ["migrate", "upload", "rollback"]
     }

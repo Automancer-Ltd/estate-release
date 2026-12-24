@@ -396,7 +396,8 @@ priv fn Site.look_outside(s: Site, r: Record) -> Result<Option<Reply>, Stop> nee
             if services.all({ f => s.take_away.contains(f.1.deployment) }) { return .Ok(.None) }
             let seen = std.text.join(["${f.0} runs ${f.1.deployment} (commit ${f.1.commit})" for f in services], ", ")
             let names = std.text.join(["--take-away ${shell_word(f.1.deployment)}" for f in services], " ")
-            .Err(.Outside { reason: "live-version-not-ours", next: "$seen, which this release did not deploy. Nothing was changed. To take it away all the same: release rollback ${r.id} $names" })
+            let which = std.text.join(["${f.0}=${f.1.commit} (${f.1.deployment})" for f in services], ", ")
+            .Err(.Outside { reason: "live-version-changed-elsewhere: $which", next: "$seen, which this release did not deploy. Nothing was changed. To take it away all the same: release rollback ${r.id} $names" })
         },
     }
 }
