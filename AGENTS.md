@@ -41,5 +41,5 @@ To roll back, push the recorded SHA to `v1` the same way, read it back and repea
 ## What to delete, and when
 
 `bridge/`, `release.mjs`, `SHA256SUMS`, the Node path in `release/pin.blood`, the Node version's route lock
-(`node_lock` in `keep/`) and the reading of `.ID.writing` in `release/call.blood` go together, in 2.0.0, once no project pins a version before 1.4.0 and no machine still has the
-shell launcher.
+(`node_lock` in `keep/`) and the reading of `.ID.writing` in `release/call.blood` go together, in 2.0.0, once no project
+pins a version before 1.4.0 and no machine still has the shell launcher.

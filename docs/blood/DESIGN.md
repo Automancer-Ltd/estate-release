@@ -246,7 +246,7 @@ It does **not** run the code around them, and its copy of that code proves nothi
 | Who may touch the route (`release/session`, `release/journal`) | The simulated world and the scenarios |
 
 Every guard in `write`, `watch`, `call`, `steps`, `drive`, `journal`, `session` and `journey` that protects P1 to P5 has
-been taken out, one at a time, to see something fail: 121 mistakes in all. A new guard needs the same.
+been taken out, one at a time, to see something fail: 123 mistakes in all. A new guard needs the same.
 
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
 within the settle time, and an orphan that nobody can find ends by its time limit.
@@ -287,7 +287,7 @@ own time shows.
 | Program | 1.29 MB, and Node 24 | 3.75 MB (Linux x86-64), 3.06 MB (Linux arm64), 3.16 MB (macOS) |
 | `release.mjs` | 1.29 MB | 6.7 MB |
 | Everything, from a clean clone | 152 s | 67 s on 4 cores |
-| Source, lines | 1,936, and 336 of shell and 176 of action | 3,720, and 115 of action |
+| Source, lines | 1,936, and 336 of shell and 176 of action | 3,721, and 115 of action |
 
 The program is bigger than the 2 MB aimed for: HTTP, TLS and Git make up about half of it. The source is longer because it
 now holds what shell scripts, `git`, `gh` and four libraries did.
