@@ -217,8 +217,8 @@ trials always leave two such files open, and every step says which files it was 
   `curl`: the token on its standard input, only `https`, a time limit, and nothing passed on to another host. What Blood
   fetches itself is public, and its origin or hash is checked afterwards.
 - **Git is read by `pkg/git`.** `git` itself is asked only for what that package says it cannot read: the address
-  of `origin`, reftable repositories, and the history of a shallow clone. It never reads the index, so split indexes do
-  not matter.
+  of `origin`, reftable repositories, a project in a folder of its repository, and what lies past the end of a shallow
+  clone. It never reads the index, so split indexes do not matter.
 
 ## Reaching people
 

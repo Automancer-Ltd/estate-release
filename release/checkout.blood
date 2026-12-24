@@ -11,7 +11,8 @@ pub service Checkout {
 }
 
 /// Reads the repository with `pkg/git`. `git` itself is asked only where that package cannot
-/// answer: it does not read configuration or reftable references, and a shallow clone hides history.
+/// answer: it does not read configuration, reftable references, a repository that begins in a folder
+/// further up, or past the end of a shallow clone.
 pub layer Checkout.Live(move folder: str): Checkout needs { std.sys.Fs, std.sys.Process } {
     fn commit() -> Option<str> {
         let read: Option<Option<git.Oid>> = try { git.refs.resolve_head(git.open(folder)?)? }
@@ -29,8 +30,6 @@ pub layer Checkout.Live(move folder: str): Checkout needs { std.sys.Fs, std.sys.
 priv fn is_ancestor(folder: str, earlier: str, later: str) -> bool needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let store = git.object.Store.open(git.open(folder)?)?
     let from = git.Oid.parse(earlier)?
-    // A shallow clone hides history, and only `git` knows how to say so.
-    if store.is_shallow(from) || store.is_shallow(git.Oid.parse(later)?) { fail git.Error.ObjectNotFound }
     git.rev.merge_bases(mut store, from, git.Oid.parse(later)?)?.contains(from)
 }
 
