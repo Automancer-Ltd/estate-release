@@ -1,0 +1,155 @@
+/// Credentials that come back as JSON means them and not as they were written: a number spelled
+/// another way, such as `4.8e9`, and a key file whose lines and names were put in another order.
+namespace release
+
+/// What a listed value means as JSON, if it means anything.
+pub struct Meaning {
+    /// A number of eight digits or more. Whatever reads it may round it.
+    pub number: Option<f64> = .None
+    /// An object or a list with something in it.
+    pub document: Option<std.json.Value> = .None
+}
+
+/// Below this the digits of a number are too few to be a credential.
+priv const FEWEST: f64 = 1e7
+
+pub fn Meaning.of(value: str) -> Meaning {
+    let trimmed = value.trim()
+    let number: Option<f64> = if trimmed.starts_with("0x") || trimmed.starts_with("0X") {
+        let n: Option<u64> = try { std.num.parse_u64_radix(trimmed[2..trimmed.len()].clone(), 16)? }
+        if n is .Some(whole) { .Some(whole.to_f64()) } else { .None }
+    } else { try { std.num.parse_f64(trimmed)? } }
+    let parsed: Option<std.json.Value> = try { std.json.Value.parse(value)? }
+    Meaning {
+        number: if number is .Some(n) && n.abs() >= FEWEST && n.is_finite() { .Some(n.abs()) } else { .None }
+        document: if parsed is .Some(v) && (v.is_object() || v.is_array()) && v.len() > 0 { .Some(v.clone()) } else { .None }
+    }
+}
+
+/// How far a text goes along with a value that is written in some layout.
+@derive(Copy, Eq, Show)
+pub enum Along {
+    /// It is the value, up to here.
+    To { end: u64 }
+    /// It ends before it can be told.
+    Cut
+    Other
+}
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+priv fn past_blanks(bytes: [u8], from: u64) -> u64 {
+    let i = from
+    while i < bytes.len() && is_blank(bytes[i]) { i += 1 }
+    i
+}
+
+/// Compares what is written at `from` with `want`, and stops at the first difference. Members may come
+/// in any order, and strings and numbers in any spelling.
+pub fn along(bytes: [u8], from: u64, want: std.json.Value) -> Along {
+    let i = past_blanks(bytes, from)
+    if i >= bytes.len() { return .Cut }
+    match want {
+        .Null => word(bytes, i, "null"),
+        .Bool { value } => word(bytes, i, if value { "true" } else { "false" }),
+        .Number { .. } => {
+            let end = i
+            while end < bytes.len() && is_numeric(bytes[end]) { end += 1 }
+            if end == bytes.len() { return .Cut }
+            if number_at(bytes, i, end) == want.as_f64() { .To { end } } else { .Other }
+        },
+        .Str { value } => match string_at(bytes, i) {
+            .Ok(got) => if got.0 == value { .To { end: got.1 } } else { .Other },
+            .Err(cut) => if cut { .Cut } else { .Other },
+        },
+        .List { items } => {
+            if bytes[i] != '[' { return .Other }
+            i += 1
+            for n in 0..items.len() {
+                if n > 0 {
+                    i = past_blanks(bytes, i)
+                    if i >= bytes.len() { return .Cut }
+                    if bytes[i] != ',' { return .Other }
+                    i += 1
+                }
+                match along(bytes, i, items[n]) { .To { end } => i = end, other => return other }
+            }
+            closing(bytes, i, ']')
+        },
+        .Object { keys, .. } => {
+            if bytes[i] != '{' { return .Other }
+            i += 1
+            let seen: Set<str> = Set.new()
+            loop {
+                i = past_blanks(bytes, i)
+                if i >= bytes.len() { return .Cut }
+                if bytes[i] == '}' { break }
+                if seen.len() > 0 {
+                    if bytes[i] != ',' { return .Other }
+                    i = past_blanks(bytes, i + 1)
+                }
+                let key = match string_at(bytes, i) { .Ok(got) => { i = got.1; got.0.clone() }, .Err(cut) => return if cut { .Cut } else { .Other } }
+                let .Some(member) = want.get_view(key) else { return .Other }
+                i = past_blanks(bytes, i)
+                if i >= bytes.len() { return .Cut }
+                if bytes[i] != ':' { return .Other }
+                match along(bytes, i + 1, member) { .To { end } => i = end, other => return other }
+                let _ = seen.insert(key)
+            }
+            for n in 0..keys.len() { if !seen.contains(keys[n]) { return .Other } }
+            .To { end: i + 1 }
+        },
+    }
+}
+
+priv fn closing(bytes: [u8], from: u64, with: u8) -> Along {
+    let i = past_blanks(bytes, from)
+    if i >= bytes.len() { .Cut } else if bytes[i] == with { .To { end: i + 1 } } else { .Other }
+}
+
+priv fn word(bytes: [u8], from: u64, want: str) -> Along {
+    let letters = std.bytes.of_str(want)
+    for n in 0..letters.len() {
+        if from + n >= bytes.len() { return .Cut }
+        if bytes[from + n] != letters[n] { return .Other }
+    }
+    .To { end: from + letters.len() }
+}
+
+/// The string at `from` and where it ends, or whether it is cut off.
+priv fn string_at(bytes: [u8], from: u64) -> Result<(str, u64), bool> {
+    if from >= bytes.len() { return .Err(true) }
+    if bytes[from] != '"' { return .Err(false) }
+    let i = from + 1
+    while i < bytes.len() && bytes[i] != '"' { i += if bytes[i] == '\\' { 2 } else { 1 } }
+    if i >= bytes.len() { return .Err(true) }
+    let text = std.json.decode_bytes<str>(bytes[from..i + 1]) catch { std.json.Bad { .. } => return .Err(false) }
+    .Ok((text, i + 1))
+}
+
+pub fn is_numeric(b: u8) -> bool { (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E' }
+
+/// The number that is written there.
+pub fn number_at(bytes: [u8], from: u64, to: u64) -> Option<f64> {
+    try { std.num.parse_f64_bytes(bytes[from..to])? }
+}
+
+/// The digits of `4.82715936e9` as they are written without an exponent. Nothing if there is no
+/// exponent, or if it is one that no program would write out.
+pub fn written_out(bytes: [u8]) -> Option<Vec<u8>> {
+    let digits: Vec<u8> = []
+    let point: Option<u64> = .None
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if c >= '0' && c <= '9' { digits.push(c) } else if c == '.' { point = .Some(digits.len()) } else if c == 'e' || c == 'E' {
+            let by: Option<i64> = try { std.num.parse_i64_bytes(bytes[i + 1..bytes.len()])? }
+            let at = (point ?? digits.len()).to_i64() + by?
+            // The largest number that programs share has 309 digits.
+            if at < 0 || at > 309 { return .None }
+            while digits.len() < at.to_u64() { digits.push('0') }
+            if at.to_u64() < digits.len() { let _ = digits.insert(at.to_u64(), '.') ?? () }
+            return .Some(digits)
+        }
+    }
+    .None
+}

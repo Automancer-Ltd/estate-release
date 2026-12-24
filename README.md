@@ -360,7 +360,11 @@ on stdin, followed by a newline.
   workflow artifact, the JSON result, the notify payload or the logs. It
   replaces the value with `[redacted]`, however it was written: plain,
   URL-encoded, form-encoded, JSON-escaped with any `\uXXXX`, or in either
-  kind of Base64, and up to three of these one inside another. If a Base64
+  kind of Base64, and up to three of these one inside another. A credential
+  made of digits is also found as a number that was rounded or written with
+  an exponent, and one that is a JSON document, such as a key file, in any
+  layout and order. One field taken out of such a document is not
+  recognised: list that field's value in its own variable. If a Base64
   token such as an HTTP Basic credential contains a listed value, the whole
   token is masked. The rest of the evidence is kept as it was written, to the
   byte. An answer that makes no sense without the value, because two of its

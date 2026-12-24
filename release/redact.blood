@@ -5,10 +5,11 @@
 /// A value can be spelled in more ways than anybody can list, so none are listed. The text is read
 /// the way its next reader would, through JSON's escapes and an address's percent codes, one inside
 /// the other. Each byte that comes out remembers where it came from, so when the plain value turns
-/// up, what spelled it is covered. Whatever looks like Base64 is decoded as well.
+/// up, what spelled it is covered. Whatever looks like Base64 is decoded as well. A value that means
+/// something as JSON is looked for by that meaning too: see [[Meaning]].
 namespace release
 
-priv const HIDDEN: str = "[redacted]"
+pub const HIDDEN: str = "[redacted]"
 priv const SHORTEST: u64 = 8
 /// A line longer than this is cleaned in parts.
 priv const LONGEST_LINE: u64 = 65_536
@@ -17,7 +18,7 @@ priv const DEEPEST: u64 = 3
 /// The most characters that one byte of a value takes when `\u0041` is itself escaped like that.
 priv const WIDEST: u64 = 36
 
-priv struct Secret { name: str, value: str }
+priv struct Secret { name: str, value: str, means: Meaning }
 
 pub struct Redactor { priv secrets: Vec<Secret> }
 
@@ -25,7 +26,7 @@ pub struct Cleaned { pub text: str, pub found: Vec<str> }
 
 /// Hides the values of `listed`, given as name and value.
 pub fn Redactor.new(listed: Vec<(str, str)>) -> Redactor {
-    Redactor { secrets: [Secret { name: v.0.clone(), value: v.1.clone() } for v in listed if v.1.len() >= SHORTEST] }
+    Redactor { secrets: [Secret { name: v.0.clone(), value: v.1.clone(), means: Meaning.of(v.1) } for v in listed if v.1.len() >= SHORTEST] }
 }
 
 /// A text as one of its readers sees it. `from` and `to` say which bytes of the original each byte
@@ -116,17 +117,47 @@ priv fn Spotted.add(mut s: Spotted, r: Reading, from: u64, to: u64, name: str) {
     if !s.names.contains(name) { s.names.push(name.clone()) }
 }
 
+/// Where a text holds the value, as it was listed or by what it means.
+priv fn Secret.places(s: Secret, bytes: [u8]) -> Vec<(u64, u64)> {
+    let places: Vec<(u64, u64)> = []
+    let value = std.bytes.of_str(s.value)
+    let at = std.bytes.find(bytes, 0, bytes.len(), value)
+    while at < bytes.len() {
+        places.push((at, at + value.len()))
+        at = std.bytes.find(bytes, at + value.len(), bytes.len(), value)
+    }
+    if s.means.number is .Some(number) {
+        let i: u64 = 0
+        while i < bytes.len() {
+            if !is_numeric(bytes[i]) { i += 1; continue }
+            let from = i
+            while i < bytes.len() && is_numeric(bytes[i]) { i += 1 }
+            let to = i
+            while from < to && !is_digit(bytes[from]) { from += 1 }
+            while to > from && !is_digit(bytes[to - 1]) { to -= 1 }
+            if from == to { continue }
+            let digits = written_out(bytes[from..to]) ?? []
+            if number_at(bytes, from, to) == .Some(number) || std.bytes.find(digits, 0, digits.len(), value) < digits.len() { places.push((from, to)) }
+        }
+    }
+    if s.means.document is .Some(document) {
+        for i in 0..bytes.len() {
+            if (bytes[i] == '{' || bytes[i] == '[') && along(bytes, i, document) is .To { end } { places.push((i, end)) }
+        }
+    }
+    places
+}
+
+/// The JSON object or list at `at`, if it is a listed value in whatever layout: where it ends, and whose.
+pub fn Redactor.document_at(r: Redactor, line: str, at: u64) -> Option<(u64, str)> {
+    for s in r.secrets { if s.means.document is .Some(d) && along(std.bytes.of_str(line), at, d) is .To { end } { return .Some((end, s.name.clone())) } }
+    .None
+}
+
 /// Looks for every value in this reading, and then in what a further reader would make of it.
 priv fn Redactor.spot(r: Redactor, seen: Reading, deeper: u64, mut spotted: Spotted) {
     let bytes = seen.bytes.view_of()
-    for secret in r.secrets {
-        let value = std.bytes.of_str(secret.value)
-        let at = std.bytes.find(bytes, 0, bytes.len(), value)
-        while at < bytes.len() {
-            spotted.add(seen, at, at + value.len(), secret.name)
-            at = std.bytes.find(bytes, at + value.len(), bytes.len(), value)
-        }
-    }
+    for secret in r.secrets { for place in secret.places(bytes) { spotted.add(seen, place.0, place.1, secret.name) } }
     r.spot_base64(seen, mut spotted)
     if deeper == 0 { return }
     for how in [Encoding.Json, .Percent, .Form] {
@@ -135,6 +166,8 @@ priv fn Redactor.spot(r: Redactor, seen: Reading, deeper: u64, mut spotted: Spot
         if seen.decoded(how) is .Some(next) { r.spot(next, deeper - 1, mut spotted) }
     }
 }
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
 
 priv fn is_base64(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '-' || c == '_' }
 
@@ -168,10 +201,7 @@ priv fn Redactor.spot_base64(r: Redactor, seen: Reading, mut spotted: Spotted) {
             let length = token.len() - skip
             if length % 4 == 1 { length -= 1 }
             let plain = std.enc.base64_decode_vec_with(token.view_of()[skip..skip + length], .Standard, .Lenient) ?? []
-            for secret in r.secrets {
-                let value = std.bytes.of_str(secret.value)
-                if plain.len() >= value.len() && std.bytes.find(plain, 0, plain.len(), value) < plain.len() { spotted.add(seen, start, end, secret.name) }
-            }
+            for secret in r.secrets { if !secret.places(plain).is_empty() { spotted.add(seen, start, end, secret.name) } }
         }
         i = end
     }
@@ -216,6 +246,7 @@ pub fn Redactor.Stream.push(mut s: Redactor.Stream, r: Redactor, piece: [u8]) ->
     for i in 0..bytes.len() { if bytes[i] == '\n' || bytes[i] == '\r' { end = i + 1 } }
     // A value may itself span lines, and then only the end of the text is safe.
     if r.spans_lines() { end = 0 }
+    end = r.before_documents(bytes, end)
     let longest: u64 = LONGEST_LINE
     for secret in r.secrets { longest = std.num.max(longest, secret.value.len() * WIDEST) }
     if end == 0 && s.held.len() <= LONGEST_LINE + longest { return "" }
@@ -238,6 +269,20 @@ pub fn Redactor.Stream.finish(mut s: Redactor.Stream, r: Redactor) -> str {
     let out = r.clean(std.text.from_utf8_lossy(s.held)).text
     s.held.clear()
     out
+}
+
+/// The end of the last line, up to `end`, before anything that may still become a listed document.
+priv fn Redactor.before_documents(r: Redactor, bytes: [u8], end: u64) -> u64 {
+    let line: u64 = 0
+    for i in 0..end {
+        if bytes[i] == '\n' || bytes[i] == '\r' { line = i + 1 }
+        if bytes[i] != '{' && bytes[i] != '[' { continue }
+        for s in r.secrets {
+            let .Some(document) = s.means.document else { continue }
+            match along(bytes, i, document) { .Cut => return line, .To { end: past } => if past > end { return line }, .Other => () }
+        }
+    }
+    end
 }
 
 priv fn Redactor.spans_lines(r: Redactor) -> bool {

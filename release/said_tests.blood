@@ -46,7 +46,34 @@ test "whatever program spelled a value, no part of an answer keeps it" {
 test "a number that is a credential is hidden, and one that is not is left" {
     let r = Redactor.new([("PIN", "12345678")])
     assert said.hear("{\"a\":12345678}", r).found == ["PIN"]
-    assert said.hear("{\"a\":12345678,\"b\":[-9123456780,1234567,12345678.0]}", r).said.object() == .Some("{\"a\":\"[redacted]\",\"b\":[\"-9[redacted]0\",1234567,\"[redacted].0\"]}")
+    assert said.hear("{\"a\":12345678,\"b\":[-9123456780,1234567,12345678.0]}", r).said.object() == .Some("{\"a\":\"[redacted]\",\"b\":[\"[redacted]\",1234567,\"[redacted]\"]}")
+}
+
+/// v1.3.12's own case: digits, digits that a reader rounds, and a key file.
+priv const DIGITS: str = "4827159360"
+priv const ROUNDED: str = "91827364550918273645"
+priv const KEY_FILE: str = "{\"type\": \"dummy\", \"key\": \"fixture-only-inner-value\", \"n\": [1, null, true]}"
+
+test "a credential that comes back as a number or as a document is hidden" {
+    let r = Redactor.new([("PIN", DIGITS), ("LONG", ROUNDED), ("ACCOUNT", KEY_FILE)])
+    // Python, Node and jq round a long number, each in its own spelling.
+    for n in ["4827159360", "4.82715936e9", "4.82715936E+09", "48271593600e-1", "4827159360.0", "-4827159360", "1.4827159360e10", "91827364550918273645", "91827364550918270000", "9.182736455091827e+19", "-9.182736455091827e+19"] {
+        let h = said.hear("{\"evidence\":{\"n\":$n,\"size\":48271593,\"e\":4.827e3}}", r)
+        assert "$n: ${h.said.object()}" == "$n: ${Option.Some("{\"evidence\":{\"n\":\"[redacted]\",\"size\":48271593,\"e\":4.827e3}}")}"
+        assert h.found.len() == 1 && !h.spoiled
+    }
+    for d in [KEY_FILE.clone(), "{\"n\":[1.0,null,true],\"key\":\"fixture-only-inner-value\",\"type\":\"\\u0064ummy\"}", "{ \"key\" :\t\"fixture-only-inner-value\" , \"type\" : \"dummy\", \"n\":[ 1e0 ,null, true ] }"] {
+        let h = said.hear("{\"a\":$d,\"b\":[$d],\"c\":${std.json.encode(d)}}", r)
+        assert h.said.object() == .Some("{\"a\":\"[redacted]\",\"b\":[\"[redacted]\"],\"c\":\"[redacted]\"}") && h.found == ["ACCOUNT"]
+        // The answer itself is the key file, so nothing of it can be kept.
+        let whole = said.hear(d, r)
+        assert whole.said == .Rubbish && whole.spoiled && whole.found == ["ACCOUNT"]
+    }
+    // Another document is not touched, however much of it is the same.
+    for other in ["{\"type\":\"dummy\"}", "{\"type\":\"dummy\",\"key\":\"fixture-only-inner-value\",\"n\":[1,null]}", "{\"type\":\"dummy\",\"key\":\"other\",\"n\":[1,null,true]}", "{\"type\":\"dummy\",\"key\":\"fixture-only-inner-value\",\"n\":[1,null,true],\"more\":1}", "[]", "{}", "[1,null,true]"] {
+        let h = said.hear("{\"a\":$other}", r)
+        assert h.said.object() == .Some("{\"a\":$other}") && h.found.is_empty()
+    }
 }
 
 test "an answer that cannot be mended is not kept" {

@@ -105,6 +105,20 @@ priv fn passed_on(r: Redactor, pieces: Vec<str>) -> Vec<str> {
     out
 }
 
+test "a key file on several lines is hidden however it is laid out, and nothing else waits for it" {
+    let r = Redactor.new([("ACCOUNT", "{\"type\":\"dummy\",\"key\":\"fixture-only-inner-value\"}"), ("PIN", "4827159360")])
+    // As `jq .` prints it. It is held from the line on which it begins, and no longer than it takes.
+    let out = passed_on(r, ["step {\n", "  see {\n", "    \"key\": \"fixture-only-", "inner-value\",\n    \"type\": \"dummy\"\n", "  }", " done\nand", " 4.82715936e9.\n"])
+    assert out == ["", "step {\n", "", "", "", "  see [redacted] done\n", "and [redacted].\n", ""]
+    let other = passed_on(r, ["{\n", " \"type\": \"other\",\n", " \"key\": 1\n}\n"])
+    assert other == ["", "{\n \"type\": \"other\",\n", " \"key\": 1\n}\n", ""]
+    // Inside a token, and inside a string.
+    for text in ["{\"key\":\"fixture-only-inner-value\",\"type\":\"dummy\"}", "{\"n\":4.82715936e9}"] {
+        assert r.clean("x ${std.enc.base64_str(std.bytes.of_str(text), .Url)}.").text == "x [redacted]."
+        assert !r.clean(std.json.encode(std.json.encode(text))).found.is_empty()
+    }
+}
+
 test "a line is passed on once it ends, by a line feed or a carriage return" {
     let r = Redactor.new([("TOKEN", "secret-value-1")])
     assert passed_on(r, ["10%\r20", "%\nhalf secret-", "value-1"]) == ["10%\r", "20%\n", "", "half [redacted]"]

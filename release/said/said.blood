@@ -32,7 +32,7 @@ pub fn hear(raw: str, hide: release.Redactor) -> Heard {
     if parsed is .Err(_) { return rubbish }
     let c = Cleaning { out: "", found: [], open: [], clash: false }
     c.go_over(line, hide)
-    // Two keys that are the same now were two different things, and a value that reaches from one part
+    // Two keys that are the same now were two different things, the answer may itself be a value, and a value that reaches from one part
     // of the answer into the next cannot be taken out of it.
     let across = hide.clean(c.out)
     if c.clash || !across.found.is_empty() {
@@ -61,11 +61,17 @@ priv fn Cleaning.go_over(mut c: Cleaning, line: str, hide: release.Redactor) {
             i += 1
             c.string(line[start..i].clone(), hide, is_key(line, i))
         } else if b == '-' || (b >= '0' && b <= '9') {
-            while i < line.len() && is_number(line.byte(i)) { i += 1 }
+            while i < line.len() && release.is_numeric(line.byte(i)) { i += 1 }
             let number = line[start..i].clone()
             let clean = hide.clean(number)
             for name in clean.found { c.note(name) }
-            c.out.push(if clean.found.is_empty() { number } else { std.json.encode(clean.text) })
+            c.out.push(if clean.found.is_empty() { number } else { std.json.encode(release.HIDDEN) })
+        } else if (b == '{' || b == '[') && hide.document_at(line, i) is .Some(document) {
+            c.note(document.1)
+            // Without the object that is the answer there is no answer.
+            if c.open.is_empty() { c.clash = true }
+            c.out.push(std.json.encode(release.HIDDEN))
+            i = document.0
         } else {
             if b == '{' { c.open.push(Keys { names: [], changed: [] }) }
             if b == '}' { let _ = c.open.pop() ?? Keys { names: [], changed: [] } }
@@ -74,8 +80,6 @@ priv fn Cleaning.go_over(mut c: Cleaning, line: str, hide: release.Redactor) {
         }
     }
 }
-
-priv fn is_number(b: u8) -> bool { (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E' }
 
 /// Whether a colon follows.
 priv fn is_key(line: str, after: u64) -> bool {

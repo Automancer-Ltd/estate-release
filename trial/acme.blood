@@ -20,6 +20,8 @@ priv struct Controls {
     leak: bool = false
     /// A file of spellings. Every one of the listed credential goes into each answer and to stderr.
     spellings: str = ""
+    /// JSON that goes into each answer as it is, and to stderr as `jq .` lays it out.
+    says: str = ""
     /// Write down the names of the variables a step can see.
     show_env: bool = false
     /// Stop at this state and mode until `go` appears: `uploading do`, or `uploading did` after the write.
@@ -112,6 +114,11 @@ pub fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fai
         for w in all { std.sys.Stdio.eprintln("the step says ${w.written}.") }
         more = ",${careless(all)}"
         spoken = std.json.encode(std.text.join([w.written.clone() for w in all], " "))
+        add_line("given.log", std.text.from_utf8_lossy(text))?
+    }
+    if !controls.says.is_empty() {
+        std.sys.Stdio.eprintln("the step says ${controls.says.replace(",", ",\n  ").replace("{", "{\n  ")}")
+        more = ",\"heard\":${controls.says}"
         add_line("given.log", std.text.from_utf8_lossy(text))?
     }
     let phase = if saved.state == "plan" { if name == "identify" { "identifying" } else { "planning" } } else { saved.state.clone() }
