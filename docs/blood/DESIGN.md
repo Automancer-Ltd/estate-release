@@ -177,7 +177,7 @@ trials always leave two such files open, and every step says which files it was 
 | `release/record`, `moment` | The record as types, with the saved names and JSON | No |
 | `release/protocol` | What a step reads, and what its answer means | No |
 | `release/config`, `command` | `deploy.json`, the command line and the result line | No |
-| `release/redact`, `relaid` | Removing credentials from text and streams, however they were encoded, rounded or laid out | No |
+| `release/redact`, `relaid`, `key` | Removing credentials from text and streams, however they were encoded, rounded or laid out; private keys, and the secrets inside a document | No |
 | `release/said` | What a step answered, once it is safe to keep. The only way in | No |
 | `release/drive` | Runs each phase, saves, and goes on until the goal or a stop | Through services |
 | `release/session` | One command: who may touch the route, who is told, what goes on afterwards | Through services |
@@ -201,7 +201,11 @@ trials always leave two such files open, and every step says which files it was 
   Deeper nesting is not read.
 - **A credential is also found by what it means as JSON** (`relaid`): digits as a number that was rounded or written with
   an exponent, and a key file as an object with other spaces, order and escapes. Output that may still become a listed key
-  file is held back from the line on which it begins, and nothing else is.
+  file is held back from the line on which it begins.
+- **A private key has no lines** (`key`), only letters: any 16 of them in a row are hidden, over whatever breaks the text
+  has. A line of stderr waits for the next one only if it ends like something that may go on: four letters of a listed key,
+  or Base64 that so far is the beginning of a value. The [README](../../README.md#what-is-hidden-and-what-is-not) says what
+  is not found.
 - **Phases come in six kinds, by the evidence that they need and leave.** `drive` has one function for each kind. A phase of
   the rehearsal cannot reach the route, and one that writes cannot be entered without it.
 - **Old releases cost little.** Each record of a route is read whole and refused if it is damaged, but only its name, time,
@@ -354,7 +358,7 @@ in both directions.
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115, two of them on purpose different |
 | P6 | Properties: no listed value survives in any form, split at any byte. 288 spellings of 8 values, written by Python, Node, jq, Perl and OpenSSL. Numbers that were rounded or have an exponent. Key files in other layouts, cut at every byte. Values of several lines, longer than what is held back, and across the cut in a very long line | None shown |
-| Each part is used | `trial front`: 21 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 21 of 21 |
+| Each part is used | `trial front`: 23 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 23 of 23 |
 | P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 115 of 115 |
 | D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.12 can leave, each resumed | Same bytes; each taken up, none writes on what it has not read |
 
@@ -406,6 +410,7 @@ one at a time, and at least one trial of that program had to say so by its own m
 | The look at what is live before a rollback | `front`: "somebody else's version is live at a rollback"; 13 scenarios |
 | The keeper's own look at the intent | `kill`: "a keeper without a saved record", "a keeper whose intent was saved with another limit" |
 | Cleaning the answers | `front`: eight credentials in every spelling, and "a credential comes back as a number"; two scenarios |
+| The letters of a private key, or the names in a listed document | `front`: "a private key in every layout", for the key and for its file |
 | Cleaning stderr, and its last line without an end | The same trials of `front` |
 | Binding a rehearsal to the system, the checkout or the steps: each, and all | `front`: "a rehearsal of another checkout, system or step does not count" |
 | `curl` in the action, and keeping the token from the next host | `front`: "the action goes on with a journal that another job kept" |
@@ -461,8 +466,8 @@ and one `ship`.
 The rows with 10,000 releases come from two busier machines. Before old releases were cut down to what a command needs of
 them, that `ship` took 2,018 to 2,493 ms and 82 MB here.
 
-What a step writes to stderr is passed on at 35 to 98 MB each second with a listed key file and a listed number, and at 8 MB
-when every line is JSON full of escapes. v1.3.12 manages 18 to 22 MB in all of them.
+What a step writes to stderr is passed on at 36 to 71 MB each second with a listed key file and a listed number, and at 8 MB
+when every line is JSON full of escapes. v1.3.12 manages 17 to 23 MB in all of them.
 
 HTTP, TLS and Git make up about half of the program. The source holds what shell scripts, `git`, `gh` and four libraries
 did.
@@ -480,7 +485,7 @@ proof is skipped if it has already passed for exactly the code it protects.
 | Model of the writes (`@tag("model")`) | P1, P5 and an end by name, in any order of events | When its code changed | Yes | Yes |
 | Model of the journey | P2, P4 | Always | Yes | Yes |
 | `trial check`, 115 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
-| `trial front`, 21 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
+| `trial front`, 23 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
 | `trial kill`, 65 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
 | The action, in the job `self-test` | W2, W3 | When its code changed | No, only GitHub can | |
 | Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Always | Yes | Yes |

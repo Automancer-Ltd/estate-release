@@ -363,8 +363,9 @@ on stdin, followed by a newline.
   kind of Base64, and up to three of these one inside another. A credential
   made of digits is also found as a number that was rounded or written with
   an exponent, and one that is a JSON document, such as a key file, in any
-  layout and order. One field taken out of such a document is not
-  recognised: list that field's value in its own variable. If a Base64
+  layout and order. A private key is known by its letters, and a listed
+  document also hides the secrets inside it: see
+  [what is hidden and what is not](#what-is-hidden-and-what-is-not). If a Base64
   token such as an HTTP Basic credential contains a listed value, the whole
   token is masked. The rest of the evidence is kept as it was written, to the
   byte. An answer that makes no sense without the value, because two of its
@@ -398,6 +399,29 @@ credentials redacted, and stays out of the journal and JSON result.
 | `read_live` | `services`, a map from service name to `{commit, deployment, activatedAt}`. Activation time is a timestamp. At promotion, return `done:false` while the expected deployment is pending. The machine polls until every expected ID and commit is live or the promotion wait expires. |
 | `verify` | `checks`, a map from check name to `ok\|failed\|unknown`. Exit 0 with `failed` for measured failure. An empty map or an unknown result holds unless another check measured failure. |
 | `rollback` | `restored`, a map from service name to the restored commit. Read provider state and compare it to the rollback point before returning `done:true`. Include any required removal of newly introduced services in that check. |
+
+### What is hidden and what is not
+
+This holds for every variable in `pass_env` and `pass_env_prefixes` with at least 8 characters, in stderr, evidence, the
+journal, the result and the notification.
+
+- **Any 16 letters in a row of a private key,** or of another PEM block, wherever its lines are broken, joined or
+  indented, and wherever stderr is cut. The key may be listed itself, inside a JSON document, or either of them in Base64.
+  Sixteen letters are 96 bits, so no ordinary word is ever taken for a part of a key.
+- **In a listed JSON document, each text whose name ends in** `password`, `passwd`, `passphrase`, `pwd`, `secret`, `token`,
+  `key`, `auth` or `credential`, also in the plural, unless the name has `public` in it or the text is an address. In an
+  address such as `postgres://user:password@host`, the password is hidden and the rest stays.
+- Everything else in such a document stays readable: a project's name, an account's e-mail, an ID, an address.
+
+**Do not rely on it for these. They stay readable:**
+
+- Fifteen letters of a key or fewer. So the short last line stays if it is printed alone. After the line before it, it goes.
+- A key in another form: its numbers as `openssl rsa -text` prints them, hexadecimal, or its raw bytes.
+- A key or a credential that is encrypted, compressed, reversed, or in Base64 twice.
+- Base64 of a credential that is broken into lines of fewer than 20 letters.
+- A credential with other text in the middle of it, or inside more than three encodings.
+- A text in a listed document under a name that does not say that it is secret, or with fewer than 8 characters. List it in
+  a variable of its own.
 
 ### Starting work that outlives the caller
 
