@@ -71,7 +71,7 @@ test "each line of a listed value with several counts for itself, and what frame
         assert r.clean("see ${body[128..136].clone()}.").text == "see [redacted]." && r.clean("-----BEGIN $label").text == "-----BEGIN $label"
     }
     let r = Redactor.new([("RC", "[made-up]\n  user = somebody\r\npassword = first-hidden\nx = 1\n"), ("ONE", "just one line\n")])
-    assert r.clean("a: password = first-hidden, user = somebody, x = 1, just one line").text == "a: [redacted], [redacted], x = 1, just one line"
+    assert r.clean("a: password = first-hidden, user = somebody, x = 1, just one line").text == "a: [redacted], [redacted], x = 1, [redacted]"
 }
 
 test "every block of a list of keys counts, in either alphabet, and nothing beside a body does" {
@@ -141,11 +141,45 @@ test "an ordinary log passes at once and as it is, with a key and a key file lis
     assert came == sent && late < 60
 }
 
-test "of a listed document only the texts whose names say so are secrets of their own" {
-    let r = Redactor.new([("DOC", "{\"type\":\"made_up\",\"client_id\":\"public-client-0001\",\"client_secret\":\"first-hidden-value\",\"a\":[{\"refreshToken\":\"second-hidden-value\"}],\"API_KEYS\":[\"third-hidden-value\"],\"token_uri\":\"https://oauth.example/token\",\"publicKey\":\"known-to-everybody\",\"key_name\":\"called-like-this\",\"password\":\"short\",\"secret\":\"https://vault.example/path\",\"dsn\":\"postgres://app:fourth-hidden@db.example/main\",\"hook\":\"https://app:fifth-hidden@hook.example/to@somebody\",\"mail\":\"mailto://someone@mail.example\"}")])
-    for hidden in ["first-hidden-value", "second-hidden-value", "third-hidden-value", "fourth-hidden", "fifth-hidden"] { assert r.clean("it is $hidden.").text == "it is [redacted]." && r.clean(hidden).found == ["DOC"] }
-    for kept in ["made_up", "public-client-0001", "https://oauth.example/token", "known-to-everybody", "called-like-this", "short", "https://vault.example/path", "app", "db.example/main", "mailto://someone@mail.example"] { assert r.clean("it is $kept.").text == "it is $kept." }
-    assert r.clean("postgres://app:fourth-hidden@db.example/main").text == "postgres://app:[redacted]@db.example/main"
+test "of a listed document everything is hidden but what stands under a harmless name" {
+    let doc = "{\"type\":\"made_up_account\",\"client_id\":\"public-client-0001\",\"projectId\":\"made-up-project\",\"pin\":\"first-hidden-value\",\"a\":[{\"xyz\":\"second-hidden-value\"}],\"notes\":[\" third-hidden-value\\n\"],\"token_uri\":\"https://oauth.example/token\",\"password\":\"short\",\"webhook\":\"https://hooks.example/T0/B0/made\",\"dsn\":\"postgres://app:fourth-hidden@db.example/main\",\"n\":1234567890123,\"m\":1234567,\"project_number\":9876543210987,\"text\":\"{\\\"deep\\\":\\\"fifth-hidden\\\"}\"}"
+    let r = Redactor.new([("DOC", doc)])
+    for hidden in ["first-hidden-value", "second-hidden-value", "third-hidden-value", "fourth-hidden", "fifth-hidden", "https://hooks.example/T0/B0/made", "postgres://app:fourth-hidden@db.example/main", "1234567890123", "1.234567890123e12"] {
+        assert r.clean("it is $hidden.").text == "it is [redacted]." && r.clean(hidden).found == ["DOC"]
+    }
+    for kept in ["made_up_account", "public-client-0001", "made-up-project", "https://oauth.example/token", "short", "1234567", "9876543210987", "app", "db.example/main", "deep"] { assert r.clean("it is $kept.").text == "it is $kept." }
+}
+
+test "an address under a harmless name is hidden if it leads somewhere private" {
+    for c in [
+        ("https://oauth.example/token", true), ("https://www.example.com/robot/v1/metadata/x509/deployer%40made-up-project-123456.example", true), ("https://accounts.example/o/oauth2/auth", true), ("HTTPS://ALLUPPERCASEHOSTNAME.EXAMPLE", true)
+        ("https://app:hidden@oauth.example/token", false), ("https://someone@oauth.example/token", false), ("https://oauth.example/token?code=made", false), ("https://oauth.example/#made", false)
+        ("https://hooks.example/T0/B0/MADEUPMADEUPhook", false), ("https://hooks.example/madeupmadeup1234", false), ("https://hooks.example/5a3e1c9d-7b2f-4e6a-8d1c-0f9b7e5a3c1d", false), ("https://hooks.example/12345678", false)
+        ("https://hooks.example/madeupmadeup123", true), ("https://hooks.example/1234567", true), ("https://hooks.example/madeupmadeupmadeupmadeup", false), ("https://hooks.example/madeupmadeupmadeupmadeu", true)
+    ] {
+        let clean = Redactor.new([("DOC", "{\"token_uri\":${std.json.encode(c.0)}}")]).clean("to ${c.0}.").text
+        assert "${c.0} ${clean == "to ${c.0}."}" == "${c.0} ${c.1}" && (c.1 || clean == "to [redacted].")
+    }
+    // A key is one under any name, and a text that also stands under another name is not harmless.
+    let (body, key) = made_key("eight", 99)
+    assert !is_left(Redactor.new([("DOC", "{\"type\":${std.json.encode(key)}}")]).clean(key).text, body)
+    assert Redactor.new([("DOC", "{\"type\":\"made_up_account\",\"x\":\"made_up_account\"}")]).clean("made_up_account").text == "[redacted]"
+}
+
+test "the README lists the harmless names, and no other" {
+    provide { std.sys.SystemFs } {
+        let after = std.sys.Fs.read_text("README.md")?.split("harmless names are ")
+        assert after.len() == 2
+        let listed = after[1].split(". ")[0].split("`")
+        assert [listed[i].clone() for i in 0..listed.len() if i % 2 == 1] == [h.clone() for h in HARMLESS]
+    }
+}
+
+test "a listed value of several lines does not hold back what stands before it" {
+    let r = Redactor.new([("RC", "one=first\ntwo=second\nx=1\n")])
+    let s = Redactor.Stream.new()
+    let came = [s.push(r, std.bytes.of_str(p)) for p in ["log\n", "a one=first\n", "two=second\nx=1", "\nb\n", "one=first\n", "other\n"]]
+    assert came == ["log\n", "", "", "a [redacted]b\n", "", "[redacted]\nother\n"]
 }
 
 test "the short last line of a key goes along inside another file in Base64, wherever that is broken into lines" {

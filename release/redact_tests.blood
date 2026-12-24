@@ -128,7 +128,12 @@ test "a key file is hidden wherever its output was cut in two" {
             assert "$cut ${std.text.join(passed_on(r, ["a\n${laid_out[0..cut].clone()}", "${laid_out[cut..laid_out.len()].clone()}\nb\n"]), "")}" == "$cut a\n[redacted]\nb\n"
         }
         // What only looks like it is somebody else's.
-        for other in [laid_out.replace(",", ";"), laid_out.replace(",\n  \"", ";\n  \""), laid_out.replace("fixture", "another")] { assert r.clean(other).text == other }
+        for other in [laid_out.replace(",", ";"), laid_out.replace(",\n  \"", ";\n  \""), laid_out.replace("fixture", "another")] {
+            // Its texts are hidden one by one, because they are the listed ones, and the rest stays.
+            let left = other.clone()
+            for text in ["fixture-only-inner-value", "fixture-item-1", "fixture-item-2"] { left = left.replace(text, "[redacted]") }
+            assert r.clean(other).text == left
+        }
     }
 }
 

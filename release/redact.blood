@@ -43,29 +43,28 @@ pub fn Redactor.new(listed: Vec<(str, str)>) -> Redactor {
     for i in 0..secrets.len() {
         let name = secrets[i].name.clone()
         let texts: Vec<str> = [secrets[i].value.clone()]
-        // The texts whose lines count each for itself: those that are secret as a whole.
-        let secret_texts: Vec<str> = []
+        // Each of these is hidden wherever it stands, and so is each of its lines.
+        let hidden: Vec<str> = [secrets[i].value.clone()]
         if secrets[i].means.document.clone() is .Some(document) {
             texts = texts_in(document)
-            for text in texts { if text.contains("-----BEGIN ") { secret_texts.push(text.clone()) } }
-            for value in secrets_in(document, "") { secret_texts.push(value.clone()); if value.len() >= SHORTEST { secrets.push(Secret { name: name.clone(), means: Meaning.of(value), value: value.clone(), body: .None }) } }
-        } else { secret_texts.push(secrets[i].value.clone()) }
-        for line in lines_of(secret_texts) { secrets.push(Secret { name: name.clone(), means: Meaning {}, value: line.clone(), body: .None }) }
+            hidden = secrets_in(document, "")
+            for value in hidden { if value.len() >= SHORTEST { secrets.push(Secret { name: name.clone(), means: Meaning.of(value), value: value.clone(), body: .None }) } }
+        }
+        for line in lines_of(hidden) { secrets.push(Secret { name: name.clone(), means: Meaning {}, value: line.clone(), body: .None }) }
         for text in texts { for body in move bodies_in(text) { secrets.push(Secret { name: name.clone(), value: "", means: Meaning {}, body: .Some(body) }) } }
     }
     Redactor { secrets }
 }
 
-/// Each line that is long enough to be hidden alone, of texts with more than one. What frames a key says
+/// Each line that is long enough to be hidden alone, without the blanks around it. What frames a key says
 /// nothing of it.
 priv fn lines_of(texts: Vec<str>) -> Vec<str> {
     let found: Vec<str> = []
     for text in texts {
         let lines = text.replace("\\r", "\n").replace("\\n", "\n").replace("\r", "\n").trim().split("\n")
-        if lines.len() < 2 { continue }
         for l in lines {
             let line = l.trim()
-            if line.len() >= SHORTEST && !(line.starts_with("-----") && line.ends_with("-----")) && !found.contains(line) { found.push(line) }
+            if line.len() >= SHORTEST && !(line.starts_with("-----") && line.ends_with("-----")) && line != text && !found.contains(line) { found.push(line) }
         }
     }
     found
@@ -207,7 +206,8 @@ priv fn Secret.look(s: Secret, bytes: [u8]) -> Traces {
             i = next_opening(bytes, i + 1)
         }
     }
-    Traces { places, open: .None }
+    // Of a value with several lines, the first may be here and the rest still to come.
+    Traces { places, open: if s.value.contains("\n") || s.value.contains("\r") { s.begun_at_end(bytes) } else { .None } }
 }
 
 priv fn next_opening(bytes: [u8], from: u64) -> u64 { std.bytes.find_byte2(bytes, from, bytes.len(), '{', '[') }
@@ -405,8 +405,6 @@ pub fn Redactor.Stream.new() -> Redactor.Stream { Redactor.Stream { held: std.by
 pub fn Redactor.Stream.push(mut s: Redactor.Stream, r: Redactor, piece: [u8]) -> str {
     s.held.push_bytes(s.rest_of(piece))
     let end = end_of_line(s.held)
-    // A value may itself span lines, and then only the end of the text is safe.
-    if r.spans_lines() { end = 0 }
     let longest: u64 = LONGEST_LINE
     for secret in r.secrets { longest = std.num.max(longest, secret.value.len() * WIDEST) }
     let must = s.held.len() > LONGEST_LINE + longest
@@ -489,9 +487,4 @@ priv fn Redactor.before_documents(r: Redactor, bytes: [u8], end: u64) -> u64 {
         i = next_opening(bytes, i + 1)
     }
     end
-}
-
-priv fn Redactor.spans_lines(r: Redactor) -> bool {
-    for s in r.secrets { if s.value.contains("\n") || s.value.contains("\r") { return true } }
-    false
 }

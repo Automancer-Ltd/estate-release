@@ -148,17 +148,48 @@ pub struct Traces { pub places: Vec<(u64, u64)>, pub open: Option<u64> }
 
 pub fn Traces.opens(mut s: Traces, at: u64) { s.open = .Some(std.num.min(at, s.open ?? at)) }
 
-/// The names under which a JSON document keeps a secret end like this.
-priv const SECRET_NAMES: [str; 9] = ["password", "passwd", "passphrase", "pwd", "secret", "token", "key", "auth", "credential"]
+/// The names in key files whose texts are no secrets. Every other text of a listed document is hidden, so
+/// that a name nobody thought of costs a line of evidence and never a secret. The README lists them too.
+pub const HARMLESS: [str; 19] = [
+    "type", "project_id", "project_number", "quota_project_id", "private_key_id", "client_email", "client_id", "auth_uri", "token_uri"
+    "auth_provider_x509_cert_url", "client_x509_cert_url", "universe_domain", "storage_bucket", "region", "location", "zone"
+    "environment", "tenant_id", "subscription_id"
+]
 
-/// Whether the text that stands under `name` is surely a secret. An address is not, whatever it is
-/// called: only a password in it.
-priv fn is_secret(name: str, text: str) -> bool {
-    let plain = std.text.ascii_lower_str(name)
-    if plain.ends_with("s") { plain = plain[0..plain.len() - 1].clone() }
-    if plain.contains("public") || text.contains("://") { return false }
-    for end in SECRET_NAMES { if plain.ends_with(end) { return true } }
-    false
+/// Whether `name` is one of those, also as `projectId`, and what stands there is not a secret all the same.
+priv fn is_harmless(name: str, text: str) -> bool {
+    let plain = std.text.ascii_lower_str(name).replace("_", "").replace("-", "")
+    // `type_` is another name than `type`.
+    if name.ends_with("_") || name.starts_with("_") || name.ends_with("-") || name.starts_with("-") { return false }
+    HARMLESS.any({ h => h.replace("_", "") == plain }) && !text.contains("-----BEGIN ") && is_open(text)
+}
+
+/// Whether an address leads nowhere private: no user, no query, and no part that looks random. A text that
+/// is no address passes.
+priv fn is_open(text: str) -> bool {
+    let after = text.split("://")
+    if after.len() < 2 { return true }
+    if text.contains("@") || text.contains("?") || text.contains("#") { return false }
+    for part in after[1].split("/") {
+        let digits: u64 = 0
+        // Letters and digits in a row, and which kinds are among them.
+        let run: u64 = 0
+        let kinds: u64 = 0
+        let bytes = std.bytes.of_str(part)
+        let i: u64 = 0
+        while i < bytes.len() {
+            let c = bytes[i]
+            // A percent code is one character, and its digits are none.
+            if c == '%' { i += 3; run = 0; kinds = 0; continue }
+            i += 1
+            let kind: u64 = if c >= '0' && c <= '9' { 4 } else if c >= 'a' && c <= 'z' { 1 } else if c >= 'A' && c <= 'Z' { 2 } else { 0 }
+            if kind == 4 { digits += 1 }
+            if kind == 0 { run = 0; kinds = 0 } else { run += 1; kinds = kinds | kind }
+            // Words are of one case and not so long; eight digits are enough for a secret.
+            if digits >= 8 || run >= 24 || (run >= 16 && kinds > 2) { return false }
+        }
+    }
+    true
 }
 
 /// The password in `scheme://user:password@host`.
@@ -171,15 +202,20 @@ priv fn password_in(address: str) -> Option<str> {
     if user < at { .Some(before[user + 1..at].clone()) } else { .None }
 }
 
-/// The texts in a JSON document that are secrets of their own. `name` is what `v` stands under. One that
-/// holds a PEM block is not among them: [[bodies_in]] knows it better.
+/// The texts in a JSON document that are hidden wherever they stand, and its long numbers. `name` is what
+/// `v` stands under.
 pub fn secrets_in(v: std.json.Value, name: str) -> Vec<str> {
     match v {
         .Str { value } => {
-            if value.contains("-----BEGIN ") { return [] }
-            if password_in(value) is .Some(password) { return [password] }
-            if is_secret(name, value) { [value.clone()] } else { [] }
+            let all: Vec<str> = []
+            if !is_harmless(name, value) { all.push(value.trim()) }
+            if password_in(value) is .Some(password) { all.push(password) }
+            // A document may stand in another one as a text.
+            let inside: Option<std.json.Value> = try { std.json.Value.parse(value)? }
+            if inside is .Some(d) && (d.is_object() || d.is_array()) { all.append_move(secrets_in(d, name)) }
+            all
         },
+        .Number { .. } => if is_harmless(name, "") { [] } else { [v.encode()] },
         .List { items } => {
             let all: Vec<str> = []
             for i in 0..items.len() { all.append_move(secrets_in(items.get(i), name)) }

@@ -47,6 +47,7 @@ pub fn main() -> u8 {
                 },
                 "pack" => pack(args[1], args.slice(2, args.len()))?,
                 "front" => front(rest, m, only)?,
+                "odd" => record_odd(rest, m)?,
                 "kill" => kill_all(rest, m, only)?,
                 _ => usage(),
             }
@@ -58,7 +59,7 @@ pub fn main() -> u8 {
 }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: trial prove [--changed], or trial check|record|front|kill PROGRAM... [-- OTHER...], or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
+    std.sys.Stdio.eprintln("usage: trial prove [--changed], or trial check|record|odd|front|kill PROGRAM... [-- OTHER...], or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
     2
 }
 

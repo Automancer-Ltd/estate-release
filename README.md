@@ -411,10 +411,13 @@ journal, the result and the notification.
   Sixteen letters are 96 bits, so no ordinary word is ever taken for a part of a key.
 - **A listed value of several lines** is hidden whole, and so is each of its lines with at least 8 characters, wherever it
   stands. The `-----BEGIN` and `-----END` lines of a key stay.
-- **In a listed JSON document, each text whose name ends in** `password`, `passwd`, `passphrase`, `pwd`, `secret`, `token`,
-  `key`, `auth` or `credential`, also in the plural, unless the name has `public` in it or the text is an address. In an
-  address such as `postgres://user:password@host`, the password is hidden and the rest stays.
-- Everything else in such a document stays readable: a project's name, an account's e-mail, an ID, an address.
+- **In a listed JSON document, every text and number with at least 8 characters,** wherever it stands alone, unless its name
+  says that it is harmless. The harmless names are `type`, `project_id`, `project_number`, `quota_project_id`,
+  `private_key_id`, `client_email`, `client_id`, `auth_uri`, `token_uri`, `auth_provider_x509_cert_url`,
+  `client_x509_cert_url`, `universe_domain`, `storage_bucket`, `region`, `location`, `zone`, `environment`, `tenant_id`,
+  `subscription_id`. They count in any case, and with or without `_` or `-`.
+- Under a harmless name an address is still hidden if it has a user, a query or a part that looks random: 8 digits, 16
+  letters and digits in a row that mix cases or have a digit among them, or 24 of any kind. So is a text that also stands under another name.
 
 **Do not rely on it for these. They stay readable:**
 
@@ -424,8 +427,7 @@ journal, the result and the notification.
 - A key or a credential that is encrypted, compressed, reversed, or in Base64 twice.
 - Base64 of a credential that is broken into lines of fewer than 20 letters.
 - A credential with other text in the middle of it, or inside more than three encodings.
-- A text in a listed document under a name that does not say that it is secret, or with fewer than 8 characters. List it in
-  a variable of its own.
+- A text in a listed document with fewer than 8 characters, or under a harmless name.
 
 ### Starting work that outlives the caller
 

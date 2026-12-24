@@ -205,7 +205,10 @@ trials always leave two such files open, and every step says which files it was 
   file is held back from the line on which it begins.
 - **A private key has no lines** (`key`), only letters: any 16 of them in a row are hidden, over whatever breaks the text
   has. A line of stderr waits for the next one only if it ends like something that may go on: four letters of a listed key,
-  or Base64 that so far is the beginning of a value. The [README](../../README.md#what-is-hidden-and-what-is-not) says what
+  Base64 that so far is the beginning of a value, or the first lines of a listed value with several.
+- **In a listed document a name proves only that a text is harmless**, never that it is secret: 19 names are, and everything
+  else is hidden. `trial front` prints the 109 texts and numbers of a document with odd names and compares what is left with what v1.3.13 left
+  (`contract/odd-names-v1.3.13.json`, written by `trial odd`). The [README](../../README.md#what-is-hidden-and-what-is-not) says what
   is not found.
 - **Phases come in six kinds, by the evidence that they need and leave.** `drive` has one function for each kind. A phase of
   the rehearsal cannot reach the route, and one that writes cannot be entered without it.
@@ -359,7 +362,7 @@ in both directions.
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115, two of them on purpose different |
 | P6 | Properties: no listed value survives in any form, split at any byte. 288 spellings of 8 values, written by Python, Node, jq, Perl and OpenSSL. Numbers that were rounded or have an exponent. Key files in other layouts, cut at every byte. Values of several lines, longer than what is held back, and across the cut in a very long line | None shown |
-| Each part is used | `trial front`: 23 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 23 of 23 |
+| Each part is used | `trial front`: 24 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 24 of 24 |
 | P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 115 of 115 |
 | D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.13 can leave, each resumed | Same bytes; each taken up, none writes on what it has not read |
 
@@ -411,7 +414,7 @@ one at a time, and at least one trial of that program had to say so by its own m
 | The look at what is live before a rollback | `front`: "somebody else's version is live at a rollback"; 13 scenarios |
 | The keeper's own look at the intent | `kill`: "a keeper without a saved record", "a keeper whose intent was saved with another limit" |
 | Cleaning the answers | `front`: eight credentials in every spelling, and "a credential comes back as a number"; two scenarios |
-| The letters of a private key, or the names in a listed document | `front`: "a private key in every layout", for the key and for its file |
+| The letters of a private key, or the texts of a listed document | `front`: "a private key in every layout", for the key and for its file; "a listed document with odd names" |
 | Cleaning stderr, and its last line without an end | The same trials of `front` |
 | Binding a rehearsal to the system, the checkout or the steps: each, and all | `front`: "a rehearsal of another checkout, system or step does not count" |
 | `curl` in the action, and keeping the token from the next host | `front`: "the action goes on with a journal that another job kept" |
@@ -486,7 +489,7 @@ proof is skipped if it has already passed for exactly the code it protects.
 | Model of the writes (`@tag("model")`) | P1, P5 and an end by name, in any order of events | When its code changed | Yes | Yes |
 | Model of the journey | P2, P4 | Always | Yes | Yes |
 | `trial check`, 115 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
-| `trial front`, 23 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
+| `trial front`, 24 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
 | `trial kill`, 65 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
 | The action, in the job `self-test` | W2, W3 | When its code changed | No, only GitHub can | |
 | Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Always | Yes | Yes |
