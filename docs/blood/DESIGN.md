@@ -381,10 +381,10 @@ It does **not** run the code around them, and its copy of that code proves nothi
 
 Every guard in `write`, `watch`, `call`, `keep`, `steps`, `drive`, `journal`, `session` and `journey` that protects P1 to
 P5 has been taken out, one at a time, to see something fail. The same was done with every accepted form, limit and refusal
-in `redact`, `protocol`, `config`, `pin`, `github`, `checkout` and `steps`, and with every rule of `trial publish`. A new
+in `redact`, `key`, `protocol`, `config`, `pin`, `github`, `checkout` and `steps`, and with every rule of `trial publish`. A new
 guard needs the same, and a warning from the linter does not count as noticing.
 
-On 24 December 2026 that was 598 mistakes, each planted alone. A test or trial noticed 593, and one of these, git's part in
+On 24 December 2026 that was 635 mistakes, each planted alone. A test or trial noticed 630, and one of these, git's part in
 a reftable repository, only where git is 2.45 or later. The other five change nothing that can be seen:
 
 - The age of a rehearsal compared in milliseconds and not in seconds: the largest age that `deploy.json` takes still fits.
