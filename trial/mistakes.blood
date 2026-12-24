@@ -64,7 +64,8 @@ pub fn Copy.run(c: Copy, program: str, args: Vec<str>) -> (bool, str) needs { Ou
 priv fn Copy.look(c: Copy) -> Found needs { Outside } {
     let compiled = c.blood(["check"])
     if !compiled.0 { return .Broken("it does not compile: ${first_with(compiled.1, "rejected")}") }
-    let tested = c.blood(["test"])
+    // The test of the list itself would notice every mistake, only because its place is gone.
+    let tested = c.blood(["test", "--skip-tag", "places"])
     if !tested.0 {
         let names = failed_tests(tested.1)
         if !names.is_empty() { return .By("test: ${names[0]}") }
@@ -117,6 +118,10 @@ pub fn every_mistake(part: Share, env: Vec<str>, at: str) -> bool needs { Outsid
     let made = std.sys.run_bytes(copied, 65_536)?
     if !(made.status is .Code { code: 0 }) { std.sys.Stdio.write_out("FAILED  mistakes: the checkout could not be copied: ${std.text.from_utf8_lossy(made.stderr)}\n")?; return false }
     let c = Copy { dir, env: env.clone() }
+    // One more line, whose place is nowhere. Whatever looks at the list fails from now on, so the copy only passes
+    // as it is where nothing does, and no mistake can be noticed by its own line.
+    let list = std.sys.Fs.read_text("${c.dir}/contract/mistakes.jsonl") ?? ""
+    std.sys.write_text("${c.dir}/contract/mistakes.jsonl", "$list${std.json.encode(Mistake { name: "nowhere", file: "deploy.json", was: "stands nowhere", now: "" })}\n")?
     let clean = c.look()
     if !(clean is .Nothing) { std.sys.Stdio.write_out("FAILED  mistakes: the copy does not pass as it is: ${clean.text()}\n")?; return false }
     let tried: u64 = 0
@@ -143,6 +148,7 @@ pub fn every_mistake(part: Share, env: Vec<str>, at: str) -> bool needs { Outsid
 
 priv fn Found.text(f: Found) -> str { match f { .By { what } => what.clone(), .Nothing => "nothing noticed it", .Broken { why } => "it proves nothing, because ${why}" } }
 
+@tag("places")
 test "every planted mistake still has its place, and each has a name of its own" {
     provide { std.sys.SystemFs } {
         let all = all_mistakes()?
