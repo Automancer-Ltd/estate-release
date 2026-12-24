@@ -96,6 +96,11 @@ towards the time to live.
 
 #### What a rehearsal proves
 
+A rehearsal counts for the running system, the checkout and the step files it was made with. If one of
+them has changed, `ship` and `resume` rehearse again. They do not look into scripts or tools that a step
+calls in turn: after changing one of those, run `release rehearse` again. `rehearsal_max_age_seconds` is
+the limit for what nobody notices.
+
 Run rehearsal on the same machine, and with the
 same environment as the real release. The probes prove that the configured
 steps can run there and reach their providers with the tools, credentials and
@@ -192,6 +197,13 @@ the wait, from the end of a `do`, before a check can authorise another one.
 release ID, including attempts that lost their reply.
 `rehearsal_max_age_seconds` defaults to 900. Set it to 0 to run probes again
 when starting or resuming a release that has yet to issue a write.
+
+### When a record is refused
+
+`release-record-inconsistent` means that a file in the journal says it is further than what it holds, for
+example `uploading` without a plan. No version saves such a file, so it was edited or damaged. Nothing was
+run. Check at the provider what that release did, move the file it names out of the journal, and run
+`release ship`.
 
 ### After a write is interrupted
 

@@ -211,7 +211,9 @@ pub struct Context {
     @std.Json(omit_empty: true) pub rehearsal_live: Option<Live> = .None
     @std.Json(omit_empty: true) pub rehearsal_probes: Option<Probes> = .None
     @std.Json(omit_empty: true) pub preflight: Option<Preflight> = .None
-    /// The probes were refreshed on the way to a rollback, which is where to return.
+    /// Where the probes were made: see [[Site.here]]. The Node version drops it.
+    @std.Json(omit_empty: true) pub rehearsed_on: Option<str> = .None
+    /// Only the Node version uses this. It is kept for it.
     @std.Json(omit_empty: true) pub preflight_rollback: Option<bool> = .None
     @std.Json(omit_empty: true) pub notifications: Option<Map<str, Sent>> = .None
     @std.Json(omit_empty: true) pub rollback_point: Option<Live> = .None

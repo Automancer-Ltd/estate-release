@@ -1,0 +1,123 @@
+/// Permission to write. It is a value in memory, made from evidence and never from a record's
+/// state alone, and it is worth nothing without the route's lock.
+///
+/// The fields here are private to this namespace, so nothing else in the program can make one of
+/// these up. An [[Intent]] is also linear: it is spent once, on one call.
+namespace release.permit
+
+/// The route, held. Nothing else writes on it until this is released.
+pub linear struct Route { priv held: release.Held }
+
+/// Takes the route, or nothing if somebody else has it.
+pub fn Route.take(j: release.Journal, name: str) -> Option<Route> needs { std.sys.Fs, keep.Keep } fails { std.sys.IoError } {
+    if move j.hold_if_free(j.route_key(name))? is .Some(held) { return .Some(Route { held: move held }) }
+    .None
+}
+
+pub fn Route.release(move r: Route) needs { std.sys.Fs } {
+    let Route { held } = move r
+    release.Held.release(move held)
+}
+
+/// A plan that was read in this command and is, in every part, the one that was rehearsed.
+pub struct Checked { priv plan: release.Plan }
+
+/// Why a plan may not be carried out.
+@derive(Copy, Eq, Show)
+pub enum Unfit { Changed, NeedsApproval }
+
+pub fn Checked.of(r: release.Record, plan: release.Plan) -> Checked fails { Unfit } {
+    if r.context.plan != .Some(plan.clone()) { fail Unfit.Changed }
+    if plan.change is .NeedsApproval { fail Unfit.NeedsApproval }
+    Checked { plan: plan.clone() }
+}
+
+/// How long what was read may be relied on before the first write: a minute.
+pub const LASTS_NS: u64 = 60_000_000_000
+
+/// All that a first write rests on, read in this command.
+pub struct Fresh { priv basis: Basis, priv until: u64 }
+
+/// `point` is what is live now, which becomes the way back.
+pub fn Fresh.of(r: release.Record, checked: Checked, point: release.Live) -> Fresh needs { std.sys.Clock } fails { Inconsistent } {
+    let artifact = r.context.artifact.clone() ?? fail Inconsistent { why: "no artifact" }
+    Fresh { basis: Basis { artifact, plan: checked.plan.clone(), point: point.clone() }, until: std.sys.Clock.now() + LASTS_NS }
+}
+
+pub fn Fresh.point(f: Fresh) -> release.Live { f.basis.point.clone() }
+
+/// The steps that a release goes forward by.
+@derive(Copy, Eq)
+pub enum Forward { Migrate, Upload }
+
+/// Permission for one step of one release.
+pub struct Permit {
+    priv step: release.WritingStep
+    priv basis: Basis
+    /// Until when the evidence counts, before the first write. Nothing once a write is saved: then
+    /// the basis stays what it was, because half a deployment must be finished or taken back.
+    priv until: Option<u64>
+}
+
+priv fn Forward.step(f: Forward) -> release.WritingStep { match f { .Migrate => .Migrate, .Upload => .Upload } }
+
+/// For a release that has not written yet.
+pub fn Permit.first(_route: Route, fresh: Fresh, step: Forward) -> Permit {
+    on_fresh(step.step(), fresh)
+}
+
+priv fn on_fresh(step: release.WritingStep, fresh: Fresh) -> Permit { Permit { step, basis: fresh.basis.clone(), until: .Some(fresh.until) } }
+
+/// For a release that has. Nothing if it has not, or is not at that step.
+pub fn Permit.continued(_route: Route, r: release.Record, step: Forward) -> Option<Permit> fails { Inconsistent } {
+    match (place_of(r)?, step) {
+        (.Migrating { basis }, .Migrate) | (.Uploading { basis }, .Upload) => .Some(Permit { step: step.step(), basis, until: .None }),
+        _ => .None,
+    }
+}
+
+/// To go back to where a release began. Nothing if it is not on its way back.
+pub fn Permit.back(_route: Route, r: release.Record) -> Option<Permit> fails { Inconsistent } {
+    if place_of(r)? is .Returning { basis } { .Some(Permit { step: .Rollback, basis, until: .None }) } else { .None }
+}
+
+pub fn Permit.step(p: Permit) -> release.WritingStep { p.step }
+
+pub fn Permit.point(p: Permit) -> release.Live { p.basis.point.clone() }
+
+/// Whether the evidence is too old for a first write.
+pub fn Permit.is_stale(p: Permit) -> bool needs { std.sys.Clock } { p.until is .Some(t) && std.sys.Clock.now() >= t }
+
+/// The same permission, on evidence that has just been read.
+pub fn Permit.renewed(p: Permit, fresh: Fresh) -> Permit { on_fresh(p.step, fresh) }
+
+/// One call that is on the disk. Only a keeper can use it, and only once.
+pub linear struct Intent { priv order: release.Order }
+
+/// What a call needs beside the permit.
+pub struct Call { pub count: u64, pub limit_ms: u64, pub checkout: str, pub program: str, pub input: str, pub hidden: Vec<str> }
+
+/// Saves the intent to call `do`, with the way back it rests on. When this returns, it is on the disk.
+pub fn Permit.intend(mut p: Permit, route: Route, j: release.Journal, mut r: release.Record, call: Call) -> Intent
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, release.Unreadable, release.Busy } {
+    let name = release.call_name(r.id, p.step, call.count)
+    let at = release.Moment.now()
+    let until = release.Moment { ms: at.ms + call.limit_ms.to_i64() }
+    release.prepare_call(j.dir, name)?
+    let on = release.place(j.dir)
+    r.context.rollback_point = .Some(p.basis.point.clone())
+    r.set_issue(p.step, release.Issue { count: call.count, at, on: if on.is_empty() { .None } else { .Some(on) }, until: .Some(until), ended: .None })
+    r.touch(release.Moment.now())
+    j.save(r)?
+    p.until = .None
+    Intent { order: release.Order {
+        journal: j.dir.clone(), release: r.id.clone(), step: p.step, count: call.count, call: name, checkout: call.checkout.clone(), program: call.program.clone()
+        input: call.input.clone(), until, hidden: call.hidden.clone(), address: route.held.address_fd()
+    } }
+}
+
+/// Hands the call to whoever makes it.
+pub fn Intent.spend(move i: Intent) -> release.Order {
+    let Intent { order } = move i
+    order
+}

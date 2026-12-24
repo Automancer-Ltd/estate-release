@@ -25,6 +25,10 @@ pub enum Progress {
 @derive(std.Json)
 pub struct Order {
     pub journal: str
+    /// The saved intent that this call is: see [[Order.is_intended]].
+    pub release: str
+    pub step: WritingStep
+    pub count: u64
     pub call: str
     pub checkout: str
     pub program: str
@@ -38,7 +42,7 @@ pub struct Order {
 
 /// Runs a call under a keeper and returns when that keeper has ended, or should have.
 pub service Keeper {
-    fn run(order: Order, environment: StepEnvironment);
+    fn run(move intent: permit.Intent, environment: StepEnvironment);
 }
 
 pub fn call_name(id: str, step: WritingStep, count: u64) -> str { "$id.${step.name()}.$count" }
@@ -177,7 +181,8 @@ pub fn forget_call(journal: str, call: str) needs { std.sys.Fs } {
 }
 
 pub layer Keeper.Live: Keeper needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, keep.Keep } {
-    fn run(order: Order, environment: StepEnvironment) {
+    fn run(move intent: permit.Intent, environment: StepEnvironment) {
+        let order = permit.Intent.spend(move intent)
         let command = std.sys.command(std.sys.Process.self_path() catch { std.sys.IoError { .. } => return })
         std.sys.arg(mut command, KEEP)
         command.env = .Some(environment.entries.clone())
@@ -225,6 +230,13 @@ pub fn let_go(move watched: std.sys.IoChild) needs { std.sys.Process } {
 /// How long a keeper gets to clear up after its step's time limit.
 pub const GRACE_MS: u64 = 5000
 
+/// Whether the record on the disk holds this very intent. The release saves it first, but a keeper
+/// is another process, and takes nobody's word for that.
+pub fn Order.is_intended(o: Order) -> bool needs { std.sys.Fs } {
+    let saved: Option<Option<Record>> = try { Journal { dir: o.journal.clone(), github: false }.read(o.release)? }
+    saved is .Some(.Some(r)) && r.issue(o.step) is .Some(i) && i.count == o.count && i.until == .Some(o.until) && o.call == call_name(o.release, o.step, o.count)
+}
+
 /// A keeper's whole life.
 pub fn keep_watch(order: Order) needs { Steps, std.sys.Fs, std.sys.Env, std.sys.Clock, keep.Keep } fails { std.sys.IoError } {
     share_address(order.address, false)
@@ -233,7 +245,8 @@ pub fn keep_watch(order: Order) needs { Steps, std.sys.Fs, std.sys.Env, std.sys.
     let .Some(lock) = try_lock(path, .ReadWriteNoFollow)? else { return }
     defer std.sys.Fs.close_quiet(move lock)
     let now = Moment.now()
-    match may_start(word_of(order.journal, order.call), now.ms, order.until.ms) {
+    let start = may_start(word_of(order.journal, order.call), now.ms, order.until.ms)
+    match if start is .Run && !order.is_intended() { Start.Close } else { start } {
         .Run => (),
         .Close => return save_progress(order.journal, order.call, .Closed(now))?,
         .Leave => return,

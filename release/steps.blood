@@ -4,8 +4,9 @@ namespace release
 @derive(Copy, Eq, Show)
 pub enum Step { Identify, Plan, Migrate, Upload, ReadLive, Verify, Rollback }
 
+/// What a step may be asked at any time. The word that makes it write is only in [[Steps.write]].
 @derive(Copy, Eq, Show)
-pub enum Mode { Read, Check, Do }
+pub enum Question { Read, Check }
 
 pub fn Step.name(s: Step) -> str {
     match s {
@@ -16,7 +17,7 @@ pub fn Step.name(s: Step) -> str {
 
 pub fn WritingStep.step(s: WritingStep) -> Step { match s { .Migrate => .Migrate, .Upload => .Upload, .Rollback => .Rollback } }
 
-pub fn Mode.name(m: Mode) -> str { match m { .Read => "read", .Check => "check", .Do => "do" } }
+pub fn Question.name(q: Question) -> str { match q { .Read => "read", .Check => "check" } }
 
 /// How a program ended, with everything it wrote to stdout already cleaned.
 @derive(std.Json, Eq, Show)
@@ -33,8 +34,9 @@ pub const MOST_OUTPUT: u64 = 65_536
 
 /// Runs the project's programs.
 pub service Steps {
-    /// A step's `read` or `check`, or a hook.
-    fn run(program: str, argument: str, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending;
+    fn ask(program: str, question: Question, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending;
+    /// Tells the project's `notify` hook.
+    fn notify(program: str, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending;
     /// A step's `do`, which only its keeper calls. The step is given the call's lock as well, so
     /// that it can be seen if the keeper is killed.
     fn write(order: Order, limit_ms: u64, environment: StepEnvironment, lock: i32) -> Ending;
@@ -90,10 +92,11 @@ pub fn StepEnvironment.redactor(e: StepEnvironment) -> Redactor {
 }
 
 pub layer Steps.Live(move checkout: str): Steps needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, keep.Keep } {
-    fn run(program: str, argument: str, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending {
-        let command = step_command(checkout, program, argument, environment.entries)
-        let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return .NotStarted }
-        attend(move child, input, limit_ms, environment.redactor(), argument_label(program))
+    fn ask(program: str, question: Question, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending {
+        run(step_command(checkout, program, question.name(), environment.entries), input, limit_ms, environment, program)
+    }
+    fn notify(program: str, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending {
+        run(step_command(checkout, program, "do", environment.entries), input, limit_ms, environment, program)
     }
     fn write(order: Order, limit_ms: u64, environment: StepEnvironment, lock: i32) -> Ending {
         let entries = environment.entries.clone()
@@ -107,6 +110,12 @@ pub layer Steps.Live(move checkout: str): Steps needs { std.sys.Process, std.sys
             .Err(_) => .NotStarted,
         }
     }
+}
+
+priv fn run(command: std.sys.Command, input: str, limit_ms: u64, environment: StepEnvironment, program: str) -> Ending
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return .NotStarted }
+    attend(move child, input, limit_ms, environment.redactor(), argument_label(program))
 }
 
 priv fn argument_label(program: str) -> str { std.path.file_name(program) ?? program.clone() }

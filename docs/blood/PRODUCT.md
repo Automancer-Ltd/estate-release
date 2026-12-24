@@ -104,9 +104,9 @@ the next write until the step and everything it started have ended.
 | Line | Proof |
 |---|---|
 | P1 | Tests "no write lands twice", "a ship cut at any disk operation", "a full disk", "a keeper says that it starts", "an answer counts from", "a new release writes only once", "a rollback writes only once"; `trial kill` |
-| P2 | Tests "a rehearsal is reused", "nothing is written before"; scenarios "rehearsal ..." |
-| P3 | Test "a plan that changed"; scenarios "plan changed", "plan needs approval" |
-| P4 | Tests "a measured failure rolls back", "nothing is written before", "a rollback restored what was live"; scenario "rollback that restores something else" |
+| P2 | Tests "a rehearsal is reused", "the product permits exactly", "whatever changes while"; scenarios "rehearsal ..." |
+| P3 | Tests "a plan that changed", "the product permits exactly", "whatever changes while"; scenarios "plan changed", "plan needs approval" |
+| P4 | Tests "a measured failure rolls back", "the product permits exactly", "whatever changes while", "what a first write rests on", "a rollback restored what was live"; scenario "rollback that restores something else" |
 | P5 | Tests "no write lands twice", "a verification that fails after", "a verification that fails while", "only one of two commands", "nothing is written while the Node version"; scenario "a newer release takes over" |
 | P6, B9 | Tests "a listed value is hidden", "each way of writing a value", "a value split", "a value of several lines", "a value across the cut", "a Basic token is looked into"; scenarios "a credential ..." |
 | P7 | Tests "only the documented forms", "the result's fields"; every scenario compares exit code and line |
@@ -121,7 +121,7 @@ the next write until the step and everything it started have ended.
 | B12 | Scenario "instruction reference and time" |
 | B13 | Scenarios "wrong place", "resume from another commit", "a bad environment", "options in any order" |
 | D1, D3, D4 | Scenarios compare the final records and every logged state; test "a ship cut at any disk operation" |
-| D2 | Tests "every state the Node version saves", "the oldest records" |
+| D2 | Tests "every state the Node version saves", "the oldest records", "every record that an earlier version can save" |
 | W2, W3 | Tests "no input can add an output", "a journal path or run ID", "a journal is kept under", "a lagging list", "the newest journal", "only plain record names"; the hidden `--action` command run by hand with a real saved journal. Not run on GitHub |
 | W5 | The workflows: written, and their commands run by hand. Not run on GitHub. Publishing: tests "publishing that is cut off at any call", "nothing is tagged until", "v1 moves only", "a rollback is not undone", against a made-up GitHub. It has published nothing yet |
 

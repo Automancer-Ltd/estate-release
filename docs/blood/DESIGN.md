@@ -84,6 +84,38 @@ Every wait has an end. Within a command it is the step's wait limit: then exit 7
 the keeper ends the step then. If the keeper is gone or hangs, the release that is waiting does, or the next one. What
 cannot be ended still counts as running, so nothing is written beside it, and every command says `STEP-still-running`.
 
+### Permission to write
+
+**A record never gives permission. It only says where a release stopped.** A name such as `uploading` proves nothing: the
+program may have died before it wrote, and the plan or the live version may have changed since. So permission is a value in
+memory, made in this command, and the namespace `release.permit` is the only code that can make one:
+
+| Value | Made from | What the compiler refuses |
+|---|---|---|
+| `Route` (linear) | The route's lock | Forgetting to give it back |
+| `Checked`, `Fresh` | A plan read now that equals the rehearsed one in every part and needs no approval; then the live version read now | Making one from a record |
+| `Permit` | The route, and `Fresh` for a first write, or a record that has already written | A write with no plan, way back or route |
+| `Intent` (linear) | A permit, once the record with this call is on the disk | Calling `do` without one, or twice with one |
+
+A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, which has only those two values.
+
+- **Before the first write** every restart begins with the plan again, whatever the state is called. First every earlier
+  `do` on the route must be clear, then the plan is compared, then the live version becomes the rollback point, and then
+  the intent is saved together with that point.
+- **What was read lasts a minute.** If the step's `check` takes longer than that, both are read again right before the
+  intent. Nothing runs in between, so this happens at most once for a write, and it cannot go round for ever. It is inside
+  the step's own wait limit; past that the command stops with `STEP-deadline-expired`.
+- **After the first write** the old plan and the old rollback point stay, even if a new plan would need approval. Half a
+  deployment is finished, or taken back to where it began.
+- **A rehearsal counts only where it was made.** The record keeps a digest of the running system, the checkout's path, the
+  configured step paths and what is in those files. If anything differs, or an earlier version dropped it, the release
+  rehearses again. It does not look into what a step calls in turn, so the age limit is still needed.
+- **The keeper takes nobody's word.** It is another process, so it reads the record itself, and runs the step only if this
+  very intent is there, with the same number and time limit.
+- **A record that cannot be true** is refused before any step runs, with what is missing and what to do. No version can save
+  such a record: the state machines of v0.1.0 to v1.3.8 were walked through every event, and all 946 kinds of record that
+  they can leave are taken up.
+
 ### Which process holds what
 
 | Lock | Held by | Never reaches |
@@ -103,6 +135,7 @@ every kind of child.
 | `release/write` | The rules above: one function from what is known to the next move | No |
 | `release/watch` | What may be concluded about an earlier call, and whether a keeper may start its step | No |
 | `release/journey` | Where a release may go from where it is | No |
+| `release/permit` | Where a saved release really is, and permission to write | Saves the intent |
 | `release/record`, `moment` | The record as types, with the saved names and JSON | No |
 | `release/protocol` | What a step reads, and what its answer means | No |
 | `release/config`, `command` | `deploy.json`, the command line and the result line | No |
@@ -116,9 +149,10 @@ every kind of child.
 | `keep` | The C calls, and what the system says about processes. Service `Keep` | `prctl`, `socket`, `bind`, `kill`, `execve`; `/proc`, or `ps` and `lsof` |
 | `trial` | The program that tries a built release from outside. Never shipped | Processes |
 
-- **Wrong states cannot be written.** The Node version has 38 state names. Here a state is a rest, a phase being done or
-  a phase that crashed, a command is one of the eight documented forms, and what is known of a call is one of three
-  cases. The old names exist only where a record is read or written.
+- **The old names are only names.** The Node version has 38 state names. A record keeps them, and `place_of` turns a record
+  into one of seven places, each with the evidence that it must have. A command is one of the eight documented forms, and
+  what is known of a call is one of three cases.
+- **Each phase has its own outcomes.** Only a verification can measure a failure or hold.
 - **Failures are typed.** `Refused`, `Failed`, `Temporary`, `Crashed` and `Held` are cases, and exit codes come from
   one exhaustive `match`.
 - **A held lock is a linear value**, so forgetting to release one does not compile. The compiler caught exactly that
@@ -186,6 +220,8 @@ These behave differently on purpose:
 
 | Change | Why |
 |---|---|
+| A release that had not written yet is resumed by reading the plan and the live version again, and rehearsed again if it was rehearsed elsewhere, or a step's file has changed | Both may have changed. v1.3.5 went straight on to write. Two scenarios show it, listed in `contract/meant.json` |
+| `rollback` of a release that has not written anything is refused | There is nothing to take back |
 | A `resume` after a kill waits for the orphaned `do`, and can exit 75 with `STEP-still-running` | It used to risk a second write |
 | A helper left by a step that answered does not hold up the next write, on any system | v1.3.8 refuses the next write until the helper ends |
 | After a kill nobody has to clear a file by hand: past its time limit a call is ended | v1.3.8 can leave `.ID.writing` behind, and needs Python to clear it |
@@ -220,14 +256,15 @@ in both directions.
 | P1, D1: a crash at any point | A simulated ship cut before and after every one of its 199 disk operations, then resumed. The real keeper runs in it | 796 power cuts, none wrong |
 | P1: a failing disk | 250 ships, each with one failed disk operation | None wrote unrecorded |
 | P1, P5: two releases on one route | Simulated: a new ship, a rollback and a supersede after a call whose end nobody saw; a newer release during a failing verification; a taken route; two commands from one place | Each waits, or stops |
-| P2, P3, P4 | Model check that drives `release/journey` itself, with a planted mistake | Proved over 149 places |
-| P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 63 of 63 |
+| P2, P3, P4 | A model of the promise that shares no code with the product: plans, live versions and systems that change, a program that dies. The product's own functions are taken through every step of it, and have to refuse every step that it forbids | Proved: 1,040 states, 6,848 moves |
+| P2, P3, P4: what changes while a release is stopped | A simulated ship, killed after each of its 22 saves. Then the hash, the approval, the schema, the live version, the system, a step's file or the hour changes, and it is resumed | 154 cases: before the first write it reads again, after it keeps its way back |
+| P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back, or not told the truth; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 65 of 65 |
 | Going back and forth | `trial kill` with v1.3.8 finishing what this began, and the other way round | 40 of 40, 36 of 36 |
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
-| The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115 |
+| The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115, two of them on purpose different |
 | P6 | Properties: no listed value survives in any form, split at any byte. Every form of three values, worked out with JavaScript's own encoders. Values of several lines, longer than what is held back, and across the cut in a very long line | 900 random cases, and none shown |
 | P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 115 of 115 |
-| D2 | Real records in 24 states, byte for byte, and records that only hold a count | Same bytes |
+| D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.8 can leave, each resumed | Same bytes; each taken up, none writes on what it has not read |
 
 v1.3.5 fails five of the 33 kills it can be put through, all of them orphans that write twice or after a rollback.
 
@@ -307,7 +344,7 @@ proof is skipped if it has already passed for exactly the code it protects.
 | Model of the writes (`@tag("model")`) | P1, P5 and an end by name, in any order of events | When its code changed | Yes | Yes |
 | Model of the journey | P2, P4 | Always | Yes | Yes |
 | `trial check`, 115 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
-| `trial kill`, 63 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
+| `trial kill`, 65 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
 | The action, in the job `self-test` | W2, W3 | When its code changed | No, only GitHub can | |
 | Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Always | Yes | Yes |
 | The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Linux x86-64 |

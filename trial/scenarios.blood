@@ -108,7 +108,7 @@ fn Project.wait_for_state(p: Project, state: str) needs { Outside } {
 struct Names { ids: Vec<str>, commits: Vec<str>, dir: str, host: str }
 
 /// Kept by 1.4.0 and dropped by the Node version, or different every time.
-const LEFT_OUT: [str; 8] = ["seq", "machineVersion", "on", "until", "ended", "timingsMs", "files", "tag"]
+const LEFT_OUT: [str; 9] = ["seq", "machineVersion", "rehearsedOn", "on", "until", "ended", "timingsMs", "files", "tag"]
 
 fn Names.tidy(n: Names, line: str) -> str {
     let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => return std.json.encode("not JSON: $line") }

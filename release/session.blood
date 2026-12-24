@@ -160,8 +160,26 @@ priv fn Session.status(mut s: Session, saved: Option<Record>, route: Option<str>
     Answered { code, output: s.show(.None) }
 }
 
-priv fn Session.site(s: Session, p: Project, address: Option<i32>, next: str) -> Site needs { std.sys.Env } {
-    Site { config: p.config.clone(), journal: Journal { dir: s.journal.dir.clone(), github: s.journal.github }, checkout: s.folder.clone(), environment: StepEnvironment.read(p.config), address, next: next.clone() }
+priv fn Session.site(s: Session, p: Project, next: str) -> Site needs { std.sys.Env, std.sys.Fs, keep.Keep } {
+    Site {
+        config: p.config.clone(), journal: Journal { dir: s.journal.dir.clone(), github: s.journal.github }, checkout: s.folder.clone()
+        environment: StepEnvironment.read(p.config), here: s.here(p.config), next: next.clone()
+    }
+}
+
+/// Stands for this running system, this checkout and the steps in it. A rehearsal made elsewhere,
+/// or with a step that has been changed since, does not count. What a step calls in turn is not
+/// looked at. Empty when the system will not say what it is.
+pub fn Session.here(s: Session, c: Config) -> str needs { std.sys.Fs, keep.Keep } {
+    let system = keep.Keep.here()
+    if system.is_empty() { return "" }
+    let p = c.steps
+    let parts: Vec<str> = [system, s.folder.clone()]
+    for path in [p.identify.clone(), p.plan.clone(), p.migrate.clone() ?? "", p.upload.clone(), p.read_live.clone(), p.verify.clone(), p.rollback.clone()] {
+        let bytes = std.sys.Fs.read(std.path.join(s.folder, path)) ?? []
+        parts.push("$path ${std.enc.hex_32(std.crypto.sha256(bytes))}")
+    }
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(std.json.encode(parts))))
 }
 
 priv fn Session.fresh(s: Session, p: Project, command: Command) -> Record needs { std.sys.Random } fails { std.sys.IoError } {
@@ -189,7 +207,7 @@ priv fn new_id() -> str needs { std.sys.Random } fails { std.sys.IoError } {
 
 priv fn Session.plan(mut s: Session, p: Project, next: str) -> Answered needs { Working } fails { Busy, Unreadable, std.sys.IoError, Refusal } {
     let r = s.fresh(p, .Plan)?
-    s.site(p, .None, next).drive(mut r, .Planned, false)?
+    s.site(p, next).plan(mut r)
     let planned = r.state is .Doing { phase: .ReadingRehearsalLive }
     let code = exit_code(r, .Plan)
     s.latest = .Some(r)
@@ -202,11 +220,11 @@ priv fn Session.plan(mut s: Session, p: Project, next: str) -> Answered needs { 
 
 /// Takes the route. The keeper of a killed release still holds the Node version's lock on Linux,
 /// so this waits for that call to end, and ends it once it is past its limit.
-priv fn Session.take_route(s: Session, p: Project) -> Held needs { Working } fails { Busy, StillRunning, Unreadable, std.sys.IoError, Refusal } {
-    let site = s.site(p, .None, "")
+priv fn Session.take_route(s: Session, p: Project) -> permit.Route needs { Working } fails { Busy, StillRunning, Unreadable, std.sys.IoError, Refusal } {
+    let site = s.site(p, "")
     let until = std.sys.Clock.now() + p.config.waits().upload * 1_000_000_000
     loop {
-        if move s.journal.hold_if_free(s.journal.route_key(p.config.route))? is .Some(held) { return move held }
+        if move permit.Route.take(s.journal, p.config.route)? is .Some(route) { return move route }
         let .Some(step) = site.end_overdue_call()? else { fail Busy {} }
         if std.sys.Clock.now() >= until { fail StillRunning { step } }
         std.sys.Clock.sleep(std.time.millis(200))
@@ -219,10 +237,10 @@ pub fn Session.release(mut s: Session, command: Command, saved: Option<Record>, 
     if s.journal.github != on_github { fail Refusal.new("wrong-run-place", if on_github { "gh workflow run --repo ${p.name}" } else { "release status" }) }
     s.telling = .Some(p.config.clone())
     s.journal.create()?
-    let held = s.take_route(p)?
+    let taken = s.take_route(p)?
     {
-        defer Held.release(move held)
-        s.under_lock(command, saved, p, held.address_fd(), mut acked)?
+        defer permit.Route.release(move taken)
+        s.under_lock(command, saved, p, taken, mut acked)?
     }
     let .Some(latest) = s.latest.clone() else { fail Unreadable { path: s.journal.dir.clone() } }
     if command.detaches() && s.worker is .None { return s.hand_over(latest, p)? }
@@ -241,7 +259,7 @@ pub fn Session.release(mut s: Session, command: Command, saved: Option<Record>, 
 }
 
 /// Each command either writes a record or leaves the one it read in `latest`.
-priv fn Session.under_lock(mut s: Session, command: Command, saved: Option<Record>, p: Project, address: Option<i32>, mut acked: bool)
+priv fn Session.under_lock(mut s: Session, command: Command, saved: Option<Record>, p: Project, taken: permit.Route, mut acked: bool)
     needs { Working } fails { Refusal, Busy, StillRunning, Unreadable, std.sys.IoError } {
     // The record may have moved while this waited for the route.
     let current: Option<Record> = if saved is .Some(r) { s.journal.read(r.id)? } else { .None }
@@ -275,8 +293,7 @@ priv fn Session.under_lock(mut s: Session, command: Command, saved: Option<Recor
         .Resume { .. } => if r.context.goal is .Rehearse { .Rehearsed } else { .Live },
         _ => .Settled,
     }
-    let site = s.site(p, address, "release resume ${r.id}")
-    site.drive(mut r, goal, true)?
+    s.site(p, "release resume ${r.id}").drive(taken, mut r, goal)?
     s.latest = .Some(r.clone())
     if !(r.state is .Doing { phase: .Verifying }) { s.tell(p.config, s.show(.None)) }
 }
@@ -287,7 +304,10 @@ priv fn Session.begin(mut s: Session, command: Command, current: Option<Record>,
     if current is .Some(r) && s.worker is .Some(_) {
         s.assert_same(r, p, false)?
         let mine = r.clone()
-        if mine.ask(.Retry, Moment.now()) { s.save(mine)? }
+        if mine.entry(s.site(p, "").place(mine)?, .Resume) is .Some(phase) {
+            mine.begin(phase, Moment.now())
+            s.save(mine)?
+        }
         return mine
     }
     let new = s.fresh(p, command)?
@@ -308,7 +328,11 @@ priv fn Session.begin(mut s: Session, command: Command, current: Option<Record>,
     }
     s.save(r)?
     if command.detaches() { return r }
-    if r.ask(.Retry, Moment.now()) { s.save(r)? }
+    // A ship that only its rehearsal stopped goes on from there.
+    if r.entry(.Unwritten, .Resume) is .Some(phase) {
+        r.begin(phase, Moment.now())
+        s.save(r)?
+    }
     r
 }
 
@@ -346,20 +370,19 @@ priv fn Session.continue_with(mut s: Session, command: Command, current: Option<
     if r.context.write_started_at is .Some(_) && (other is .Some(_)) { fail Refusal.new("release-superseded", "release status") }
     if other is .Some(w) && w.interrupted() && r.context.goal is .Ship { fail Refusal { reason: "resume-interrupted-release", next: "release resume ${w.id}" } }
 
-    let moved = r.clone()
-    let now = Moment.now()
-    match command {
-        .Resume { .. } => {
-            let recheck = r.state is .Prepared || (r.state is .Rehearsed && !has_probes(r, p.config))
-            let _ = moved.ask(if recheck { .Recheck } else { .Retry }, now)
-        },
-        _ => {
-            let (asked, running, already): (Asked, Phase, State) = if command is .Verify { .. } { (.Verify, .Verifying, .Verified) } else { (.Rollback, .RollingBack, .RolledBack) }
-            if !moved.ask(asked, now) && r.state != .Doing(running) && r.state != already {
-                fail Refusal { reason: "cannot-${command.name()}-from-${r.state.name()}", next: "release resume ${r.id}" }
-            }
-        },
+    let place = s.site(p, "").place(r)?
+    let (asked, running, already): (Asked, Option<Phase>, Option<State>) = match command {
+        .Resume { .. } => (.Resume, .None, .None),
+        .Verify { .. } => (.Verify, .Some(.Verifying), .Some(.Verified)),
+        _ => (.Rollback, .Some(.RollingBack), .Some(.RolledBack)),
     }
+    let entry = r.entry(place, asked)
+    if asked is .Resume && r.state is .Rehearsed && !has_probes(r, p.config) { entry = .Some(.ReadingRehearsalLive) }
+    if entry is .None && running is .Some(phase) && already is .Some(rest) && r.state != .Doing(phase) && r.state != rest {
+        fail Refusal { reason: "cannot-${command.name()}-from-${r.state.name()}", next: "release resume ${r.id}" }
+    }
+    let moved = r.clone()
+    if entry is .Some(phase) { moved.begin(phase, Moment.now()) }
     if command.detaches() && s.worker is .None { return r }
     if moved.seq != r.seq { s.save(moved)? }
     moved
@@ -376,7 +399,7 @@ priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<
     let conclusive = r.state is .Failed && r.context.failure is .Some(f) && f.kind is .Failed && r.interrupted()
     if !conclusive { fail Refusal.new("not-a-conclusive-write-failure", here) }
     if !(writer is .Some(w) && w.id == r.id) { fail Refusal.new("not-the-latest-writer", "release status") }
-    let site = s.site(p, .None, here)
+    let site = s.site(p, here)
     // Freeing the route lets another release write, so every call on it must be clear first. None can
     // still be running: this release waited for all of them before it wrote, and its own has ended.
     let until = std.sys.Clock.now() + p.config.waits().upload * 1_000_000_000
@@ -408,25 +431,25 @@ pub fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Wor
     defer Held.release(move lock)
     if !(s.journal.read(verifying.id)? is .Some(r) && r.seq == verifying.seq) { fail Busy {} }
     let r = verifying.clone()
-    s.site(p, .None, "release resume ${r.id}").run_phase(mut r, .Verifying)?
+    s.site(p, "release resume ${r.id}").verify(mut r)
     if r.state != .Doing(.RollingBack) {
         s.save(r)?
         s.tell(p.config, s.show(.None))
         return
     }
     let held: Option<(str, str)> = .None
-    if move s.journal.hold_if_free(s.journal.route_key(p.config.route))? is .Some(route) {
-        defer Held.release(move route)
+    if move permit.Route.take(s.journal, p.config.route)? is .Some(route) {
+        defer permit.Route.release(move route)
         if latest_writer(s.journal.route(p.config.route)?) is .Some(w) && w.id == r.id {
             s.save(r)?
-            s.site(p, route.address_fd(), "release resume ${r.id}").drive(mut r, .Settled, true)?
+            s.site(p, "release resume ${r.id}").drive(route, mut r, .Settled)?
             s.latest = .Some(r.clone())
         } else { held = .Some(("release-superseded", "release status")) }
     } else { held = .Some(("route-busy", "release verify ${r.id}")) }
     if held is .Some(why) {
         let stays = verifying.clone()
         stays.context.verify = r.context.verify.clone()
-        stays.finish(.Held, .Some(Failure { kind: .Held, at: .Verifying, reason: why.0.clone(), next: why.1.clone() }), Moment.now())
+        stays.hold(Failure { kind: .Held, at: .Verifying, reason: why.0.clone(), next: why.1.clone() }, Moment.now())
         s.save(stays)?
     }
     s.tell(p.config, s.show(.None))
@@ -470,7 +493,7 @@ priv fn Session.tell(mut s: Session, c: Config, out: Output) needs { Working } {
         origin: Origin { host: std.sys.Env.hostname() ?? "", checkout: s.folder.clone(), journal: s.journal.dir.clone() }
     })
     let text = "${result[0..result.len() - 1].clone()},${more[1..more.len()].clone()}\n"
-    let ending = Steps.run(hook, "do", text, 30_000, StepEnvironment.read(c))
+    let ending = Steps.notify(hook, text, 30_000, StepEnvironment.read(c))
     if interpret(.Verify, ending, false) is .Ok(reply) && reply.done { let _ = s.note_told(out.state, .Sent) }
 }
 

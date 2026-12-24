@@ -229,19 +229,25 @@ fn overtaken(m: Machine, first: Vec<str>, second: Vec<str>) -> Option<str> needs
 }
 
 /// Hands the real keeper an order whose call is in the given state. It may run the step only when
-/// nothing has been written about the call and its limit has not passed.
-fn held_back(m: Machine, program: Vec<str>, name: str, reply: str, until: str, runs: bool) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+/// that very intent is in the saved record, nothing has been written about the call, and its limit
+/// has not passed.
+fn held_back(m: Machine, program: Vec<str>, name: str, saved: str, reply: str, until: str, runs: bool) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     let dir = "${m.base}/$name"
     std.sys.Fs.make_dir_all(dir)?
     std.sys.write_text("$dir/step", "#!/bin/sh\ncat > /dev/null\necho ran >> ran\necho '{\"done\":true,\"evidence\":{}}'\n")?
     make_executable("$dir/step")?
-    std.sys.write_text("$dir/.call.lock", "")?
-    if !reply.is_empty() { std.sys.write_text("$dir/.call.reply", reply)? }
+    let line = (std.sys.Fs.read_text(RECORDS) ?? "").lines().find({ l => text_of(l, "state") == "uploading" }) ?? return .Some("no record to try it with")
+    let id = text_of(line, "id")
+    let at = std.text.find(line, "\"upload\":{\"count\":1,") catch { NotFound {} => return .Some("no intent to try it with") }
+    if saved != "missing" { std.sys.write_text("$dir/$id.json", "${line[0..at + 10].clone()}\"until\":\"$saved\",${line[at + 10..line.len()].clone()}")? }
+    let call = "$id.upload.1"
+    std.sys.write_text("$dir/.$call.lock", "")?
+    if !reply.is_empty() { std.sys.write_text("$dir/.$call.reply", reply)? }
     let command = std.sys.command(program[0])
     std.sys.arg(mut command, "--keep")
     std.sys.in_dir(mut command, dir)
     let keeper = std.sys.spawn_io(command, .{ stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
-    let order = "{\"journal\":\"$dir\",\"call\":\"call\",\"checkout\":\"$dir\",\"program\":\"step\",\"input\":\"{}\",\"until\":\"$until\",\"hidden\":[],\"address\":null}"
+    let order = "{\"journal\":\"$dir\",\"release\":\"$id\",\"step\":\"upload\",\"count\":1,\"call\":\"$call\",\"checkout\":\"$dir\",\"program\":\"step\",\"input\":\"{}\",\"until\":\"$until\",\"hidden\":[],\"address\":null}"
     let sent = try keeper.write_all(std.bytes.of_str(order))
     keeper.close_stdin()
     let _ = std.sys.IoChild.wait(move keeper)?
@@ -250,6 +256,8 @@ fn held_back(m: Machine, program: Vec<str>, name: str, reply: str, until: str, r
     if ran == runs { .None } else { .Some(if ran { "ran its step" } else { "did not run its step" }) }
 }
 
+/// Records that v1.3.5 saved, one for each state.
+const RECORDS: str = "contract/node-records.jsonl"
 const LONG_AGO: str = "2026-01-01T00:00:00.000Z"
 const FAR_OFF: str = "2100-01-01T00:00:00.000Z"
 
@@ -258,10 +266,13 @@ fn others(m: Machine, first: Vec<str>, second: Vec<str>) -> Vec<(str, Option<str
     let list: Vec<(str, Option<str>)> = []
     let tell = Option<str>.Some("the trial itself broke")
     list.push(("a new release after an old one whose upload still hangs", overtaken(m, first, second) catch { std.sys.IoError { .. } => tell.clone() }))
-    list.push(("a keeper in time", held_back(m, first, "in-time", "", FAR_OFF, true) catch { std.sys.IoError { .. } => tell.clone() }))
-    list.push(("a keeper after the time limit", held_back(m, first, "too-late", "", LONG_AGO, false) catch { std.sys.IoError { .. } => tell.clone() }))
+    list.push(("a keeper in time", held_back(m, first, "in-time", FAR_OFF, "", FAR_OFF, true) catch { std.sys.IoError { .. } => tell.clone() }))
+    for saved in [("a keeper without a saved record", "missing"), ("a keeper whose intent was saved with another limit", "2099-01-01T00:00:00.000Z")] {
+        list.push((saved.0.clone(), held_back(m, first, saved.0.replace(" ", "-"), saved.1, "", FAR_OFF, false) catch { std.sys.IoError { .. } => tell.clone() }))
+    }
+    list.push(("a keeper after the time limit", held_back(m, first, "too-late", LONG_AGO, "", LONG_AGO, false) catch { std.sys.IoError { .. } => tell.clone() }))
     for state in [("a keeper of a call that was closed", "{\"Closed\":{\"at\":\"$LONG_AGO\"}}"), ("a keeper of a call that already ran", "\"Running\"")] {
-        list.push((state.0.clone(), held_back(m, first, state.0.replace(" ", "-"), state.1, FAR_OFF, false) catch { std.sys.IoError { .. } => tell.clone() }))
+        list.push((state.0.clone(), held_back(m, first, state.0.replace(" ", "-"), FAR_OFF, state.1, FAR_OFF, false) catch { std.sys.IoError { .. } => tell.clone() }))
     }
     list
 }
