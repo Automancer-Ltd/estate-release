@@ -116,7 +116,7 @@ the next write until the step and everything it started have ended.
 | B3, B4, B5, B14 | Scenarios "identify: ..." to "rollback: ...", "two lines", "too much output", "a step out of time"; tests "each exit code", "a rehearsal names", "evidence with a part missing", "65,536 bytes", "a program is ended" |
 | B6, B7 | Scenarios "pending checks", "a late check", "late live reads", "an invisible write"; `trial kill` |
 | B8 | Test "a step sees the documented names"; scenarios "ship, status and verify" and "fleet: ship, then checks after live" list the variables; `trial kill` lists open files |
-| B10 | Scenarios "notify ..." |
+| B10 | Scenarios "notify ..."; test "the hook hears of a stop once" |
 | B11 | Scenarios "fleet: a detach hook", "fleet: detached ship" |
 | B12 | Scenario "instruction reference and time" |
 | B13 | Scenarios "wrong place", "resume from another commit", "a bad environment", "options in any order" |

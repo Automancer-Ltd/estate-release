@@ -245,8 +245,8 @@ It does **not** run the code around them, and its copy of that code proves nothi
 | Saving in the right order | The simulated power cuts |
 | Who may touch the route (`release/session`, `release/journal`) | The simulated world and the scenarios |
 
-Every guard in `write`, `watch`, `call`, `steps`, `drive`, `journal`, `session` and `journey` that protects P1 to P5 has
-been taken out, one at a time, to see something fail: 123 mistakes in all. The same was done with every accepted form,
+Every guard in `write`, `watch`, `call`, `keep`, `steps`, `drive`, `journal`, `session` and `journey` that protects P1 to
+P5 has been taken out, one at a time, to see something fail: 126 mistakes in all. The same was done with every accepted form,
 limit and refusal in `redact`, `protocol`, `config`, `pin`, `github` and `steps`, and with every rule of `trial publish`:
 269 more. A new guard needs the same, and a warning from the linter does not count as noticing.
 

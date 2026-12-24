@@ -109,6 +109,7 @@ fn services(commit: str, deployment: str) -> str {
 
 fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now: i64) -> Ending {
     a.calls.push("$step $mode")
+    if step == "notify" { return say_done(true, "{}") }
     if mode == "do" {
         a.writes.push(step.clone())
         a.landed_at = now
@@ -877,5 +878,55 @@ test "a record that cannot be read stops the route instead of being passed over"
             assert a.code == 5 && a.output.reason == .Some("release-machine-crashed")
             assert Acme.look().writes == ["migrate", "upload"]
         }
+    }
+}
+
+/// How often the project's hook was called.
+fn notices() -> u64 needs { Acme } { [c.len() for c in Acme.look().calls if c == "notify do"].len() }
+
+test "the hook hears of a stop once, however often the release is resumed, even if the hook was cut off" {
+    provide { World } {
+        set_up()?
+        std.sys.write_text("$FOLDER/deploy.json", DEPLOY.replace("\"runs_in\"", "\"notify\":\"notify\",\"runs_in\""))?
+        std.sys.Clock.TestControl.advance(std.time.seconds(3600))
+        // It goes live, but later than it should have, which is worth telling.
+        let first = command(["ship", "--instruction-at", "1970-01-01T00:00:00Z"])
+        assert first.output.state == "live" && notices() == 1
+        let id = saved_id() ?? ""
+        assert command(["resume", id.clone()]).output.state == "live" && notices() == 1
+        // As it is left when the hook or the release dies in between: claimed, and not known to be sent.
+        let _ = rewrite({ mut r => {
+            let claimed: Map<str, Sent> = Map.new()
+            claimed.insert("live", Sent.Failed)
+            r.context.notifications = .Some(claimed)
+        } })?
+        assert command(["resume", id.clone()]).output.state == "live" && notices() == 1
+        // A release that has told nobody yet does so.
+        let _ = rewrite({ mut r => r.context.notifications = .None })?
+        assert command(["resume", id]).output.state == "live" && notices() == 2
+    }
+}
+
+test "of two releases that began in the same millisecond, the higher ID counts as the later, as in v1.3.8" {
+    provide { World } {
+        set_up()?
+        let _ = command(["ship"])
+        let r = saved(saved_id() ?? "")?
+        let low = r.clone()
+        low.id = "rel_00000000-0000-4000-8000-000000000001"
+        let high = r.clone()
+        high.id = "rel_ffffffff-0000-4000-8000-000000000001"
+        let either: Vec<Vec<Record>> = [[low.clone(), high.clone()], [high.clone(), low.clone()]]
+        for both in either { assert latest_writer(both) is .Some(w) && w.id == high.id }
+        // The time comes first, and one that never wrote does not count.
+        low.context.write_started_at = .Some(Moment { ms: 86_400_000 })
+        let after: Vec<Vec<Record>> = [[low.clone(), high.clone()], [high.clone(), low.clone()]]
+        for both in after { assert latest_writer(both) is .Some(w) && w.id == low.id }
+        low.context.write_started_at = .None
+        assert latest_writer([low.clone(), high.clone()]) is .Some(w) && w.id == high.id && latest_writer([low.clone()]) is .None
+
+        for one in [low, high] { note("$JOURNAL/${one.id}.json", std.json.encode(one))? }
+        let ids = [one.id.clone() for one in Journal { dir: JOURNAL, github: true }.route(ROUTE)?]
+        assert ids == ["rel_ffffffff-0000-4000-8000-000000000001", r.id.clone(), "rel_00000000-0000-4000-8000-000000000001"]
     }
 }

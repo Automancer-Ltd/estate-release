@@ -175,3 +175,24 @@ test "a parent is read past any program name, and a zombie has none" {
     assert parent_in("12 (sh) Z 7 12 0") is .None
     assert parent_in("") is .None
 }
+
+/// What the system says it is, when it says `boot` and `space`.
+priv fn named(boot: str, space: str) -> str needs { std.sys.Fs, Keep } fails { std.sys.IoError } {
+    for folder in ["/proc/sys/kernel/random", "/proc/self/ns"] { std.sys.Fs.make_dir_all(folder)? }
+    let _ = try std.sys.Fs.remove("/proc/sys/kernel/random/boot_id")
+    let _ = try std.sys.Fs.remove("/proc/self/ns/pid")
+    if !boot.is_empty() { std.sys.write_text("/proc/sys/kernel/random/boot_id", "$boot\n")? }
+    if !space.is_empty() { std.sys.Fs.symlink(space, "/proc/self/ns/pid")? }
+    Keep.here()
+}
+
+test "two containers on one machine, and one machine before and after a restart, are different places" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, OnThisSystem } {
+        let here = named("boot-1", "pid:[1]")?
+        assert !here.is_empty() && named("boot-1", "pid:[1]")? == here
+        assert named("boot-1", "pid:[2]")? != here && named("boot-2", "pid:[1]")? != here
+        // A system that does not say both cannot be told from another.
+        assert named("", "pid:[1]")? == "" && named("boot-1", "")? == ""
+    }
+}
