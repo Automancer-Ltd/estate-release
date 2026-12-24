@@ -37,6 +37,12 @@ const refreshProbes = {
     ...context, rehearsalProbes: undefined, failure: undefined,
   }),
 }
+const hasIssuedWriteContext = (context: Context) =>
+  Object.values(context.doIssued ?? {}).some(issue => issue !== undefined)
+const recheckBeforeWrite = ({ context }: { context: Context }) =>
+  context.goal === "ship" && !hasIssuedWriteContext(context)
+    ? { target: "preparingPlan" as const, context: { failure: undefined } }
+    : undefined
 const retryPhase = ({ context }: { context: Context }) =>
   context.failure ? { target: context.failure.at, context: { failure: undefined } } : undefined
 const rollbackAfterPreparation = ({ context }: { context: Context }) =>
@@ -84,11 +90,11 @@ export const releaseMachine = setupEffect({
     },
     admitted: { on: { advance: start("preparingPlan") } },
     preparingPlan: { on: work("preparingPlan", "preparingLive") },
-    preparingLive: { on: work("preparingLive", "prepared") },
+    preparingLive: { on: { ...work("preparingLive", "prepared"), recheck: recheckBeforeWrite } },
     prepared: { on: { advance: start("migrating"), refreshProbes, recheck: start("preparingPlan") } },
-    migrating: { on: { ...work("migrating", "migrated"), refreshProbes } },
-    migrated: { on: { advance: start("uploading"), refreshProbes, rollback: rollbackAfterPreparation } },
-    uploading: { on: { ...work("uploading", "uploaded"), refreshProbes, rollback: rollbackAfterPreparation } },
+    migrating: { on: { ...work("migrating", "migrated"), refreshProbes, recheck: recheckBeforeWrite } },
+    migrated: { on: { advance: start("uploading"), refreshProbes, recheck: recheckBeforeWrite, rollback: rollbackAfterPreparation } },
+    uploading: { on: { ...work("uploading", "uploaded"), refreshProbes, recheck: recheckBeforeWrite, rollback: rollbackAfterPreparation } },
     uploaded: { on: { advance: start("promoting"), rollback: rollbackAfterPreparation } },
     promoting: { on: { ...work("promoting", "live"), rollback: rollbackAfterPreparation } },
     live: { on: { verify: start("verifying"), rollback: start("rollingBack") } },
@@ -116,12 +122,14 @@ export const releaseMachine = setupEffect({
     failed: {
       on: {
         retry: retryPhase,
+        recheck: recheckBeforeWrite,
         rollback: rollbackAfterPreparation,
       },
     },
     refused: {
       on: {
         retry: retryPhase,
+        recheck: recheckBeforeWrite,
         rollback: rollbackAfterPreparation,
       },
     },
@@ -131,16 +139,16 @@ export const releaseMachine = setupEffect({
     rehearsalReadLiveCrashed: { on: { retry: start("readingRehearsalLive") } },
     rehearsalProbeCrashed: { on: { retry: retryPhase } },
     preparePlanCrashed: { on: { retry: start("preparingPlan") } },
-    prepareReadLiveCrashed: { on: { retry: start("preparingLive") } },
-    migrateCrashed: { on: { retry: start("migrating") } },
-    uploadCrashed: { on: { retry: start("uploading"), rollback: rollbackAfterPreparation } },
+    prepareReadLiveCrashed: { on: { retry: start("preparingLive"), recheck: recheckBeforeWrite } },
+    migrateCrashed: { on: { retry: start("migrating"), recheck: recheckBeforeWrite } },
+    uploadCrashed: { on: { retry: start("uploading"), recheck: recheckBeforeWrite, rollback: rollbackAfterPreparation } },
     promotionReadLiveCrashed: { on: { retry: start("promoting"), rollback: rollbackAfterPreparation } },
     verifyCrashed: { on: { retry: start("verifying"), rollback: start("rollingBack") } },
     rollbackCrashed: { on: { retry: start("rollingBack"), rollback: start("rollingBack") } },
   },
 })
 
-export function moveRelease(record: Record, event: Event, now = Date.now()): Record {
+export function moveRelease(record: Record, event: Event, now = Date.now(), writeSeq?: number): Record {
   const saved = releaseMachine.resolveState({ value: record.state, context: record.context })
   const [moved] = transition(releaseMachine, saved, event)
   const state = Schema.decodeUnknownSync(State)(moved.value)
@@ -152,7 +160,9 @@ export function moveRelease(record: Record, event: Event, now = Date.now()): Rec
   // A notification covers one stop. Once the release moves, the next stop notifies again.
   let context = moved.context.notifications ? { ...moved.context, notifications: undefined } : moved.context
   if (state === "admitted") context = { ...context, admittedAt: nowIso }
-  if (state === "migrating" && !context.writeStartedAt) context = { ...context, writeStartedAt: nowIso }
+  if (state === "migrating" && !context.writeStartedAt) {
+    context = { ...context, writeStartedAt: nowIso, ...(writeSeq !== undefined && { writeSeq }) }
+  }
   return {
     ...record,
     seq: record.seq + 1,
@@ -338,12 +348,12 @@ const probePhases = ["checkingRehearsalMigrate", "checkingRehearsalUpload",
 const beforeWrite = new Set(["rehearsed", "prepared", "migrating", "migrated", "uploading", "rollingBack"])
 
 export function hasIssuedWrite(record: Record) {
-  return Object.values(record.context.doIssued ?? {}).some(issue => issue !== undefined)
+  return hasIssuedWriteContext(record.context)
 }
 
 export async function driveRelease(
   cwd: string, config: typeof ReleaseConfig.Type, record: Record, goal: "plan" | "rehearsed" | "live" | "settled", save: Save,
-  fallbackNext?: string, journal?: string,
+  fallbackNext?: string, journal?: string, writeSeq?: number,
 ): Promise<Record> {
   const probeSteps: (WritingStep | "verify")[] = ["migrate", "upload", "rollback", "verify"]
   const probed = new Set<WritingStep | "verify">()
@@ -385,7 +395,7 @@ export async function driveRelease(
     record = step?.record ?? record
     const probedStep = probeSteps[index]
     if (step?.event.type === "complete" && probedStep) probed.add(probedStep)
-    const next = moveRelease(record, step?.event ?? { type: "advance" })
+    const next = moveRelease(record, step?.event ?? { type: "advance" }, undefined, writeSeq)
     if (next === record) return record
     await save(next)
     record = next

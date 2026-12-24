@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
 import { build } from "esbuild"
 import { DeployConfig, Phase, phases, ReleaseOutput, type ReleaseConfig } from "../src/contract.ts"
-import { lineRedactor, secretsFrom } from "../src/redact.ts"
+import { lineRedactor, redactOutput, secretsFrom } from "../src/redact.ts"
 import { fileStore } from "../src/store.ts"
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url))
@@ -132,13 +132,20 @@ for (const phase of phases) {
     else verdict(result, 0, "live")
     const history = await app.history()
     const added = history.slice(before.length)
-    assert.equal(added[0]?.state, phase)
-    assert.equal(added[0]?.mode, writePhases.has(phase) || rehearsalCheck ? "check" : "read")
+    if (phase === "preparingLive") {
+      assert.deepEqual(added.slice(0, 2).map(entry => [entry.state, entry.mode]), [
+        ["preparingPlan", "read"], ["preparingLive", "read"],
+      ])
+    } else {
+      assert.equal(added[0]?.state, phase)
+      assert.equal(added[0]?.mode, writePhases.has(phase) || rehearsalCheck ? "check" : "read")
+    }
     for (const entry of history.filter(entry => entry.mode === "do")) {
       assert.equal(history.filter(call => call.step === entry.step && call.mode === "do").length, 1)
     }
     const earlier = new Set(before.slice(0, -1).map(entry => entry.state))
     earlier.delete(phase)
+    if (phase === "preparingLive") earlier.delete("preparingPlan")
     assert.equal(added.some(entry => earlier.has(entry.state)), false)
   })
 }
@@ -164,7 +171,9 @@ test("exit 75 attempts three times and a named failure can resume without rehear
   assert.deepEqual(before.filter(row => row.state === "uploading").map(row => row.attempt), [1, 2, 3])
   await app.control({})
   verdict(app.run("resume", outcome.release), 0, "live")
-  assert.equal((await app.history())[before.length]?.state, "uploading")
+  assert.deepEqual((await app.history()).slice(before.length, before.length + 3).map(row => row.state), [
+    "preparingPlan", "preparingLive", "uploading",
+  ])
 })
 
 for (const [behavior, code, state] of [
@@ -1322,4 +1331,235 @@ test("supersede refuses a write whose outcome is uncertain or still pending", as
     assert.equal(refused.reason, "not-a-conclusive-write-failure", behavior)
     assert.equal((await app.store.read(outcome.release))?.context.supersededBy, undefined)
   }
+})
+
+test("pre-write resume re-reads the whole plan, stops on approval or schema change, and refreshes rollback point", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { uploading: "temporary" } })
+  const stopped = verdict(app.run("ship"), 75, "failed")
+  assert.ok(stopped.release)
+  assert.equal((await app.history()).some(row => row.mode === "do"), false)
+
+  await app.control({ planChange: "needs-approval" })
+  const needsApproval = verdict(app.run("resume", stopped.release), 10, "refused")
+  assert.equal(needsApproval.reason, "plan-changed")
+  assert.equal((await app.history()).some(row => row.step === "upload" && row.mode === "do"), false)
+
+  await app.control({ planSchema: "breaking" })
+  const schemaChanged = verdict(app.run("resume", stopped.release), 10, "refused")
+  assert.equal(schemaChanged.reason, "plan-changed")
+  assert.equal((await app.history()).some(row => row.step === "upload" && row.mode === "do"), false)
+
+  const liveOverride = { commit: "c".repeat(40), deployment: "intervening", activatedAt: "2026-01-02T00:00:00.000Z" }
+  await app.control({ liveOverride })
+  const resumed = verdict(app.run("resume", stopped.release), 0, "live")
+  assert.equal(resumed.release, stopped.release)
+  assert.deepEqual((await app.store.read(stopped.release))?.context.rollbackPoint?.services.web, liveOverride)
+})
+
+test("post-write resume keeps the original rollback point and settles the write first", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { uploading: "failed-readback" } })
+  const failed = verdict(app.run("ship"), 1, "failed")
+  assert.ok(failed.release)
+  const original = (await app.store.read(failed.release))?.context.rollbackPoint
+  assert.ok(original)
+  const before = await app.history()
+
+  const liveOverride = { commit: "c".repeat(40), deployment: "intervening", activatedAt: "2026-01-02T00:00:00.000Z" }
+  await app.control({ planChange: "needs-approval", liveOverride })
+  verdict(app.run("resume", failed.release), 0, "live")
+  const after = (await app.history()).slice(before.length)
+  assert.equal(after[0]?.state, "uploading")
+  assert.equal(after[0]?.mode, "check")
+  assert.equal(after.some(row => row.state === "preparingPlan" || row.state === "preparingLive"), false)
+  assert.equal(after.some(row => row.step === "upload" && row.mode === "do"), false)
+  assert.deepEqual((await app.store.read(failed.release))?.context.rollbackPoint, original)
+})
+
+test("redactOutput decodes independent JSON encodings before cleaning strings and keys", () => {
+  const secret = `dummy-"q"\\s/é-marker`
+  const secrets = secretsFrom({ TOKEN: secret }, ["TOKEN"])
+  const payload = {
+    done: true,
+    evidence: {
+      [`key-${secret}`]: { nested: [`val-${secret}`] },
+      location: `https://example.invalid/${secret}`,
+    },
+  }
+  const py = spawnSync("python3", [
+    "-c",
+    "import json, sys; print(json.dumps(json.loads(sys.stdin.read()), ensure_ascii=True))",
+  ], { input: JSON.stringify(payload), encoding: "utf8" })
+  assert.equal(py.status, 0, py.stderr)
+  const slashAndUpperHex = JSON.stringify(payload)
+    .replaceAll("/", "\\/")
+    .replaceAll('\\"', "\\u0022")
+    .replaceAll("\\\\", "\\u005C")
+    .replaceAll("é", "\\u00E9")
+
+  for (const encoded of [py.stdout.trim(), slashAndUpperHex]) {
+    const cleaned = redactOutput(encoded, secrets)
+    assert.deepEqual(cleaned.found, ["TOKEN"])
+    assert.ok(!cleaned.text.includes(secret), cleaned.text)
+    assert.ok(!cleaned.text.includes("\\u00e9") && !cleaned.text.includes("\\u00E9"), cleaned.text)
+    const decoded = JSON.parse(cleaned.text) as { evidence: Record<string, unknown> }
+    assert.equal(decoded.evidence.location, "https://example.invalid/[redacted]")
+    assert.deepEqual(decoded.evidence["key-[redacted]"], { nested: ["val-[redacted]"] })
+  }
+})
+
+test("escaped credentials in step output values and keys never reach result, journal, artifact or notify", async t => {
+  const secret = `dummy-"q"\\s/é-marker`
+  const encoders = {
+    python: (path: string) => [
+      "#!/usr/bin/env python3",
+      "import json, os, sys",
+      "token = os.environ['FIXTURE_STEP_TOKEN']",
+      "inp = json.loads(sys.stdin.read())",
+      `if sys.argv[1] == 'do':`,
+      `    print(json.dumps({'done': True, 'evidence': {'deploymentId': inp['release'], f'k-{token}': f'v-{token}'}}, ensure_ascii=True))`,
+      `elif '${path}' == 'refuse':`,
+      `    print(json.dumps({'reason': f'bad-{token}', 'fix': 'release rehearse'}, ensure_ascii=True))`,
+      `    sys.exit(10)`,
+      `else:`,
+      `    print(json.dumps({'done': True, 'evidence': {'deployments': {f'svc-{token}': inp['release']}}}, ensure_ascii=True))`,
+      "",
+    ].join("\n"),
+    slashUpperHex: (path: string) => [
+      "#!/usr/bin/env node",
+      "const fs = require('node:fs')",
+      "const token = process.env.FIXTURE_STEP_TOKEN",
+      "const inp = JSON.parse(fs.readFileSync(0, 'utf8'))",
+      "const enc = (obj) => JSON.stringify(obj).replaceAll('/', '\\\\/').replaceAll('\\\\\"', '\\\\u0022').replaceAll('\\\\\\\\', '\\\\u005C').replaceAll('é', '\\\\u00E9')",
+      "if (process.argv[2] === 'do') {",
+      "  console.log(enc({ done: true, evidence: { deploymentId: inp.release, ['k-' + token]: 'v-' + token } }))",
+      `} else if ('${path}' === 'refuse') {`,
+      "  console.log(enc({ reason: 'bad-' + token, fix: 'release rehearse' }))",
+      "  process.exit(10)",
+      "} else {",
+      "  console.log(enc({ done: true, evidence: { deployments: { ['svc-' + token]: inp.release } } }))",
+      "}",
+      "",
+    ].join("\n"),
+  }
+
+  for (const [name, makeScript] of Object.entries(encoders)) {
+    const app = await project(t)
+    app.env.FIXTURE_STEP_TOKEN = secret
+    await writeFile(join(app.cwd, "notify"), "#!/bin/sh\ncat > notice.json\n", { mode: 0o700 })
+    await writeFile(join(app.cwd, "escaped-upload"), makeScript("refuse"), { mode: 0o700 })
+    const deploy = Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(
+      await readFile(join(app.cwd, "deploy.json"), "utf8"),
+    )
+    assert.ok(deploy.release)
+    await app.configure({
+      pass_env: ["FIXTURE_STEP_TOKEN"],
+      notify: "notify",
+      steps: { ...deploy.release.steps, upload: "escaped-upload" },
+    })
+    await app.control({ behavior: { uploading: "ok" } })
+    // Run ship: upload check during rehearsal refuses with encoded secret in reason.
+    const execution = app.run("ship")
+    const result = verdict(execution, 10, "refused")
+    assert.ok(result.release, name)
+    assert.equal(result.reason, "bad-[redacted]", name)
+    const journal = await readFile(join(app.cwd, ".release-records", `${result.release}.json`), "utf8")
+    const artifacts = execution.stderr.split("\n").filter(line => line.startsWith("RELEASE_RECORD_JSON=")).join("\n")
+    for (const text of [execution.stdout, journal, artifacts]) {
+      assert.ok(!text.includes(secret), `${name}: leaked plain secret`)
+      assert.ok(!text.includes("\\u00e9") && !text.includes("\\u00E9"), `${name}: leaked escaped non-ASCII`)
+    }
+    assert.ok(execution.stdout.includes("bad-[redacted]"), name)
+    assert.ok(journal.includes("bad-[redacted]"), name)
+    assert.ok(artifacts.includes("bad-[redacted]"), name)
+    assert.match(execution.stderr, /removed the value of FIXTURE_STEP_TOKEN/)
+
+    // Also test a live upload that returns the secret in both a key and a nested value (triggering notify via overCeiling).
+    const app2 = await project(t)
+    app2.env.FIXTURE_STEP_TOKEN = secret
+    await writeFile(join(app2.cwd, "notify"), "#!/bin/sh\ncat > notice.json\n", { mode: 0o700 })
+    const uploadScript = name === "python"
+      ? [
+          "#!/usr/bin/env python3",
+          "import json, os, sys",
+          "token = os.environ['FIXTURE_STEP_TOKEN']",
+          "inp = json.loads(sys.stdin.read())",
+          "if inp.get('rehearsal'):",
+          "    print(json.dumps({'done': False, 'evidence': {}}, ensure_ascii=True))",
+          "elif sys.argv[1] == 'do':",
+          "    print(json.dumps({'done': True, 'evidence': {'deploymentId': inp['release'], f'k-{token}': f'v-{token}', 'nested': {f'svc-{token}': f'val-{token}'}}}, ensure_ascii=True))",
+          "elif inp.get('issued'):",
+          "    print(json.dumps({'done': True, 'evidence': {'deployments': {'web': inp['release']}}}, ensure_ascii=True))",
+          "else:",
+          "    print(json.dumps({'done': False, 'evidence': {}}, ensure_ascii=True))",
+          "",
+        ].join("\n")
+      : [
+          "#!/usr/bin/env node",
+          "const fs = require('node:fs')",
+          "const token = process.env.FIXTURE_STEP_TOKEN",
+          "const inp = JSON.parse(fs.readFileSync(0, 'utf8'))",
+          "const enc = (obj) => JSON.stringify(obj).replaceAll('/', '\\\\/').replaceAll('\\\\\"', '\\\\u0022').replaceAll('\\\\\\\\', '\\\\u005C').replaceAll('é', '\\\\u00E9')",
+          "if (inp.rehearsal) console.log(enc({ done: false, evidence: {} }))",
+          "else if (process.argv[2] === 'do') console.log(enc({ done: true, evidence: { deploymentId: inp.release, ['k-' + token]: 'v-' + token, nested: { ['svc-' + token]: 'val-' + token } } }))",
+          "else if (inp.issued) console.log(enc({ done: true, evidence: { deployments: { web: inp.release } } }))",
+          "else console.log(enc({ done: false, evidence: {} }))",
+          "",
+        ].join("\n")
+    const identifyScript = name === "python"
+      ? [
+          "#!/usr/bin/env python3",
+          "import json, os, sys",
+          "token = os.environ['FIXTURE_STEP_TOKEN']",
+          "inp = json.loads(sys.stdin.read())",
+          "print(json.dumps({'done': True, 'evidence': {'commit': inp['commit'], 'digest': 'sha256:fixture', 'location': f'https://artifacts.example/{token}'}}, ensure_ascii=True))",
+          "",
+        ].join("\n")
+      : [
+          "#!/usr/bin/env node",
+          "const fs = require('node:fs')",
+          "const token = process.env.FIXTURE_STEP_TOKEN",
+          "const inp = JSON.parse(fs.readFileSync(0, 'utf8'))",
+          "const enc = (obj) => JSON.stringify(obj).replaceAll('/', '\\\\/').replaceAll('\\\\\"', '\\\\u0022').replaceAll('\\\\\\\\', '\\\\u005C').replaceAll('é', '\\\\u00E9')",
+          "console.log(enc({ done: true, evidence: { commit: inp.commit, digest: 'sha256:fixture', location: 'https://artifacts.example/' + token } }))",
+          "",
+        ].join("\n")
+    await writeFile(join(app2.cwd, "escaped-upload"), uploadScript, { mode: 0o700 })
+    await writeFile(join(app2.cwd, "escaped-identify"), identifyScript, { mode: 0o700 })
+    const deploy2 = Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(
+      await readFile(join(app2.cwd, "deploy.json"), "utf8"),
+    )
+    assert.ok(deploy2.release)
+    await app2.configure({
+      pass_env: ["FIXTURE_STEP_TOKEN"],
+      notify: "notify",
+      steps: { ...deploy2.release.steps, identify: "escaped-identify", upload: "escaped-upload" },
+    })
+    const exec2 = app2.run("ship", "--instruction-at", "2026-01-01T00:00:00Z")
+    const live = verdict(exec2, 0, "live")
+    assert.ok(live.release, name)
+    const journal2 = await readFile(join(app2.cwd, ".release-records", `${live.release}.json`), "utf8")
+    const artifacts2 = exec2.stderr.split("\n").filter(line => line.startsWith("RELEASE_RECORD_JSON=")).join("\n")
+    const notice2 = await readFile(join(app2.cwd, "notice.json"), "utf8")
+    for (const text of [exec2.stdout, journal2, artifacts2, notice2]) {
+      assert.ok(!text.includes(secret), `${name}: leaked plain secret`)
+      assert.ok(!text.includes("\\u00e9") && !text.includes("\\u00E9"), `${name}: leaked escaped non-ASCII`)
+      assert.ok(text.includes("https://artifacts.example/[redacted]"), `${name}: missing redacted location`)
+    }
+    assert.ok(journal2.includes("k-[redacted]") && journal2.includes("v-[redacted]"), name)
+    assert.ok(artifacts2.includes("k-[redacted]") && artifacts2.includes("v-[redacted]"), name)
+    assert.ok(journal2.includes("svc-[redacted]") && journal2.includes("val-[redacted]"), name)
+    assert.match(exec2.stderr, /removed the value of FIXTURE_STEP_TOKEN/)
+  }
+})
+
+test("consecutive ships assign monotonic writeSeq", async t => {
+  const app = await project(t)
+  const first = verdict(app.run("ship"), 0, "live")
+  assert.ok(first.release)
+  const second = verdict(app.run("ship"), 0, "live")
+  assert.ok(second.release)
+  assert.equal((await app.store.read(first.release))?.context.writeSeq, 1)
+  assert.equal((await app.store.read(second.release))?.context.writeSeq, 2)
 })

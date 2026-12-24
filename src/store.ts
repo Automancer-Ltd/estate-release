@@ -42,6 +42,20 @@ export async function withLocalLock<A>(key: string, work: () => Promise<A>): Pro
   }
 }
 
+export function isLater(candidate: ReleaseRecord, current: ReleaseRecord, order: "created" | "started") {
+  const date = (record: ReleaseRecord) => order === "created" ? record.createdAt : record.context.writeStartedAt ?? ""
+  const at = date(candidate)
+  const bt = date(current)
+  if (at !== bt) return at > bt
+  if (order === "started") {
+    const a = candidate.context.writeSeq
+    const b = current.context.writeSeq
+    if (a !== undefined && b !== undefined && a !== b) return a > b
+    if (a !== b) return a !== undefined
+  }
+  return candidate.id > current.id
+}
+
 export function fileStore(directory: string, report?: (line: string) => void): ReleaseStore {
   const pathFor = (id: string) => join(directory, `${Schema.decodeUnknownSync(ReleaseId)(id)}.json`)
 
@@ -60,7 +74,6 @@ export function fileStore(directory: string, report?: (line: string) => void): R
     name: report ? "github" : "file",
     read,
     async latest(route, matches = () => true, order = "created") {
-      const date = (record: ReleaseRecord) => order === "created" ? record.createdAt : record.context.writeStartedAt ?? ""
       let files
       try {
         files = await opendir(directory)
@@ -74,8 +87,7 @@ export function fileStore(directory: string, report?: (line: string) => void): R
         if (!file.isFile() || !file.name.endsWith(".json") || !Schema.is(ReleaseId)(id)) continue
         const record = await read(id)
         if (!record || record.route !== route || !matches(record)) continue
-        if (!latest || date(record) > date(latest)
-          || (date(record) === date(latest) && record.id > latest.id)) latest = record
+        if (!latest || isLater(record, latest, order)) latest = record
       }
       return latest
     },

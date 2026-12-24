@@ -57,3 +57,32 @@ test("GitHub emits an artifact record only after its journal is readable", async
   const saved = await readFile(join(directory, `${initial.id}.json`), "utf8")
   assert.deepEqual(lines, [`RELEASE_RECORD_JSON=${saved.trim()}`])
 })
+
+test("latest writer breaks same-millisecond ties by writeSeq, not random UUID", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "release-same-ms-"))
+  t.after(async () => { await rm(directory, { force: true, recursive: true }) })
+  const store = fileStore(directory)
+  const at = "2026-12-24T02:00:00.000Z"
+  const older = releaseRecord({
+    id: "rel_ffffffff-ffff-4fff-8fff-ffffffffffff",
+    state: "live",
+    createdAt: at,
+    context: {
+      goal: "ship", instructionRef: null, instructionAt: at, writeStartedAt: at, writeSeq: 1,
+      admission: "file-only", verificationFailed: false,
+    },
+  })
+  const newer = releaseRecord({
+    id: "rel_00000000-0000-4000-8000-000000000001",
+    state: "live",
+    createdAt: at,
+    context: {
+      goal: "ship", instructionRef: null, instructionAt: at, writeStartedAt: at, writeSeq: 2,
+      admission: "file-only", verificationFailed: false,
+    },
+  })
+  await store.write(older, null)
+  await store.write(newer, null)
+  const winner = await store.latest(older.route, record => record.context.writeStartedAt !== undefined, "started")
+  assert.equal(winner?.id, newer.id)
+})

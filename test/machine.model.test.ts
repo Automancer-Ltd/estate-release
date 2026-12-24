@@ -141,3 +141,28 @@ test("a pre-write rollback checkpoint returns to rollback after probes", () => {
   assert.equal(record.state, "rollingBack")
   assert.equal(record.context.preflightRollback, undefined)
 })
+
+test("recheck refreshes plan before a write and is rejected once a write is issued", () => {
+  for (const state of ["preparingLive", "migrating", "migrated", "uploading", "failed", "refused"] as const) {
+    const preWrite = releaseRecord({
+      state,
+      context: {
+        goal: "ship", instructionRef: null, instructionAt: "2026-01-01T00:00:00.000Z",
+        admission: "file-only", verificationFailed: false,
+        ...(state === "failed" || state === "refused"
+          ? { failure: { kind: state, at: "uploading", reason: "temporary", next: "release resume" } }
+          : {}),
+      },
+    })
+    assert.equal(moveRelease(preWrite, { type: "recheck" }).state, "preparingPlan", state)
+
+    const postWrite = releaseRecord({
+      state,
+      context: {
+        ...preWrite.context,
+        doIssued: { upload: { count: 1, at: "2026-01-01T00:00:00.000Z" } },
+      },
+    })
+    assert.equal(moveRelease(postWrite, { type: "recheck" }), postWrite, `${state} post-write`)
+  }
+})
