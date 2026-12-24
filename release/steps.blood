@@ -152,9 +152,9 @@ pub fn Feed.push(mut f: Feed, mut child: std.sys.IoChild) needs { std.sys.Proces
     }
 }
 
-/// How long the last output of a program that has ended may take to arrive. Something that it left
-/// running may write for ever.
-priv const LAST_WORDS_NS: u64 = 1_000_000_000
+/// How much is still read once a program has ended. Something that it left running may write for ever,
+/// but what it wrote itself comes first, and no pipe holds more than this.
+priv const LAST_WORDS: u64 = 1_048_576
 
 /// Feeds a program its input, passes on what it writes to stderr, and waits until it exits or its
 /// time is up. Then its whole process group is ended, unless it exited by itself. All of it, the input
@@ -178,14 +178,14 @@ pub fn attend(move child: std.sys.IoChild, input: str, limit_ms: u64, redactor: 
         let _ = child.read_stdout_within(mut answer, 0) catch { std.sys.IoError { .. } => 0 }
         exited = child.wait_within(if more > 0 { 0 } else { slice }) catch { std.sys.IoError { .. } => .None }
     }
-    let enough = std.sys.Clock.now() + LAST_WORDS_NS
-    loop {
+    let last: u64 = 0
+    while last < LAST_WORDS {
         piece.clear()
         let more = child.read_stderr_within(mut piece, 0) catch { std.sys.IoError { .. } => 0 }
-        if more == 0 || std.sys.Clock.now() >= enough { break }
+        if more == 0 { break }
+        last += more
         complain(errors.push(redactor, piece))
     }
-    complain(errors.push(redactor, piece))
     complain(errors.finish(redactor))
     while answer.len() <= MOST_OUTPUT && (child.read_stdout_within(mut answer, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
     if exited is .Some(_) {
