@@ -171,9 +171,7 @@ test("exit 75 attempts three times and a named failure can resume without rehear
   assert.deepEqual(before.filter(row => row.state === "uploading").map(row => row.attempt), [1, 2, 3])
   await app.control({})
   verdict(app.run("resume", outcome.release), 0, "live")
-  assert.deepEqual((await app.history()).slice(before.length, before.length + 3).map(row => row.state), [
-    "preparingPlan", "preparingLive", "uploading",
-  ])
+  assert.equal((await app.history())[before.length]?.state, "uploading")
 })
 
 for (const [behavior, code, state] of [
@@ -1335,7 +1333,7 @@ test("supersede refuses a write whose outcome is uncertain or still pending", as
 
 test("pre-write resume re-reads the whole plan, stops on approval or schema change, and refreshes rollback point", async t => {
   const app = await project(t)
-  await app.control({ behavior: { uploading: "temporary" } })
+  await app.control({ behavior: { migrating: "temporary" } })
   const stopped = verdict(app.run("ship"), 75, "failed")
   assert.ok(stopped.release)
   assert.equal((await app.history()).some(row => row.mode === "do"), false)
@@ -1343,18 +1341,35 @@ test("pre-write resume re-reads the whole plan, stops on approval or schema chan
   await app.control({ planChange: "needs-approval" })
   const needsApproval = verdict(app.run("resume", stopped.release), 10, "refused")
   assert.equal(needsApproval.reason, "plan-changed")
-  assert.equal((await app.history()).some(row => row.step === "upload" && row.mode === "do"), false)
+  assert.equal((await app.history()).some(row => row.mode === "do"), false)
 
   await app.control({ planSchema: "breaking" })
   const schemaChanged = verdict(app.run("resume", stopped.release), 10, "refused")
   assert.equal(schemaChanged.reason, "plan-changed")
-  assert.equal((await app.history()).some(row => row.step === "upload" && row.mode === "do"), false)
+  assert.equal((await app.history()).some(row => row.mode === "do"), false)
 
   const liveOverride = { commit: "c".repeat(40), deployment: "intervening", activatedAt: "2026-01-02T00:00:00.000Z" }
   await app.control({ liveOverride })
   const resumed = verdict(app.run("resume", stopped.release), 0, "live")
   assert.equal(resumed.release, stopped.release)
   assert.deepEqual((await app.store.read(stopped.release))?.context.rollbackPoint?.services.web, liveOverride)
+
+  // Also cover resuming from uploading with no migrate step configured (no write issued yet).
+  const noMigrate = await project(t)
+  const deploy = Schema.decodeUnknownSync(Schema.fromJsonString(DeployConfig))(
+    await readFile(join(noMigrate.cwd, "deploy.json"), "utf8"),
+  )
+  assert.ok(deploy.release)
+  await noMigrate.configure({ steps: { ...deploy.release.steps, migrate: undefined } })
+  await noMigrate.control({ behavior: { uploading: "temporary" } })
+  const stoppedUpload = verdict(noMigrate.run("ship"), 75, "failed")
+  assert.ok(stoppedUpload.release)
+  assert.equal((await noMigrate.history()).some(row => row.mode === "do"), false)
+
+  await noMigrate.control({ planChange: "needs-approval" })
+  const refusedUpload = verdict(noMigrate.run("resume", stoppedUpload.release), 10, "refused")
+  assert.equal(refusedUpload.reason, "plan-changed")
+  assert.equal((await noMigrate.history()).some(row => row.mode === "do"), false)
 })
 
 test("post-write resume keeps the original rollback point and settles the write first", async t => {
@@ -1488,6 +1503,7 @@ test("escaped credentials in step output values and keys never reach result, jou
           "if inp.get('rehearsal'):",
           "    print(json.dumps({'done': False, 'evidence': {}}, ensure_ascii=True))",
           "elif sys.argv[1] == 'do':",
+          "    open('provider.json', 'w').write(json.dumps({'live': {'commit': inp['commit'], 'deployment': inp['release'], 'activatedAt': '2026-01-02T00:00:00.000Z'}}))",
           "    print(json.dumps({'done': True, 'evidence': {'deploymentId': inp['release'], f'k-{token}': f'v-{token}', 'nested': {f'svc-{token}': f'val-{token}'}}}, ensure_ascii=True))",
           "elif inp.get('issued'):",
           "    print(json.dumps({'done': True, 'evidence': {'deployments': {'web': inp['release']}}}, ensure_ascii=True))",
@@ -1502,7 +1518,7 @@ test("escaped credentials in step output values and keys never reach result, jou
           "const inp = JSON.parse(fs.readFileSync(0, 'utf8'))",
           "const enc = (obj) => JSON.stringify(obj).replaceAll('/', '\\\\/').replaceAll('\\\\\"', '\\\\u0022').replaceAll('\\\\\\\\', '\\\\u005C').replaceAll('é', '\\\\u00E9')",
           "if (inp.rehearsal) console.log(enc({ done: false, evidence: {} }))",
-          "else if (process.argv[2] === 'do') console.log(enc({ done: true, evidence: { deploymentId: inp.release, ['k-' + token]: 'v-' + token, nested: { ['svc-' + token]: 'val-' + token } } }))",
+          "else if (process.argv[2] === 'do') { fs.writeFileSync('provider.json', JSON.stringify({ live: { commit: inp.commit, deployment: inp.release, activatedAt: '2026-01-02T00:00:00.000Z' } })); console.log(enc({ done: true, evidence: { deploymentId: inp.release, ['k-' + token]: 'v-' + token, nested: { ['svc-' + token]: 'val-' + token } } })) }",
           "else if (inp.issued) console.log(enc({ done: true, evidence: { deployments: { web: inp.release } } }))",
           "else console.log(enc({ done: false, evidence: {} }))",
           "",

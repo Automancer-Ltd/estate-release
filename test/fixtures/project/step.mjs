@@ -140,7 +140,7 @@ const results = {
   plan: { hash: controls.planHash ?? "same-plan", change: controls.planChange ?? "update", schema: controls.planSchema ?? "additive" },
   migrate: { migrations: ["add_example_column"] },
   upload: { deployments: { web: input.release } },
-  read_live: { services: { web: controls.liveOverride ?? provider.live ?? previous } },
+  read_live: { services: { web: (controls.liveOverride && state !== "promoting" ? controls.liveOverride : provider.live) ?? previous } },
   verify: { checks: { health: controls.verify ?? "ok" } },
   rollback: { restored: { web: controls.rollbackMismatch
     ? "f".repeat(40) : input.evidence.read_live?.services.web.commit ?? previous.commit } },
