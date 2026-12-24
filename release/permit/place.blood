@@ -43,6 +43,8 @@ priv fn stage_of(r: release.Record) -> Stage fails { Inconsistent } {
         .Candidate | .Rehearsed | .Admitted | .Prepared => .Preparing,
         .Migrated => .Uploading,
         .Uploaded => .Promoting,
+        // Held without being live: a rollback found somebody else's version where this release had been.
+        .Held if r.has_issued(.Rollback) || r.context.live is .None => .Returning,
         .Live | .Verified | .Held => .Serving,
         .RollbackFailed => .Returning,
         .RolledBack => .Returned,

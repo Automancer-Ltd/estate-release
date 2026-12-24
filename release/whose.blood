@@ -70,8 +70,10 @@ pub enum Left {
     Still
     /// What was there before is gone.
     Missing
-    /// Somebody else has deployed where this release had.
+    /// Somebody else has deployed where this release had, in place of what was there before.
     Replaced
+    /// The same where nothing was before. So nothing is missing.
+    Theirs
 }
 
 pub fn left_of(f: Compared) -> Left {
@@ -88,7 +90,7 @@ pub fn left_of(f: Compared) -> Left {
         .Concluded => if f.before is .Some(old) && old.commit == f.commit && f.going is .Some(_) { .Redeployed } else { .Still },
         .Again => if was_ours { .Redeployed } else { .Nothing },
         // Where this release never was, others may deploy as they like.
-        .Somebody => if was_ours && f.before is .Some(_) { .Replaced } else { .Nothing },
+        .Somebody => if !was_ours { .Nothing } else if f.before is .Some(_) { .Replaced } else { .Theirs },
     }
 }
 
@@ -170,6 +172,7 @@ pub fn Record.taken_back(r: Record, live: Live) -> Returned {
         match left {
             .Still => not.push("$name=${now.commit} (${now.deployment})"),
             .Replaced => replaced.push((name.clone(), now)),
+            .Theirs => notes.push("$name was not there before this release, and is somebody else's now: ${now.deployment} (commit ${now.commit})"),
             .Unclear => notes.push("$name runs ${now.deployment}, which read_live names for the time before this release and after it. So nobody can tell from it whether anything was taken back"),
             .Redeployed => notes.push(if now.commit != r.commit { "$name is back at its commit, as a new deployment: ${now.deployment}" } else {
                 "$name runs ${now.deployment}, which is not what was live before (${if f.before is .Some(old) { old.deployment.clone() } else { "nothing" }}). It is the same commit, so nobody can tell from read_live whether it has the settings from before"

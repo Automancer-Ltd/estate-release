@@ -75,6 +75,9 @@ pub enum Stop {
     Failed { reason: str, next: Option<str> }
     /// What is live does not allow it, or cannot be read. Nothing was changed.
     Outside { reason: str, next: str }
+    /// Nothing of the release is live any more, but somebody else's version is where it had been. That is neither
+    /// a rollback that is done nor one that failed.
+    Replaced { reason: str, next: str }
     /// The step broke the protocol. A rehearsal says how.
     Crashed { reason: Option<str> }
 }

@@ -375,12 +375,12 @@ priv fn Site.stopped(s: Site, mut r: Record, phase: Phase, stop: Stop) needs { s
         .Temporary { reason, next, .. } => (.Failed, .Temporary, reason.clone(), next.clone()),
         .Failed { reason, next } => (.Failed, .Failed, reason.clone(), next.clone()),
         .Crashed { reason } => (.Crashed, .Crash, reason.clone() ?? "${phase.name()}-crashed", .None),
-        .Outside { reason, next } => (.Failed, .Held, reason.clone(), .Some(next.clone())),
+        .Outside { reason, next } | .Replaced { reason, next } => (.Failed, .Held, reason.clone(), .Some(next.clone())),
     }
     let now = Moment.now()
-    // It is as live as before, and nothing of the rollback has begun, so it can still be verified, and
-    // another release is not held up.
-    if stop is .Outside { .. } && r.context.live is .Some(_) && !r.has_issued(.Rollback) {
+    // Either it is as live as before, and nothing of the rollback has begun, so it can still be verified. Or
+    // nothing of it is live. In both cases another release is not held up.
+    if stop is .Replaced { .. } || stop is .Outside { .. } && r.context.live is .Some(_) && !r.has_issued(.Rollback) {
         r.hold(Failure { kind: .Held, at: .Verifying, reason, next: next ?? s.next.clone() }, now)
         return
     }
@@ -484,7 +484,7 @@ priv fn Site.see_it_back(s: Site, r: Record, until: u64) -> Result<(), Stop> nee
                 .Not { services } => last = .Failed { reason: "still-live-after-rollback: ${std.text.join(services, ", ")}", next: .Some("Mend that at the provider and run release resume ${r.id}, or ship a mended commit over it: check it out, then release supersede ${r.id}, then release ship") },
                 .Replaced { services } => {
                     let seen = std.text.join(["${f.0} runs ${f.1.deployment} (commit ${f.1.commit})" for f in services], ", ")
-                    last = .Outside { reason: "live-version-changed-elsewhere: ${name_all(services)}", next: "$seen, which this release did not deploy. Nothing of this release is live there any more, and the rollback step has nothing left to do. To go on from there: ${if r.context.live is .Some(_) && !r.has_issued(.Rollback) { "" } else { "check out a newer commit, then release supersede ${r.id}, then " }}release ship" }
+                    last = .Replaced { reason: "live-version-changed-elsewhere: ${name_all(services)}", next: "$seen, which this release did not deploy. Nothing of this release is live there any more. Look at who deployed that. The next release goes over it: release ship" }
                     // Nothing was written, so waiting shows nothing new.
                     if !r.has_issued(.Rollback) { return .Err(last) }
                 },
@@ -634,7 +634,7 @@ priv fn Site.run_probe(s: Site, mut r: Record, step: Step) -> Result<(), Stop> n
         .Err(.Refused { .. }) => .Refused,
         .Err(.Temporary { .. }) => .Temporary,
         .Err(.Failed { .. }) => .Failed,
-        .Err(.Crashed { .. } | .Outside { .. }) => .Crash,
+        .Err(.Crashed { .. } | .Outside { .. } | .Replaced { .. }) => .Crash,
     }
     let probe: Option<Probe> = .Some(Probe { duration_ms: (std.sys.Clock.now() - started) / 1_000_000, checked_at: .Some(Moment.now()), outcome })
     let all = r.context.rehearsal_probes ?? Probes {}

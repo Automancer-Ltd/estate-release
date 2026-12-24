@@ -12,6 +12,7 @@ fn heard_as(r: Result<Reply, Stop>) -> str {
         .Err(.Temporary { reason, next, pending }) => "temporary $reason, ${next ?? "-"}, $pending",
         .Err(.Failed { reason, next }) => "failed $reason, ${next ?? "-"}",
         .Err(.Outside { reason, next }) => "outside $reason, $next",
+        .Err(.Replaced { reason, next }) => "replaced $reason, $next",
         .Err(.Crashed { reason }) => "crashed ${reason ?? "-"}",
     }
 }

@@ -111,7 +111,8 @@ pub fn Record.entry(r: Record, place: permit.Place, asked: Asked) -> Option<Phas
             .Returning { .. } => if r.state == .Doing(.RollingBack) { .None } else { .Some(.RollingBack) },
             _ => if stopped { .Some(r.last_phase() ?? Phase.Verifying) } else { .None },
         },
-        .Verify => if r.state is .Live | .Held { .Some(.Verifying) } else { .None },
+        // Where a rollback has begun, what is live is no longer for this release to judge.
+        .Verify => if r.state is .Live || r.state is .Held && place is .Serving { .. } { .Some(.Verifying) } else { .None },
         .Rollback => match place {
             // An operator may give up a migration that failed, but not one that broke off.
             .Migrating { .. } => if r.state is .Failed | .Refused { .Some(.RollingBack) } else { .None },
@@ -169,7 +170,7 @@ pub fn Record.halt(mut r: Record, how: Halted, failure: Failure, now: Moment) {
     r.enter(to, now)
 }
 
-/// Stays live without a verdict, because of `failure`.
+/// Stops without a verdict, because of `failure`, and holds nobody else up.
 pub fn Record.hold(mut r: Record, failure: Failure, now: Moment) {
     r.context.failure = .Some(failure.clone())
     r.enter(.Held, now)

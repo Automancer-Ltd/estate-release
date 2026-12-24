@@ -89,8 +89,9 @@ pub fn tags_in(text: str) -> Vec<(str, str)> {
     let found: Map<str, str> = Map.new()
     for line in text.lines() {
         let at = std.text.find(line, " refs/tags/") catch { NotFound {} => continue }
-        // A commit has 40 digits, and what stands before it is the length.
-        if at < COMMIT_DIGITS { continue }
+        // A commit has 40 digits, and what stands before it is the length. In any other line that place may even
+        // lie within a letter.
+        if at < COMMIT_DIGITS || line.floor_char_boundary(at - COMMIT_DIGITS) != at - COMMIT_DIGITS { continue }
         let commit = line[at - COMMIT_DIGITS..at].clone()
         let name = line[at + 11..line.len()].clone()
         let peeled = name.ends_with("^{}")

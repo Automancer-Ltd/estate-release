@@ -63,6 +63,8 @@ struct Acme.State {
     broken: str = ""
     /// The write of a rollback gets lost at the provider.
     loses_rollback: bool = false
+    /// Somebody else deploys right after a rollback.
+    comes_after: bool = false
     /// `read_live` is not done while it is told of an upload that is not live, as at promotion.
     waits_for_upload: bool = false
     /// What an upload is called, if not after its release.
@@ -157,6 +159,7 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "waits for its upload" => a.waits_for_upload = true,
                 "the hook fails" => a.hook_fails = true,
                 "loses its rollback" => a.loses_rollback = true,
+                "somebody comes after it" => a.comes_after = true,
                 "nothing is broken" => a.broken = "",
                 "redeploys" => a.redeploys = true,
                 "lies" => a.lies = true,
@@ -203,7 +206,7 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
             },
             // One that deploys the old commit again to go back does it under a new name.
             _ if a.loses_rollback => (),
-            _ => { a.was_live = a.live.clone(); if !a.lies { a.says_live = ""; a.live = if a.redeploys { "again" } else { a.replaced_live.clone() }; a.live_commit = a.replaced.clone() }; a.rolled_back = true },
+            _ => { a.was_live = a.live.clone(); if !a.lies { a.says_live = ""; a.live = if a.redeploys { "again" } else { a.replaced_live.clone() }; a.live_commit = a.replaced.clone() }; if a.comes_after { a.says_live = services(commit_named(3), "theirs") }; a.rolled_back = true },
         }
         if step == "upload" && a.upload_code != 0 { return .Exited { code: a.upload_code, said: heard("{\"reason\":\"provider-error\",\"fix\":\"release resume\"}\n") } }
         return say_done(true, "{\"operation\":\"${a.writes.len()}\"}")
@@ -1816,6 +1819,34 @@ test "a rollback that is written again looks again, and one that has written is 
     }
 }
 
+test "somebody else's version where this release had been is neither its rollback nor a failure of it" {
+    for how in ["verify", "rollback", "never live"] {
+        provide { World } {
+            set_up()?
+            allow("\"rollback\":9")?
+            if how == "never live" { Acme.set("upload fails") }
+            let id = command(["ship"]).output.release ?? ""
+            Acme.set("upload works")
+            Acme.set("unhealthy")
+            Acme.set("somebody comes after it")
+            // By now an upload that nobody saw the end of can no longer land.
+            std.sys.Clock.TestControl.advance(std.time.seconds(300))
+            let asked: Vec<str> = [if how == "verify" { "verify" } else { "rollback" }, id.clone()]
+            for words in [asked, ["resume", id.clone()].to_vec(), ["rollback", id.clone()].to_vec()] {
+                let a = command(words)
+                assert "$how: ${a.code} ${a.output.state} ${a.output.reason ?? ""}" == "$how: 3 held live-version-changed-elsewhere: web=${commit_named(3)} (theirs)"
+                assert a.output.next == .Some("web runs theirs (commit ${commit_named(3)}), which this release did not deploy. Nothing of this release is live there any more. Look at who deployed that. The next release goes over it: release ship")
+                assert Acme.look().writes == ["migrate", "upload", "rollback"] && saved(id)?.context.rollback is .None
+            }
+            // What is live is not this release's to judge, and it holds nobody up.
+            assert command(["verify", id]).code == 10
+            Acme.set("new commit")
+            Acme.set("says live ")
+            assert command(["ship"]).output.state == "live"
+        }
+    }
+}
+
 /// What v1.3.14 leaves of a release that it made live: no word of how long a call may take or when it ended.
 fn as_v1_3_14_left_it(id: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let r = saved(id)?
@@ -1910,7 +1941,7 @@ test "whose a version is: every combination of what is known of one service" {
         if w is .Somebody && now != going { assert !(left is .Still) }
         // Where this release never was, its rollback has nothing to answer for.
         if named == "-" && !unsaid && going == "-" && now != "-" { assert left is .Nothing }
-        if left is .Replaced { assert w is .Somebody && before != "-" }
+        if left is .Replaced | .Theirs { assert w is .Somebody && (left is .Replaced) == (before != "-") }
     } } } } }
     assert tried == 1600
 }
@@ -1986,7 +2017,7 @@ test "a release is taken back only if read_live says so, by commit and by deploy
         ("new w0", "new w0", "back"), ("new w0", "new n1", "not: web=$new (n1)")
         ("new w0", "new w9", "back: web runs w9, which is not what was live before (w0). It is the same commit, so nobody can tell from read_live whether it has the settings from before")
         // What the release brought in, and a provider with one name for all deployments.
-        ("-", "new n1", "not: web=$new (n1)"), ("-", "-", "back"), ("-", "new x", "back")
+        ("-", "new n1", "not: web=$new (n1)"), ("-", "-", "back"), ("-", "new x", "back: web was not there before this release, and is somebody else's now: x (commit $new)")
         ("new n1", "new n1", "back: web runs n1, which read_live names for the time before this release and after it. So nobody can tell from it whether anything was taken back")
     ] {
         assert "${c.0} ${c.1} ${read_off(over_two(c.0, "old a0", "{\"web\":\"n1\"}", "")?, live_of([("web", c.1.clone()), ("api", "old a0")]))}" == "${c.0} ${c.1} ${c.2}"

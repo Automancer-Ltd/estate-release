@@ -1,0 +1,66 @@
+/// Letters of one to four bytes, and bytes that are no letter, come in everywhere that something from outside
+/// comes in: what a step answers and says, a listed credential, the command line, `deploy.json` and a record.
+/// A text that is cut inside a letter would end the program at once, without a result.
+namespace trial
+
+/// How each is written for `printf`: some letters of each length, among them those that have another length in
+/// small or in capitals, and the ways in which bytes can be no letter.
+priv fn letters() -> Vec<str> {
+    let all = [std.bytes.of_str(l).clone() for l in ["a", "ä", "İ", "ſ", "K", "ẞ", "€", "\u{FEFF}", "😀", "\u{10FFFF}"]]
+    for bytes in [[0xFFu8].to_vec(), [0x80u8].to_vec(), [0xC3u8].to_vec(), [0xE2u8, 0x82].to_vec(), [0xF0u8, 0x9F, 0x98].to_vec(), [0xEDu8, 0xA0, 0x80].to_vec(), [0xC0u8, 0xAF].to_vec()] { all.push(bytes.clone()) }
+    [std.text.join(["\\${b / 64}${b / 8 % 8}${b % 8}" for b in bytes], "") for bytes in all]
+}
+
+priv const DOCUMENTED: [u8; 8] = [0, 1, 2, 3, 4, 5, 10, 75]
+
+/// Every step says the letter on stderr, around a header, a credential and an address, and in its answer.
+priv const SAYS_IT: str = "#!/bin/sh\nL=$$(printf 'LETTER')\nprintf '%sone%stwo%s Authorization: x%sy\\nMADE%sUPkey7Zq81xWv https://u:%spass@h/%s\\n\"Authorization\" : \"%s\"%s' \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" \"$$L\" >&2\nsaid=$$('ME' step STEP \"$$1\"); code=$$?\nprintf '%s\\n' \"$$said\" | LC_ALL=C sed \"s/UNUSUAL/$$L/g; s/provider-error/provider$${L}error/; s/release rehearse/ask $$L/\"\nexit $$code\n"
+
+/// Starts the program with the letter in a listed variable and wherever an argument has the word for it.
+priv const WITH_IT: str = "L=$$(printf 'LETTER'); export ACME_TOKEN=\"MADE$${L}UPkey7Zq81xWv\"; n=$$#; while [ $$n -gt 0 ]; do a=$$1; shift; case \"$$a\" in *UNUSUAL*) a=\"$${a%UNUSUAL}$$L\" ;; esac; set -- \"$$@\" \"$$a\"; n=$$((n - 1)); done; exec \"$$@\""
+
+/// Puts the letter where a file has the word for it.
+priv const INTO_FILE: str = "L=$$(printf 'LETTER'); LC_ALL=C sed \"s/$$2/$$L/\" \"$$1\" > new && cat new > \"$$1\""
+
+pub fn any_letter(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let all = letters()
+    for i in 0..all.len() {
+        let letter = all[i]
+        let p = Project.make(m, "$at-$i", program, true, "\"pass_env\":[\"ACME_TOKEN\"]", "")?
+        for step in STEPS { std.sys.write_text("${p.dir}/$step", SAYS_IT.replace("LETTER", letter).replace("ME'", "${std.sys.Process.self_path()?}'").replace("STEP", step))? }
+        let start: Vec<str> = ["/bin/sh", "-c", WITH_IT.replace("LETTER", letter), "sh"]
+        for word in program { start.push(word.clone()) }
+        let run = "\"says\":\"[\\\"UNUSUAL\\\",{\\\"UNUSUAL\\\":\\\"MADEUNUSUALUPkey7Zq81xWv\\\"}]\""
+        let known: Vec<str> = ["--instruction-ref", "https://u:pass@h/UNUSUAL", "--instruction-at", "2026-01-01T00:00:00Z"]
+        // Each command, and how the steps behave.
+        for c in [("plan", ""), ("ship", ""), ("status", ""), ("rollback", ""), ("ship", ",\"behaviour\":{\"uploading\":\"failed with a reason\"}"), ("resume ID", ",\"behaviour\":{\"uploading\":\"refused\"}"), ("supersede ID", ""), ("rollback ID", ""), ("status ID", ""), ("ship UNUSUAL", ""), ("rollback --take-away UNUSUAL", "")] {
+            p.controls("{$run${c.1}}")?
+            let ids = p.ids()
+            let words = [w.replace("ID", if ids.is_empty() { "none" } else { ids[ids.len() - 1].clone() }) for w in c.0.split(" ")]
+            if c.0 == "ship" { p.commit(); for w in known { words.push(w.clone()) } }
+            if p.ended_unsaid(start, words) is .Some(why) { return .Some("${c.0} with $letter: $why") }
+        }
+        // A saved record that somebody else wrote, and the settings.
+        let ids = p.ids()
+        if ids.is_empty() { return .Some("no release with $letter") }
+        for c in [(".release-records/${ids[0]}.json", "acme"), (".release-records/${ids[0]}.json", "sha256"), ("deploy.json", "\"machine\"")] {
+            let put = std.sys.command("/bin/sh")
+            for a in ["-c", INTO_FILE.replace("LETTER", if c.0 == "deploy.json" { "\"$letter\":\"$letter\",\"machine\"" } else { "$letter" }), "sh", c.0.clone(), c.1.clone()] { std.sys.arg(mut put, a) }
+            std.sys.in_dir(mut put, p.dir)
+            let _ = std.sys.run_bytes(put, 1000)?
+            for words in [["status"].to_vec(), ["status", ids[0].clone()].to_vec(), ["rollback", ids[0].clone()].to_vec(), ["plan"].to_vec()] {
+                if p.ended_unsaid(start, words) is .Some(why) { return .Some("${c.0} with $letter for ${c.1}, ${words[0]}: $why") }
+            }
+        }
+        // Neither half of the credential is left, whatever stood between them.
+        for name in ["stderr.log", ".release-records/${ids[0]}.json"] { if p.lines(name).any({ l => l.contains("UPkey7Zq81xWv") }) { return .Some("$name with $letter has the credential") } }
+        if !p.lines("writes.log").any({ l => l.starts_with("rollback") }) { return .Some("nothing was written and taken back with $letter") }
+    }
+    .None
+}
+
+/// Whether a command ended without one line of JSON and a documented code.
+priv fn Project.ended_unsaid(p: Project, start: Vec<str>, words: Vec<str>) -> Option<str> needs { Outside } {
+    let ran = p.run_with(start, words, Map.new())
+    if !DOCUMENTED.to_vec().contains(ran.code) || text_of(ran.line, "state").is_empty() || ran.line.contains("\n") { .Some("exit ${ran.code}: ${ran.line}") } else { .None }
+}

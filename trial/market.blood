@@ -24,8 +24,8 @@ priv struct Mix {
     other: str = ""
     other_commit: str = ""
     moment: str = ""
-    /// `said`: `check` confirms the upload. `named`: it stays pending, and the reply named the deployments.
-    /// `silent`: it stays pending, and the reply named none.
+    /// `said`: `check` confirms the upload. `named`: it never does, but the reply named the deployments.
+    /// `silent`: it never does, and the reply named none.
     upload: str = "said"
     /// `repoint` brings the old deployment back, `redeploy` makes a new one of it, `lazy` says that it is done
     /// and does nothing, `early` is done as soon as nothing of the release is live.
@@ -78,6 +78,8 @@ pub fn market_step(name: str, mode: str) -> u8 needs { Outside } {
         said
     }
     let .Some(line) = answer else { return 7 }
+    // A `check` that fails after the write leaves it open whether the upload is there.
+    if line.is_empty() { let _ = try std.sys.Stdio.write_out("{\"reason\":\"nobody-knows\",\"fix\":\"ask again\"}\n"); return 1 }
     let _ = try std.sys.Stdio.write_out("$line\n")
     0
 }
@@ -104,7 +106,7 @@ priv fn Market.act(mut m: Market, x: Mix, name: str, mode: str, release: str, co
             m.visit(x, "uploading", commit)
             if x.upload == "silent" { reply(true, "{}") } else { reply(true, "{\"deployments\":${quoted_map(made)}}") }
         },
-        "upload" => if trying || !went { reply(false, "{}") } else if x.upload != "said" { "{\"done\":false,\"pending\":true,\"evidence\":{}}" } else { reply(true, "{\"deployments\":${quoted_map(own)}}") },
+        "upload" => if trying || !went { reply(false, "{}") } else if x.upload != "said" { "" } else { reply(true, "{\"deployments\":${quoted_map(own)}}") },
         _ if mode == "do" => {
             for e in m.first.entries() {
                 if x.rollback == "lazy" { continue }
@@ -179,7 +181,7 @@ priv fn Market.contradicts(m: Market, state: str, x: Mix, before_going: Market) 
 }
 
 priv fn Mix.play(x: Mix, m: Machine, at: u64, program: Vec<str>) -> Outcome needs { Outside } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let p = Project.make(m, "b$at", program, true, "\"write_settle_ms\":1,\"retry_delay_ms\":10,\"step_wait_seconds\":{\"upload\":1,\"rollback\":1}", "")?
+    let p = Project.make(m, "b$at", program, true, "\"write_settle_ms\":1,\"retry_delay_ms\":10,\"step_wait_seconds\":{\"upload\":3,\"promoting\":3,\"rollback\":3}", "")?
     let me = std.sys.Process.self_path()?
     for step in STEPS { std.sys.write_text("${p.dir}/$step", "#!/bin/sh\nexec '$me' market $step \"$$1\"\n")? }
     // No migrations here: they change nothing of what is live.

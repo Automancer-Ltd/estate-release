@@ -49,6 +49,40 @@ test "a value split between any two writes is still hidden" {
     }
 }
 
+/// A text that is cut inside a letter ends the whole program, so this is about where it cuts as much as about
+/// what it hides: letters of one to four bytes, those whose length is another in small or in capitals, and
+/// bytes that are no letter, on both sides of everything that this looks for, and inside it.
+test "letters of any length, and bytes that are none, around and inside whatever is hidden, cut at every byte" {
+    let around: Vec<Vec<u8>> = [[b for b in std.bytes.of_str(l)] for l in ["a", "ä", "İ", "ſ", "K", "ẞ", "€", "😀"]]
+    for bytes in [[0xFFu8].to_vec(), [0x80u8].to_vec(), [0xC3u8].to_vec(), [0xE2u8, 0x82].to_vec(), [0xF0u8, 0x9F, 0x98].to_vec()] { around.push(bytes.clone()) }
+    let tried: u64 = 0
+    for letter in around { for inside in [false, true] {
+        let read = std.text.from_utf8_lossy(letter)
+        let value = if inside { "MADEUP$read-7Zq81xWv" } else { "MADEUP-7Zq81xWv" }
+        let r = Redactor.new([("TOKEN", value.clone()), ("LOGIN", "https://u:pass$read-3rT5yU7i@h/$read"), ("DOCUMENT", "{\"$read\":\"inner-$read-9oP1aS3d\"}")])
+        let form = ""
+        std.enc.push_percent(mut form, value, .Form)
+        for word in [
+            value.clone(), form, std.enc.base64_str(std.bytes.of_str(value), .Standard), "Basic ${std.enc.base64_str(std.bytes.of_str("u:$value"), .Url)}", std.json.encode(value), "Authorization: Bearer $value"
+            "{\"Authorization\" : \"x$read\\\"y\"}", "AUTHORİZATION: $value", "https://u:pass$read-3rT5yU7i@h/$read", "{ \"$read\" : \"inner-$read-9oP1aS3d\" }", "inner-$read-9oP1aS3d", "\\u00e4%C3%A4\\"
+        ] {
+            let line = std.bytes.Bytes.new()
+            for part in [letter.clone(), [b for b in std.bytes.of_str(word)], letter.clone(), [0x20u8].to_vec(), letter.clone(), [0x0Au8].to_vec(), letter.clone()] { line.push_bytes(part) }
+            let whole = r.clean(std.text.from_utf8_lossy(line)).text
+            assert !whole.contains("7Zq81xWv") && !whole.contains("3rT5yU7i") && !whole.contains("9oP1aS3d")
+            for cut in 0..=line.len() {
+                let s = Redactor.Stream.new()
+                let out = s.push(r, line.view_of()[0..cut])
+                out.push(s.push(r, line.view_of()[cut..line.len()]))
+                out.push(s.finish(r))
+                tried += 1
+                assert "$word at $cut: $out" == "$word at $cut: $whole"
+            }
+        }
+    } }
+    assert tried > 10_000
+}
+
 test "ordinary text, short values and other people's Basic tokens are left alone" {
     let r = Redactor.new([("REGION", "eu-west"), ("TOKEN", "secret-value-1")])
     for text in ["eu-west is a region", "Basic training starts", "Basic dXNlcjpvdGhlcg==", "basic", "Basic ", ""] {

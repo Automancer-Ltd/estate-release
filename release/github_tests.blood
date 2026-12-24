@@ -16,7 +16,7 @@ test "only v1.2.3 is a numbered tag, and later ones come after earlier ones" {
 }
 
 test "a tag stands for the commit it points to, and a pin for the newest numbered tag there" {
-    let all = tags_in("001e# service\n$OBJECT refs/heads/main\nshort refs/tags/v9.0.0\n003d$OBJECT refs/tags/v1\n003d$A refs/tags/v1^{}\n003d$A refs/tags/v1.2.0\n003d$A refs/tags/v1.10.0\n003d$A refs/tags/v1.9.0\n003d$A refs/tags/nightly\n003d$B refs/tags/v2.0.0\n003d$OBJECT refs/tags/v2.0.0\n0000")
+    let all = tags_in("001e# service\n$OBJECT refs/heads/main\nshort refs/tags/v9.0.0\n€€€€€€€€€€€€€€ refs/tags/v8.0.0\n003d$OBJECT refs/tags/v1\n003d$A refs/tags/v1^{}\n003d$A refs/tags/v1.2.0\n003d$A refs/tags/v1.10.0\n003d$A refs/tags/v1.9.0\n003d$A refs/tags/nightly\n003d$B refs/tags/v2.0.0\n003d$OBJECT refs/tags/v2.0.0\n0000")
     all.sort_by { a, b => a.0.cmp(b.0) }
     assert ["${t.0} ${t.1[0..1].clone()}" for t in all] == ["nightly a", "v1 a", "v1.10.0 a", "v1.2.0 a", "v1.9.0 a", "v2.0.0 b"]
     assert numbered_tag(all, "v1") == .Some("v1.10.0") && numbered_tag(all, A) == .Some("v1.10.0") && numbered_tag(all, B) == .Some("v2.0.0")
