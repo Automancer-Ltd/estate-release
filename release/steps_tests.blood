@@ -55,10 +55,15 @@ test "a listed value reaches neither the answer nor stderr, and its owner is tol
     }
 }
 
-test "all that was written before the exit is kept, on both outputs" {
+test "all that was written before the exit is kept, on both outputs, whenever that is" {
     provide { Real } {
         let (ending, errors) = ran("head -c 60000 /dev/zero | tr '\\0' a; head -c 60000 /dev/zero | tr '\\0' b >&2", "", 20_000, [])?
         assert ending == said(std.text.repeat("a", 60_000)) && errors == std.text.repeat("b", 60_000)
+        // A program that writes and is gone at once, at every point between two looks at it.
+        for at in 0..40 {
+            let (last, words) = ran("sleep 0.0${10 + at * 2}; echo last; echo words >&2", "", 20_000, [])?
+            assert last == said("last\n") && words == "words\n"
+        }
     }
 }
 

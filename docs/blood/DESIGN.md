@@ -247,8 +247,8 @@ It does **not** run the code around them, and its copy of that code proves nothi
 
 Every guard in `write`, `watch`, `call`, `steps`, `drive`, `journal`, `session` and `journey` that protects P1 to P5 has
 been taken out, one at a time, to see something fail: 123 mistakes in all. The same was done with every accepted form,
-limit and refusal in `redact`, `protocol`, `config`, `pin`, `github` and `steps`: 245 more. A new guard needs the same, and
-a warning from the linter does not count as noticing.
+limit and refusal in `redact`, `protocol`, `config`, `pin`, `github` and `steps`, and with every rule of `trial publish`:
+269 more. A new guard needs the same, and a warning from the linter does not count as noticing.
 
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands
 within the settle time, and an orphan that nobody can find ends by its time limit.
@@ -288,7 +288,7 @@ own time shows.
 | Memory | 67 to 84 MB | 15 MB |
 | Program | 1.29 MB, and Node 24 | 3.75 MB (Linux x86-64), 3.06 MB (Linux arm64), 3.16 MB (macOS) |
 | `release.mjs` | 1.29 MB | 6.7 MB |
-| Everything, from a clean clone | 152 s | 67 s on 4 cores |
+| Everything, from a clean clone | 152 s | 71 to 87 s on 4 cores |
 | Source, lines | 1,936, and 336 of shell and 176 of action | 3,723, and 115 of action |
 
 The program is bigger than the 2 MB aimed for: HTTP, TLS and Git make up about half of it. The source is longer because it
@@ -328,10 +328,10 @@ repositories has. `Time` includes fetching packages and building:
 
 | What changed since the cache was made | Runs | Time |
 |---|---|---|
-| No cache: a new compiler or dependency | Everything | 67 s |
-| A rule in `release/write` | Everything | 39 s |
-| The launcher, `release/pin` | All but the models and the kills | 21 s |
-| Nothing in the code, such as a change to prose | `check`, `lint` and the quick tests | 9 s |
+| No cache: a new compiler or dependency | Everything | 71 to 87 s |
+| A rule in `release/write` | Everything | 43 to 48 s |
+| The launcher, `release/pin` | All but the models and the kills | 24 s |
+| Nothing in the code, such as a change to prose | `check`, `lint` and the quick tests | 10 s |
 
 Checkout, the secret scan, installing Blood and moving about 200 MB of cache come on top. They have not been measured,
 because this has not run on GitHub. Today a pull request takes 176 s and 209 job-seconds.

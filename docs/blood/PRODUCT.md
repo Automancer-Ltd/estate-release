@@ -80,7 +80,7 @@ Exit codes: 0 done, 1 step failed, 2 verified bad and rolled back, 3 held, 4 rol
 | W2 | The GitHub action: `uses: ...@v1`, its nine inputs, `json` and `exit-code` outputs |
 | W3 | The action restores the newest matching record from a run, waiting for the artifact list to catch up, and uploads the new one with retries |
 | W4 | `v1`, a numbered tag or a full commit as the pin; `RELEASE_MACHINE_REF` overrides it |
-| W5 | Maintainers, by manual dispatch: a self-test of an unpublished candidate, and a check of a published pin, against a throwaway project |
+| W5 | Maintainers, by manual dispatch: a self-test of an unpublished candidate, and a check of a published pin, against a throwaway project. One command publishes a merged commit, and can be run again after an interruption |
 
 ## Faults found in v1.3.5 while writing this
 
@@ -123,7 +123,7 @@ the next write until the step and everything it started have ended.
 | D1, D3, D4 | Scenarios compare the final records and every logged state; test "a ship cut at any disk operation" |
 | D2 | Tests "every state the Node version saves", "the oldest records" |
 | W2, W3 | Tests "no input can add an output", "a journal path or run ID", "a journal is kept under", "a lagging list", "the newest journal", "only plain record names"; the hidden `--action` command run by hand with a real saved journal. Not run on GitHub |
-| W5 | Written, and its commands run by hand. Not run on GitHub |
+| W5 | The workflows: written, and their commands run by hand. Not run on GitHub. Publishing: tests "publishing that is cut off at any call", "nothing is tagged until", "v1 moves only", "a rollback is not undone", against a made-up GitHub. It has published nothing yet |
 
 ## Figures before the rebuild
 
