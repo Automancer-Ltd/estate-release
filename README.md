@@ -330,9 +330,14 @@ on stdin, followed by a newline.
   spelling of a character as `\uXXXX` in any case, or `/` as `\/`, in stdout
   and in stderr. In the JSON reply on stdout it also removes a credential
   returned as a number, and a credential that is itself a JSON document
-  returned as an object or array in any layout. One field taken out of such
-  a document is not recognised: list that field's value in its own variable.
-  Both standard and URL-safe Base64 work,
+  returned as an object or array in any layout. The same meanings are removed
+  from stderr too: a listed JSON document with its members in another order or
+  laid out over several lines, the string values inside such a document and
+  each line of a multi-line value (a private key, above all) wherever they
+  appear alone, indented, with Windows line breaks or with the breaks written
+  out as `\n`, and a long number that was rounded or written with an exponent.
+  One field taken out of such a document is not recognised: list that field's
+  value in its own variable. Both standard and URL-safe Base64 work,
   with or without padding. If an HTTP Basic credential contains a listed
   value, the machine masks the whole encoded username and password. It
   also checks these forms inside URL query parameters. When it removes
