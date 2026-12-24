@@ -37,6 +37,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 | Reasons of a refusal, a stop or a crash | Same, but for the lines below | Same | `check`: by name of the reason |
 | `release-order-unknown` when two releases cannot be ordered: a failed `verify` holds | Same, and it is far rarer, because this version keeps the order in a file. A `rollback` of the release that is live still works | Better | `front`: "the clock went back between two releases" |
 | `previous-write-not-cleared`: a person has to remove a file | Only for a release that v1.3.8 to v1.3.14 began. Otherwise `STEP-still-running`, and the wait ends by itself | Better | `kill`: with v1.3.14 first |
+| That refusal is saved in the release: a `rollback` of a live release leaves it `rollbackFailed`, and no other release may start | It comes before anything is saved. The release stays `live`, and exit is 10. A `ship` is refused before it rehearses, and leaves no release. A `verify` that finds the release unhealthy holds it, with what it found | Better | Tests "a refusal saves nothing", "a release whose rollback may not begin" |
 | `required-tools-missing`: `timeout` or `sha256sum` is not there | Never: neither is needed | Better | `front`: "what only this version has", with an empty path |
 | `node-24-required` | Only for a pin before 1.4.0 | Better | tests "without Node 24 or a writable cache", "Node is new enough" |
 | None | `release-record-inconsistent`, `unsupported-platform` | Better | `front`: "what only this version has"; `unsupported-platform` by hand on such a machine |

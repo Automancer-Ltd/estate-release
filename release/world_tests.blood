@@ -377,9 +377,26 @@ fn the_project() -> Project fails { NotFound } {
     fail NotFound {}
 }
 
+/// Runs a command. Every test that hears a refusal here also sees that nothing was saved with it.
 fn command(words: Vec<str>) -> Answered needs { Working } {
+    let before = without_looks()
     let s = session_for(words)
-    s.run()
+    let a = s.run()
+    if a.code == 10 && !is_note(a) { assert without_looks() == before }
+    a
+}
+
+/// Whether the refusal is a stop on the way, which the record keeps on purpose for the next command.
+fn is_note(a: Answered) -> bool needs { std.sys.Fs } {
+    let r: Option<Record> = try { saved(a.output.release ?? "")? }
+    r is .Some(it) && it.state is .Refused && it.context.failure is .Some(f) && a.output.reason == .Some(f.reason.clone())
+}
+
+/// The journal byte for byte, but for what a look at an earlier call learned about that call. This holds
+/// whatever is asked next, and forgetting it would start the wait for that call again.
+fn without_looks() -> Option<Vec<str>> needs { std.sys.Fs } {
+    let all: Option<Vec<str>> = try { files_in(JOURNAL)? }
+    if all is .Some(files) { .Some([f.clone() for f in files if !f.split(": ")[0].ends_with(".looked") && !f.contains("\"closed\"") && !f.contains("\"gone\"")]) } else { .None }
 }
 
 /// The newest release in the journal, if one was saved.
@@ -1890,6 +1907,79 @@ test "a release that v1.3.14 made live goes back at once, unless its write may s
             if !running { assert a.output.state == "rolledBack" && Moment.now().ms - from < 1000 && Acme.look().writes == ["migrate", "upload", "rollback"] } else { assert a.output.state != "rolledBack" && Acme.look().writes == ["migrate", "upload"] }
         }
     } }
+}
+
+/// A live release of v1.3.14 whose guard is still there, long after the time limit of its write.
+fn left_with_a_guard() -> str needs { World } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    set_up()?
+    let id = command(["ship"]).output.release ?? ""
+    as_v1_3_14_left_it(id)?
+    std.sys.write_text("$JOURNAL/.$id.writing", "{}")?
+    std.sys.Clock.TestControl.advance(std.time.seconds(200))
+    id
+}
+
+test "a refusal saves nothing, not one byte, and stands in nobody's way" {
+    // The words, whether the commit is a new one, and where the release was left.
+    for c in [
+        ("rollback", false, State.Live), ("rollback ID", false, .Live), ("rollback ID --detach", false, .Live)
+        ("rollback ID", false, .Doing(.Uploading)), ("resume ID", false, .Doing(.Uploading)), ("resume ID", false, .Failed), ("resume ID", false, .RollbackFailed)
+        ("ship", true, .Live), ("ship --detach", true, .Live)
+    ] {
+        provide { World } {
+            let id = left_with_a_guard()?
+            if c.2 != .Live {
+                let _ = rewrite({ mut r => {
+                    r.context.live = .None
+                    if !(c.2 is .RollbackFailed) { r.context.upload = .None }
+                    if c.2 is .Failed { r.context.failure = .Some(Failure { kind: .Failed, at: .Uploading, reason: "no", next: "no" }) }
+                    if c.2 is .RollbackFailed { r.context.failure = .Some(Failure { kind: .Failed, at: .RollingBack, reason: "no", next: "no" }) }
+                    r.state = c.2
+                } })?
+            }
+            if c.1 { Acme.set("new commit") }
+            let before = files_in(JOURNAL)?
+            let calls = Acme.look().calls.len()
+            let a = command([w.replace("ID", id) for w in c.0.split(" ")])
+            assert a.code == 10 && a.output.reason == .Some("previous-write-not-cleared")
+            assert files_in(JOURNAL)? == before && Acme.look().calls.len() == calls
+            // Once the guard is gone, the same words do what they say.
+            std.sys.Fs.remove("$JOURNAL/.$id.writing")?
+            if c.0.contains("--detach") { continue }
+            let b = command([w.replace("ID", id) for w in c.0.split(" ")])
+            let wanted = if c.0.starts_with("rollback") || c.2 is .RollbackFailed { "rolledBack" } else { "live" }
+            assert b.output.state == wanted
+        }
+    }
+}
+
+test "a release whose rollback may not begin keeps what its verification found, and goes back later" {
+    provide { World } {
+        let id = left_with_a_guard()?
+        Acme.set("unhealthy")
+        let a = command(["verify", id.clone()])
+        assert a.code == 3 && a.output.state == "held" && a.output.reason == .Some("previous-write-not-cleared") && a.output.next is .Some(n) && n.contains(".$id.writing")
+        assert saved(id)?.state is .Held && saved(id)?.context.verify is .Some(_) && !saved(id)?.interrupted()
+        std.sys.Fs.remove("$JOURNAL/.$id.writing")?
+        assert command(["resume", id]).output.state == "rolledBack"
+    }
+}
+
+test "what is found too late to refuse is saved as a stop, and the next command reads it rightly" {
+    provide { World } {
+        let id = left_with_a_guard()?
+        // Its time limit passes while the new release waits for it.
+        let _ = rewrite({ mut r => if r.issue(.Upload) is .Some(i) { r.set_issue(.Upload, Issue { until: .Some(Moment { ms: Moment.now().ms + 30_000 }), ..i }) } })?
+        let _ = rewrite({ mut r => if r.issue(.Migrate) is .Some(i) { r.set_issue(.Migrate, Issue { until: .Some(Moment { ms: Moment.now().ms + 30_000 }), ..i }) } })?
+        Acme.set("new commit")
+        let a = command(["ship"])
+        let next = a.output.release ?? ""
+        assert a.code != 10 && a.output.state == "failed" && a.output.reason == .Some("previous-write-not-cleared") && next != id
+        assert saved(next)?.state is .Failed && saved(next)?.context.failure is .Some(f) && f.at is .PreparingPlan && f.next.contains(".$id.writing")
+        assert Acme.look().writes == ["migrate", "upload"]
+        std.sys.Fs.remove("$JOURNAL/.$id.writing")?
+        assert command(["resume", next]).output.state == "live"
+    }
 }
 
 test "each version of somebody else has to be named" {

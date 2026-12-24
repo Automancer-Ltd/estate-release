@@ -707,9 +707,33 @@ pub fn Site.plan(s: Site, mut r: Record) needs { Steps, std.sys.Clock } {
     match s.rehearse(mut r, .Plan) { .Ok(_) => r.complete(.Planning, Moment.now()), .Err(stop) => s.stopped(mut r, .Planning, stop) }
 }
 
-/// Drives the release until `goal` or a stop, saving every move. Whoever calls this holds the route.
-pub fn Site.drive(s: Site, route: permit.Route, mut r: Record, goal: Until)
+/// Finds every refusal that a release has to hear before it writes. This comes before the first save, so that a
+/// refused command leaves the record as it was. What turns up later is a stop, and is saved as one.
+pub fn Site.may_go_on(s: Site, r: Record) needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
+    let _ = s.place(r)?
+    let writes = !r.settled() && !(r.context.goal is .Rehearse) && !(r.state is .Uploaded | .Doing { phase: .Promoting | .Verifying })
+    if !writes { return }
+    for call in [c.clone() for c in r.calls()] { let _ = s.fate_of(call)? }
+    for call in s.others(r, .None)? { let _ = s.fate_of(call)? }
+}
+
+/// Does the work of one phase. Answers nothing if the phase needs what this command has not read yet.
+priv fn Site.work(s: Site, route: permit.Route, mut r: Record, phase: Phase, mut read_now: ReadNow, mut run_now: Vec<Step>) -> Option<Result<(), Stop>>
     needs { Steps, Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy, Refusal } {
+    match phase.kind() {
+        .Rehearsal(step) => .Some(s.rehearse(mut r, step)),
+        .Preparation(step) => s.prepare(mut r, step, mut read_now)?,
+        .Going(step) => s.go_forward(route, mut r, step, read_now.seen, mut run_now)?,
+        .Promotion => .Some(s.promote(mut r)),
+        .Return => .Some(s.go_back(route, mut r)?),
+        .Verification => .None,
+    }
+}
+
+/// Drives the release until `goal` or a stop, saving every move. Whoever calls this holds the route, and has
+/// asked [[Site.may_go_on]]. It never refuses, because it has saved something by then.
+pub fn Site.drive(s: Site, route: permit.Route, mut r: Record, goal: Until)
+    needs { Steps, Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy } {
     let run_now: Vec<Step> = []
     let began_again = false
     // What this command has read for a first write. It is never saved.
@@ -725,7 +749,8 @@ pub fn Site.drive(s: Site, route: permit.Route, mut r: Record, goal: Until)
             reached += 1
         }
         // Nothing is written until every step has been tried here, and recently.
-        let guarded = goal is .Live && s.place(r)? is .Unwritten && r.state is .Rehearsed | .Prepared | .Migrated | .Doing { phase: .Migrating | .Uploading }
+        let unwritten = (try permit.place_of(r)) is .Ok(.Unwritten)
+        let guarded = goal is .Live && unwritten && r.state is .Rehearsed | .Prepared | .Migrated | .Doing { phase: .Migrating | .Uploading }
         let must_be_fresh = if guarded { 4 } else if probing is .Some(_) { reached } else { 0 }
         let stale = false
         for i in 0..must_be_fresh { if !s.is_fresh(r, PROBES[i].1, run_now, .Some(now)) { stale = true } }
@@ -756,14 +781,10 @@ pub fn Site.drive(s: Site, route: permit.Route, mut r: Record, goal: Until)
             s.journal.save(r)?
             continue
         }
-        // Nothing means that the phase needs what this command has not read yet.
-        let done: Option<Result<(), Stop>> = match phase.kind() {
-            .Rehearsal(step) => .Some(s.rehearse(mut r, step)),
-            .Preparation(step) => s.prepare(mut r, step, mut read_now)?,
-            .Going(step) => s.go_forward(route, mut r, step, read_now.seen, mut run_now)?,
-            .Promotion => .Some(s.promote(mut r)),
-            .Return => .Some(s.go_back(route, mut r)?),
-            .Verification => return,
+        let done: Option<Result<(), Stop>> = try { s.work(route, mut r, phase, mut read_now, mut run_now)? } catch {
+            // Too late to refuse: this command has saved something. So it is a stop like any other.
+            Refusal { reason, next } => .Some(.Err(.Temporary { reason, next: .Some(next), pending: false })),
+            _ => ?
         }
         match done {
             .Some(.Ok(_)) => {

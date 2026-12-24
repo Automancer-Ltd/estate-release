@@ -356,10 +356,10 @@ priv fn Session.begin(mut s: Session, command: Command, current: Option<Record>,
     if current is .Some(r) && s.worker is .Some(_) {
         s.assert_same(r, p, false)?
         let mine = r.clone()
-        if mine.entry(s.site(p, "").place(mine)?, .Resume) is .Some(phase) {
-            mine.begin(phase, Moment.now())
-            s.save(mine)?
-        }
+        let site = s.site(p, "")
+        if mine.entry(site.place(mine)?, .Resume) is .Some(phase) { mine.begin(phase, Moment.now()) }
+        site.may_go_on(mine)?
+        if mine.seq != r.seq { s.save(mine)? }
         return mine
     }
     let new = s.fresh(p, command)?
@@ -381,14 +381,14 @@ priv fn Session.begin(mut s: Session, command: Command, current: Option<Record>,
         },
         .None => new,
     }
+    // A ship that only its rehearsal stopped goes on from there.
+    let ahead = r.clone()
+    if r.entry(.Unwritten, .Resume) is .Some(phase) { ahead.begin(phase, Moment.now()) }
+    s.site(p, "").may_go_on(ahead)?
     s.save(r)?
     if command.detaches() { return r }
-    // A ship that only its rehearsal stopped goes on from there.
-    if r.entry(.Unwritten, .Resume) is .Some(phase) {
-        r.begin(phase, Moment.now())
-        s.save(r)?
-    }
-    r
+    if ahead.seq != r.seq { s.save(ahead)? }
+    ahead
 }
 
 /// A finished rehearsal, or a ship that only its rehearsal stopped.
@@ -447,6 +447,7 @@ priv fn Session.continue_with(mut s: Session, command: Command, current: Option<
     }
     let moved = r.clone()
     if entry is .Some(phase) { moved.begin(phase, Moment.now()) }
+    s.site(p, "").may_go_on(moved)?
     if command.detaches() && s.worker is .None { return r }
     if moved.seq != r.seq { s.save(moved)? }
     moved
@@ -511,10 +512,15 @@ pub fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Wor
     if move permit.Route.take(s.journal, p.config.route)? is .Some(route) {
         defer permit.Route.release(move route)
         let last = s.journal.last_writer(p.config.route, s.journal.route(p.config.route)?)?
+        let site = s.site(p, "release resume ${r.id}")
         if last is .Release { id } && id == r.id {
-            s.save(r)?
-            s.site(p, "release resume ${r.id}").drive(route, mut r, .Settled)?
-            s.latest = .Some(r.clone())
+            // What the verification found is kept, even if its rollback may not begin.
+            held = try { site.may_go_on(r)?; Option<(str, str)>.None } catch { Refusal { reason, next } => .Some((reason, next)), _ => ? }
+            if held is .None {
+                s.save(r)?
+                site.drive(route, mut r, .Settled)?
+                s.latest = .Some(r.clone())
+            }
         } else { held = .Some(if last is .Unclear { ("release-order-unknown", "release rollback ${r.id}") } else { ("release-superseded", "release status") }) }
     } else { held = .Some(("route-busy", "release verify ${r.id}")) }
     if held is .Some(why) {

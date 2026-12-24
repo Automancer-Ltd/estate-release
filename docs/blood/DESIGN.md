@@ -87,6 +87,13 @@ No rule here helps with:
 Step 2 is what keeps a killed upload from landing after a rollback. It covers `rollback`, `verify` rolling back, and a
 new `ship`. `supersede` writes nothing, but it frees the route, so it refuses while a call is not clear.
 
+**A refusal saves nothing.** Whatever can refuse is asked before the first save of a command (`Site.may_go_on`), so
+the journal is the same before and after, byte for byte, and the refused release stands in nobody's way. `Site.drive`,
+which saves every move, cannot refuse: its type has no refusal. What turns up only on the way, such as a time limit that
+passes meanwhile, is a stop. It is saved with its reason, and the next command reads it. Two notes may stay after a
+refusal, both about an earlier call and true whatever is asked next: when it was first looked at, and that it is
+closed or gone. Every test in `world_tests` that hears a refusal compares the journal.
+
 Every wait has an end. Within a command it is the step's wait limit: then exit 75 with `STEP-still-running` or
 `STEP-readback-pending`, and `resume` as `next`. Across commands it is the call's own time limit, 600 seconds at most:
 the keeper ends the step then. If the keeper is gone or hangs, the release that is waiting does, or the next one. What

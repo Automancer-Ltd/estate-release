@@ -268,8 +268,8 @@ running, so nothing has to be cleared by hand.
 
 The exception is a release that v1.3.8 began. It can leave
 `.<release-id>.writing` in the journal. If that file is still there after the
-call's time limit, the machine refuses with `previous-write-not-cleared` and
-names it. Remove it only after confirming that the step, its workers and its
+call's time limit, the machine refuses with `previous-write-not-cleared`, saves
+nothing and names it. Remove it only after confirming that the step, its workers and its
 helpers have ended, then run the suggested command. Keep the release record.
 
 ### Staging and production in one file
