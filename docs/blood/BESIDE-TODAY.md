@@ -1,119 +1,122 @@
 # Beside today's version
 
 Everything that a person, a project or a workflow can use or see in v1.3.12, taken from its source: `src/cli.ts`,
-`contract.ts`, `steps.ts`, `store.ts`, `launcher/release`, `action.yml`, `scripts/` and the workflows. "Same" means that
-the scenarios in [contract/](../../contract/) compare it. **Poorer** would mark what has to be mended before this version
-may replace that one. There is nothing left of that kind.
+`contract.ts`, `steps.ts`, `store.ts`, `launcher/release`, `action.yml`, `scripts/` and the workflows. A line counts only if
+something reaches it in the built program. The last column says what: `check`, `front` and `kill` are the three trials of
+`trial prove`, with the names of their cases; a test is one that `blood test -k` finds; a job is one of `ci.yml`.
+"Same" means that the scenarios in [contract/](../../contract/) compare it. **Poorer** marks what this version does less
+well. One line is left, with its reason: how deep JSON may be nested.
 
 ## Commands and options
 
-| v1.3.12 | 1.4.0 | |
-|---|---|---|
-| `plan`, `rehearse`, `status`, `supersede ID` | Same | Same |
-| `ship` | Same. The approval is read once more right before the first write | Better |
-| `resume ID` | Same. Before the first write it also rehearses again if the system, the checkout or a step's file has changed | Better |
-| `verify ID` | Same. A failed check does not take away a version that somebody else made live | Same |
-| `rollback [ID]` | Same. It looks at what is live first. If that is somebody else's, the reason is the same (`live-version-changed-elsewhere: ...`), but the release is held (exit 3) and can be verified or rolled back later; there it is `rollbackFailed` (exit 4) for good | Better |
-| None | `rollback ID --take-away DEPLOYMENT`: replaces somebody else's version, by name | Better |
-| `--env NAME`, `--route`, `--wait SECONDS`, `--instruction-ref`, `--instruction-at`, `--detach` | Same | Same |
-| `--wait` with a whole number of up to 9007199254740991 seconds; more is refused | Same (`trial front`) | Same |
-| `--instruction-at` with a day that there is not, such as 30 February: taken for another day | Refused as `invalid-arguments` | Better |
-| None: refused as `invalid-arguments` | `--help`, `--version` | Better |
+| v1.3.12 | 1.4.0 | | Reached by |
+|---|---|---|---|
+| `plan`, `rehearse`, `status`, `supersede ID` | Same | Same | `check`: "plan prints the plan", "rehearse, and resume it", "ship, status and verify", "supersede" |
+| `ship` | Same. The approval is read once more right before the first write | Better | `front`: "an approval is withdrawn" |
+| `resume ID` | Same. Before the first write it also rehearses again if the system, the checkout or a step's file has changed | Better | `front`: "a rehearsal of another checkout"; `check`: "migration: crash, then mended" |
+| `verify ID` | Same. A failed check does not take away a version that somebody else made live | Same | `check`: "a newer release takes over"; `front`: "somebody else's version is live" |
+| `rollback [ID]` | Same. It looks at what is live first. If that is somebody else's, the reason is the same (`live-version-changed-elsewhere: ...`), but the release is held (exit 3) and can be verified or rolled back later; there it is `rollbackFailed` (exit 4) for good | Better | `front`: "somebody else's version is live" |
+| None | `rollback ID --take-away DEPLOYMENT`: replaces somebody else's version, by name | Better | `front`: "somebody else's version is live" |
+| `--env NAME`, `--route`, `--wait SECONDS`, `--instruction-ref`, `--instruction-at`, `--detach` | Same | Same | `check`: "options in any order", "one environment, named", "instruction reference and time", "fleet: detached ship" |
+| `--wait` with a whole number of up to 9007199254740991 seconds; more is refused | Same (`trial front`) | Same | `front`: "the longest wait there is" |
+| `--instruction-at` with a day that there is not, such as 30 February: taken for another day | Refused as `invalid-arguments` | Better | `front`: "what only this version has" |
+| None: refused as `invalid-arguments` | `--help`, `--version` | Better | `front`: "what only this version has" |
 
 ## Results
 
-| v1.3.12 | 1.4.0 | |
-|---|---|---|
-| One line of JSON with its 19 fields, in their order | Same | Same |
-| Exit codes 0, 1, 2, 3, 4, 5, 10, 75 | Same | Same |
-| 38 state names | Same | Same |
-| Reasons of a refusal, a stop or a crash | Same, but for the lines below | Same |
-| `release-order-unknown` when two releases cannot be ordered: a failed `verify` holds | Same, and it is far rarer, because this version keeps the order in a file. A `rollback` of the release that is live still works | Better |
-| `previous-write-not-cleared`: a person has to remove a file | Only for a release that v1.3.8 to v1.3.12 began. Otherwise `STEP-still-running`, and the wait ends by itself | Better |
-| `required-tools-missing`: `timeout` or `sha256sum` is not there | Never: neither is needed | Better |
-| `node-24-required` | Only for a pin before 1.4.0 | Better |
-| None | `release-record-inconsistent`, `unsupported-platform` | Better |
-| `release-machine-crashed` for a damaged journal file, with `release status` as `next` | `journal-file-unreadable`: names the file and says what to do with it (test "a damaged file of the journal") | Better |
-| Evidence is kept as it was written | Same, to the byte; a credential in it is replaced. An answer that makes no sense without the credential is refused (`trial front`) | Same |
-| Exit code when nobody reads the result any more | Same. If the result cannot be written for another reason, such as a full disk, exit 5 | Better |
-| `next` | Same. For the new reasons it says what to check and what to run | Same |
+| v1.3.12 | 1.4.0 | | Reached by |
+|---|---|---|---|
+| One line of JSON with its 19 fields, in their order | Same | Same | every one of the 115 in `check` |
+| Exit codes 0, 1, 2, 3, 4, 5, 10, 75 | Same | Same | `check`: 0, 1, 2, 3, 5, 10 and 75; 4 in "rollback that restores something else" |
+| 38 state names | Same | Same | `check` compares each logged state |
+| Reasons of a refusal, a stop or a crash | Same, but for the lines below | Same | `check`: by name of the reason |
+| `release-order-unknown` when two releases cannot be ordered: a failed `verify` holds | Same, and it is far rarer, because this version keeps the order in a file. A `rollback` of the release that is live still works | Better | `front`: "the clock went back between two releases" |
+| `previous-write-not-cleared`: a person has to remove a file | Only for a release that v1.3.8 to v1.3.12 began. Otherwise `STEP-still-running`, and the wait ends by itself | Better | `kill`: with v1.3.12 first |
+| `required-tools-missing`: `timeout` or `sha256sum` is not there | Never: neither is needed | Better | `front`: "what only this version has", with an empty path |
+| `node-24-required` | Only for a pin before 1.4.0 | Better | tests "without Node 24 or a writable cache", "Node is new enough" |
+| None | `release-record-inconsistent`, `unsupported-platform` | Better | `front`: "what only this version has"; `unsupported-platform` by hand on such a machine |
+| `release-machine-crashed` for a damaged journal file, with `release status` as `next` | `journal-file-unreadable`: names the file and says what to do with it (test "a damaged file of the journal") | Better | `front`: "the order of writers is damaged", "a record is damaged" |
+| Evidence is kept as it was written | Same, to the byte; a credential in it is replaced. An answer that makes no sense without the credential is refused (`trial front`) | Same | `front`: each credential, with evidence that must arrive to the byte |
+| Exit code when nobody reads the result any more | Same. If the result cannot be written for another reason, such as a full disk, exit 5 | Better | `front`: "a result that nobody reads" |
+| `next` | Same. For the new reasons it says what to check and what to run | Same | `check`: every refusal; `front`: the damaged files and the foreign version follow the advice |
 
 ## What goes to stderr
 
-| v1.3.12 | 1.4.0 | |
-|---|---|---|
-| `RELEASE_RECORD_JSON=` for each save on GitHub | Same | Same |
-| What a step writes, without listed values | Same | Same |
-| A listed value in any JSON spelling is hidden, in a step's answer and on stderr | Any JSON, address, form or Base64 spelling, up to three of them one inside another (`trial front`) | Better |
-| A credential that a step gives back as a JSON number, rounded or not, or as a JSON document in another layout is hidden in the answer. On stderr, and in a string that holds JSON, it stays | Hidden in all three, and in Base64 (`trial front`, "a credential comes back as a number"). v1.3.12 fails that trial on stderr | Better |
-| One field taken out of a listed key file is not recognised | Not either. It would hide words such as a project's name everywhere, so a field that is secret is listed in a variable of its own (README) | Same |
-| Which variable was removed from a step's answer | Same | Same |
-| That a `detach` hook did not start the child | Same | Same |
-| That the machine's launcher is outdated | Same | Same |
-| Nothing when a version or a journal cannot be had | Which thing GitHub did not give, and why, without its address | Better |
+| v1.3.12 | 1.4.0 | | Reached by |
+|---|---|---|---|
+| `RELEASE_RECORD_JSON=` for each save on GitHub | Same | Same | `check`: compares each logged record |
+| What a step writes, without listed values | Same | Same | `check`: "a credential in every output" |
+| A listed value in any JSON spelling is hidden, in a step's answer and on stderr | Any JSON, address, form or Base64 spelling, up to three of them one inside another (`trial front`) | Better | `front`: "a credential in every spelling", eight times |
+| A credential that a step gives back as a JSON number, rounded or not, or as a JSON document in another layout is hidden in the answer. On stderr, and in a string that holds JSON, it stays | Hidden in all three, and in Base64 (`trial front`, "a credential comes back as a number"). v1.3.12 fails that trial on stderr | Better | `front`: "a credential comes back as a number" |
+| One field taken out of a listed key file is not recognised | Not either. It would hide words such as a project's name everywhere, so a field that is secret is listed in a variable of its own (README) | Same | README says it |
+| Which variable was removed from a step's answer | Same | Same | `check`: "a credential in a refusal" |
+| That a `detach` hook did not start the child | Same | Same | `check`: "fleet: a detach hook that starts nothing" |
+| That the machine's launcher is outdated | Same | Same | `front`: "what only this version has" |
+| Nothing when a version or a journal cannot be had | Which thing GitHub did not give, and why, without its address | Better | the job `candidate-fetch`; test "why a version cannot be had is said" |
 
 ## `deploy.json`
 
-| v1.3.12 | 1.4.0 | |
-|---|---|---|
-| `project`, `environment`, `release`, `environments` | Same | Same |
-| `machine`, `route`, `runs_in`, `verify_minutes`, `rehearsal_max_age_seconds`, `notify`, `detach`, `step_timeout_seconds`, `step_wait_seconds`, `write_settle_ms`, `write_attempt_limit`, `retry_delay_ms`, `pass_env`, `pass_env_prefixes`, `steps` | Same names, limits and defaults. A number may be written `20`, `20.0` or `2e1`, and up to 9007199254740991 where it has no limit of its own | Same |
+| v1.3.12 | 1.4.0 | | Reached by |
+|---|---|---|---|
+| `project`, `environment`, `release`, `environments` | Same | Same | `check`: "named environments", "deploy.json: ..." |
+| `machine`, `route`, `runs_in`, `verify_minutes`, `rehearsal_max_age_seconds`, `notify`, `detach`, `step_timeout_seconds`, `step_wait_seconds`, `write_settle_ms`, `write_attempt_limit`, `retry_delay_ms`, `pass_env`, `pass_env_prefixes`, `steps` | Same names, limits and defaults. A number may be written `20`, `20.0` or `2e1`, and up to 9007199254740991 where it has no limit of its own | Same | `check`: "deploy.json: ..."; tests "each number is taken", "a whole number may be written" |
 
 ## Steps and hooks
 
-| v1.3.12 | 1.4.0 | |
-|---|---|---|
-| `read`, `check`, `do`; one JSON object in, one line out; 64 KiB; exits 0, 10, 75 and others | Same | Same |
-| A step that does not read its input can hold the command past its time limit | It is inside the time limit like everything else (test "the time limit counts from the start") | Better |
-| The variables a step sees | Same, and `do` sees `ESTATE_RELEASE_CALL` instead of `ESTATE_RELEASE_OWNER` and `LC_CTYPE` | Same |
-| Files that the caller had open do not reach a step | Same | Same |
-| `notify`: once for each stop, with `event`, `resume`, `log`, `origin`, `command` | Same | Same |
-| `detach`: starts the child somewhere that lasts | Same | Same |
+| v1.3.12 | 1.4.0 | | Reached by |
+|---|---|---|---|
+| `read`, `check`, `do`; one JSON object in, one line out; 64 KiB; exits 0, 10, 75 and others | Same | Same | `check`: "two lines", "too much output", and four endings of every step |
+| JSON nested as deep as fits in 64 KiB | At most 128 levels; a deeper answer counts as malformed, and stderr says so | Poorer, on purpose: every level is a call on the stack, and a limit that is known is safer than one that depends on the machine. Nothing that a provider answers comes near it | Test "what is no line with an object" |
+| A step that does not read its input can hold the command past its time limit | It is inside the time limit like everything else (test "the time limit counts from the start") | Better | `front`: "what only this version has" |
+| The variables a step sees | Same, and `do` sees `ESTATE_RELEASE_CALL` instead of `ESTATE_RELEASE_OWNER` and `LC_CTYPE` | Same | `check`: "ship, status and verify", "fleet: ship, then checks after live" |
+| Files that the caller had open do not reach a step | Same | Same | `kill`: each step says what it was given |
+| `notify`: once for each stop, with `event`, `resume`, `log`, `origin`, `command` | Same | Same | `check`: "notify tells of each stop once" |
+| `detach`: starts the child somewhere that lasts | Same | Same | `check`: "fleet: a detach hook" |
 
 ## Environment
 
-| v1.3.12 | 1.4.0 | |
-|---|---|---|
-| `RELEASE_JOURNAL_DIR`, `RELEASE_MACHINE_REF`, `GITHUB_ACTIONS` | Same | Same |
-| `ESTATE_RELEASE_GH_TOKEN`, `GH_TOKEN` for `gh` | Same | Same |
-| `ESTATE_RELEASE_TEST_ASSETS`: a folder instead of GitHub, for the launcher's own test | Not needed: the tests have a made-up GitHub inside | Same |
-| `ESTATE_RELEASE_LAUNCHER`, `_CHILD_LOG`, `_CHILD_ACK`: between its own processes | Same | Same |
+| v1.3.12 | 1.4.0 | | Reached by |
+|---|---|---|---|
+| `RELEASE_JOURNAL_DIR`, `RELEASE_MACHINE_REF`, `GITHUB_ACTIONS` | Same | Same | `check`: all; "a bad environment is refused"; `PIN=v1 trial check` |
+| `ESTATE_RELEASE_GH_TOKEN`, `GH_TOKEN` for `gh` | Same | Same | `front`: "the action goes on"; the job `candidate-fetch` |
+| `ESTATE_RELEASE_TEST_ASSETS`: a folder instead of GitHub, for the launcher's own test | Not needed: the tests have a made-up GitHub inside | Same | test "a pin becomes" |
+| `ESTATE_RELEASE_LAUNCHER`, `_CHILD_LOG`, `_CHILD_ACK`: between its own processes | Same | Same | `check`: "fleet: detached ship" |
 
 ## Files
 
-| v1.3.12 | 1.4.0 | |
-|---|---|---|
-| `ID.json`, private, replaced whole, numbered | Same, with a few more optional fields | Same |
-| `ID.run.log`, `ID.verify.log` | Same | Same |
-| `.ID.writing` while a write may run | Hidden files for each call, which nobody has to remove | Better |
-| `writeSeq` in the record | Same, and `writers-….json` with the order of a route | Better |
-| `~/.cache/estate-release/TAG/` with a checked copy | Same place, and it is checked against its hash each time | Same |
+| v1.3.12 | 1.4.0 | | Reached by |
+|---|---|---|---|
+| `ID.json`, private, replaced whole, numbered | Same, with a few more optional fields | Same | `check`: compares every final record and its rights |
+| `ID.run.log`, `ID.verify.log` | Same | Same | `check`: "fleet: detached ship" |
+| `.ID.writing` while a write may run | Hidden files for each call, which nobody has to remove | Better | `kill`: all 65, which leave no hidden file behind |
+| `writeSeq` in the record | Same, and `writers-….json` with the order of a route | Better | `front`: "the clock went back"; `kill`: with v1.3.12 second |
+| `~/.cache/estate-release/TAG/` with a checked copy | Same place, and it is checked against its hash each time | Same | the job `candidate-fetch`, with a changed copy |
 
 ## On a machine
 
-| v1.3.12 | 1.4.0 | |
-|---|---|---|
-| Needs Node 24, Bash, `timeout`, `sha256sum`, `git`, `gh` | `gh` for the first run of a version. `git` only for repositories that `pkg/git` cannot read | Better |
-| Linux | Linux on x86-64 and arm64, macOS on Apple silicon | Better |
-| A pin of `v1`, a number or a commit | Same | Same |
-| Python 3, to see what a killed write left running | Not needed | Better |
+| v1.3.12 | 1.4.0 | | Reached by |
+|---|---|---|---|
+| Needs Node 24, Bash, `timeout`, `sha256sum`, `git`, `gh` | `gh` for the first run of a version. `git` only for repositories that `pkg/git` cannot read | Better | `front`: "what only this version has", with an empty path; test "what is checked out" |
+| Linux | Linux on x86-64 and arm64, macOS on Apple silicon | Better | `trial prove` on each. Linux arm64 and macOS: see [Not shown](DESIGN.md#not-shown) |
+| A pin of `v1`, a number or a commit | Same | Same | the job `candidate-fetch`; test "a pin becomes" |
+| Python 3, to see what a killed write left running | Not needed | Better | `front`: "what only this version has", with an empty path |
 
 ## The GitHub action
 
-| v1.3.12 | 1.4.0 | |
-|---|---|---|
-| Its nine inputs | Same | Same |
-| Outputs `json`, `exit-code` | Same | Same |
-| Restores the newest record of a run: `live` for `verify`, `failed` for `resume` and `rollback` | Any state that the command can start from. It never deletes or replaces a newer record that is already there, and says why it found none | Better |
-| Uploads the journal under a name of its own, and tries again | Same, with the order of writers | Same |
-| The runner's own `gh` reads the journal with the token | The runner's own `curl` does. The token is not in the list of processes and does not go to another host | Same |
-| Rights: `contents: read`, and `actions: read` to restore | Same | Same |
+| v1.3.12 | 1.4.0 | | Reached by |
+|---|---|---|---|
+| Its nine inputs | Same | Same | the jobs `self-test`, `candidate-ship`, `candidate-continue` |
+| Outputs `json`, `exit-code` | Same | Same | `front`: "the action goes on" |
+| Restores the newest record of a run: `live` for `verify`, `failed` for `resume` and `rollback` | Any state that the command can start from. It never deletes or replaces a newer record that is already there, and says why it found none | Better | `front`: "the action goes on"; the job `candidate-continue` |
+| Uploads the journal under a name of its own, and tries again | Same, with the order of writers | Same | the jobs `candidate-ship` and `candidate-continue` |
+| The runner's own `gh` reads the journal with the token | The runner's own `curl` does. The token is not in the list of processes and does not go to another host | Same | `front`: "the action goes on", which reads what `curl` was told |
+| Rights: `contents: read`, and `actions: read` to restore | Same | Same | the job `candidate-continue` |
 
 ## For maintainers
 
-| v1.3.12 | 1.4.0 | |
-|---|---|---|
-| `node scripts/publish.ts SHA [--wait SECONDS]`, exits 0, 1, 75 | `trial publish SHA [--wait SECONDS]`, the same exits | Same |
-| A retry does not move `v1` again after a rollback, but for one case: the answer to the move was lost | Not in that case either, because the move and its receipt are one push (`trial front`, with real git) | Better |
-| `candidate=SHA`: the action against a made-up project | On three platforms, with 115 scenarios and 65 kills, and the action across two jobs. `action_only=true` tries just the action | Better |
-| `published=REF`, `expected=SHA` | Same inputs. It tries the published file itself, with every scenario, and never a local build (`release --fetch REF`) | Better |
+| v1.3.12 | 1.4.0 | | Reached by |
+|---|---|---|---|
+| `node scripts/publish.ts SHA [--wait SECONDS]`, exits 0, 1, 75 | `trial publish SHA [--wait SECONDS]`, the same exits | Same | `front`: "a commit is published with real git" |
+| A retry does not move `v1` again after a rollback, but for one case: the answer to the move was lost | Not in that case either, because the move and its receipt are one push (`trial front`, with real git) | Better | `front`: "a commit is published with real git" |
+| `candidate=SHA`: the action against a made-up project | On three platforms, with 115 scenarios and 65 kills, and the action across two jobs. `action_only=true` tries just the action | Better | itself |
+| `published=REF`, `expected=SHA` | Same inputs. It tries the published file itself, with every scenario, and never a local build (`release --fetch REF`) | Better | itself, once something of this version is published; until then `candidate-fetch` |

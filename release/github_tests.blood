@@ -242,7 +242,7 @@ test "the newest journal that holds the release is taken, whatever an older name
             listed(1, "release-record-$ID1-ship-1", 1, false), listed(2, "release-record-$ID1-verify-2", 5, false), listed(3, "release-record", 8, false)
             listed(4, "release-record-$ID1-verify-4", 9, true), listed(5, "release-record-$ID2-ship-5", 8, false), listed(6, "logs", 9, false), listed(7, "release-record-${ID1}7-ship-7", 9, false)
         ])
-        zipped(1, [file_of(old)])?, zipped(2, [file_of(new), ("$ID2.text", "not a record")])?, zipped(3, [file_of(other)])?, zipped(4, [file_of(old)])?, zipped(5, [file_of(other)])?
+        zipped(1, [file_of(old)])?, zipped(2, [file_of(new), ("$ID2.text", "not a record"), ("notes.json", "{}")])?, zipped(3, [file_of(other)])?, zipped(4, [file_of(old)])?, zipped(5, [file_of(other)])?
     ]
     provide { Job, Api.Stubbed, http.Client.Stub(github_of(routes)) } {
         // This is what a job may have here already: a release that nobody asked for must not vanish.

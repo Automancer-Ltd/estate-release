@@ -35,6 +35,7 @@ priv fn doors() -> Vec<Door> needs { std.sys.Fs } fails { std.sys.IoError, std.M
         Door { name: "the clock went back between two releases", what: .Broken { rule: .Order } }
         Door { name: "somebody else's version is live at a rollback", what: .Broken { rule: .Elsewhere } }
         Door { name: "a rehearsal of another checkout, system or step does not count", what: .Broken { rule: .Binding } }
+        Door { name: "what only this version has", what: .Broken { rule: .New } }
         Door { name: "a commit is published with real git, and a rollback stays", what: .Publishing }
     ]
     let values: Vec<str> = []

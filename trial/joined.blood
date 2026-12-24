@@ -13,6 +13,8 @@ pub enum Rule {
     Elsewhere
     /// The checkout, a step or the system is not the one that was rehearsed.
     Binding
+    /// Something that v1.3.12 does not have.
+    New
 }
 
 pub fn Rule.broken(rule: Rule, p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
@@ -22,6 +24,7 @@ pub fn Rule.broken(rule: Rule, p: Project) -> Option<str> needs { Outside } fail
         .Order => out_of_order(p)?,
         .Elsewhere => elsewhere(p)?,
         .Binding => rehearsed_elsewhere(p)?,
+        .New => only_here(p)?,
     }
 }
 
@@ -89,7 +92,54 @@ priv fn elsewhere(p: Project) -> Option<str> needs { Outside } fails { std.sys.I
     p.controls("{\"live_commit\":\"$theirs\"}")?
     let held = p.run(["rollback"], Map.new())
     if held.code != 3 || !text_of(held.line, "reason").starts_with("live-version-changed-elsewhere: web=$theirs") { return .Some("exit ${held.code}: ${held.line}") }
-    if writes.len() == 2 && p.lines("writes.log") == writes { .None } else { .Some("it wrote: ${std.text.join(p.lines("writes.log"), ", ")}") }
+    if writes.len() != 2 || p.lines("writes.log") != writes { return .Some("it wrote: ${std.text.join(p.lines("writes.log"), ", ")}") }
+    // The way past it is the command that it names.
+    let named = text_of(held.line, "next").split("To take it away all the same: release ")
+    if named.len() != 2 { return .Some("no command in ${held.line}") }
+    let taken = p.run(named[1].split(" "), Map.new())
+    if text_of(taken.line, "state") == "rolledBack" && p.lines("writes.log").len() == 3 { .None } else { .Some("${named[1]}: ${taken.line}") }
+}
+
+/// What v1.3.12 does not have, or answers less well.
+priv fn only_here(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    // Nothing is installed: no Node, no `git`, no `timeout`, and not even a shell by its name.
+    let bare: Map<str, str> = Map.new()
+    bare.insert("PATH", "/none")
+    let alone = p.run(["ship"], bare)
+    if alone.code != 0 || text_of(alone.line, "state") != "live" { return .Some("with nothing installed: ${alone.line}") }
+    // An older shell launcher says that it is one.
+    let through: Map<str, str> = Map.new()
+    through.insert("ESTATE_RELEASE_OUTDATED", "1")
+    let told = p.run(["status"], through)
+    if text_of(told.line, "launcher") != "outdated" { return .Some("an old launcher: ${told.line}") }
+    p.commit()
+    let help = p.run(["--help"], Map.new())
+    if help.code != 0 || !help.line.contains("supersede") { return .Some("--help: ${help.line}") }
+    let version = p.run(["--version"], Map.new())
+    if version.code != 0 || std.text.count(version.line, ".") != 2 { return .Some("--version: ${version.line}") }
+    let no_day = p.run(["ship", "--instruction-at", "2026-02-30T00:00:00Z", "--instruction-ref", "x"], Map.new())
+    if no_day.code != 10 || text_of(no_day.line, "reason") != "invalid-arguments" { return .Some("30 February: ${no_day.line}") }
+
+    // A record that cannot be true: it failed, but in no phase.
+    let id = text_of(p.run(["ship"], Map.new()).line, "release")
+    let path = "${p.dir}/.release-records/$id.json"
+    let calls = p.lines("calls.jsonl").len()
+    std.sys.write_text(path, (std.sys.Fs.read_text(path) ?? "").replace("\"state\":\"live\"", "\"state\":\"failed\""))?
+    let untrue = p.run(["resume", id], Map.new())
+    if untrue.code != 10 || text_of(untrue.line, "reason") != "release-record-inconsistent" { return .Some("an impossible record: ${untrue.line}") }
+    if p.lines("calls.jsonl").len() != calls { return .Some("a step ran on an impossible record") }
+
+    // A step that never reads its input, which is more than a pipe holds, is inside its time limit too.
+    let long = std.text.repeat("x", 60_000)
+    let commit = p.commit()
+    for step in [("identify", "{\"commit\":\"$commit\",\"digest\":\"d\",\"location\":\"$long\"}"), ("plan", "{\"hash\":\"$long\",\"change\":\"update\",\"schema\":\"additive\"}")] {
+        std.sys.write_text("${p.dir}/${step.0}", "#!/bin/sh\ncat > given\necho '{\"done\":true,\"evidence\":${step.1}}'\n")?
+    }
+    std.sys.write_text("${p.dir}/upload", "#!/bin/sh\nexec sleep 50\n")?
+    let from = std.sys.Clock.now()
+    let deaf = p.run(["ship"], Map.new())
+    if deaf.code != 5 || text_of(deaf.line, "reason") != "upload-timed-out" { return .Some("a step that does not read: ${deaf.line}") }
+    if (std.sys.Clock.now() - from) / 1_000_000_000 < 25 { .None } else { .Some("a step that does not read was waited for") }
 }
 
 /// What the journal calls the system, the checkout and its steps, worked out from the documented rule

@@ -15,7 +15,7 @@ Status: built, as version 1.4.0, and not yet published. The Node version is gone
 3. **Survive a cut at every disk operation**, tested on a simulated disk, not assumed.
 4. **Run on a Mac and on Arm Linux**, and lock the route across containers that share a journal.
 5. **Start at once and need nothing installed**: one file instead of Node 24 and a script. `status` answers in
-   about 2 ms instead of 100.
+   about 1 ms instead of 85.
 6. **Test in seconds.** Waits run on simulated time, so CI no longer sleeps for two minutes.
 
 ## What can be promised
@@ -216,8 +216,8 @@ trials always leave two such files open, and every step says which files it was 
 - **A token never rests on Blood's own encryption.** Whatever opens a project's data on GitHub goes through the runner's
   `curl`: the token on its standard input, only `https`, a time limit, and nothing passed on to another host. What Blood
   fetches itself is public, and its origin or hash is checked afterwards.
-- **Git is read by `pkg/git`.** `git` itself is asked only for what that package says it cannot read: reftable
-  repositories, and history whose packs have only a multi-pack index. It never reads the index, so split indexes do
+- **Git is read by `pkg/git`.** `git` itself is asked only for what that package says it cannot read: the address
+  of `origin`, reftable repositories, and the history of a shallow clone. It never reads the index, so split indexes do
   not matter.
 
 ## Reaching people
@@ -235,7 +235,7 @@ only.
 ### Each numbered release carries
 
 - `release-linux-x64`, `release-linux-arm64`, `release-darwin-arm64`: the program.
-- `release.mjs`: a bridge of about 50 lines with all three programs packed inside it, 6.7 MB in all.
+- `release.mjs`: a bridge of about 50 lines with all three programs packed inside it, about 7 MB in all.
 - `SHA256SUMS`: the single line for `release.mjs`. Installed launchers compare the whole file, so it must stay so.
 
 Every file except `SHA256SUMS` has signed build provenance. Each program is built and tested on its own kind of runner,
@@ -354,7 +354,7 @@ in both directions.
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
 | The contract | `trial check`: 115 scenarios, compared with what v1.3.5 answered | 115 of 115, two of them on purpose different |
 | P6 | Properties: no listed value survives in any form, split at any byte. 288 spellings of 8 values, written by Python, Node, jq, Perl and OpenSSL. Numbers that were rounded or have an exponent. Key files in other layouts, cut at every byte. Values of several lines, longer than what is held back, and across the cut in a very long line | None shown |
-| Each part is used | `trial front`: 20 trials that break something from outside while the built program runs. See [below](#each-part-is-joined) | 20 of 20 |
+| Each part is used | `trial front`: 21 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 21 of 21 |
 | P8 | The launcher against a made-up GitHub and forged programs. The exact command given to `gh`, written down by a stand-in. Then against the real `v1` | Refused, and 115 of 115 |
 | D2 | Real records in 24 states, byte for byte, and records that only hold a count. All 946 kinds of record that the state machines of v0.1.0 to v1.3.12 can leave, each resumed | Same bytes; each taken up, none writes on what it has not read |
 
@@ -432,19 +432,27 @@ still counts as running, and the command stops by name.
 
 ## Figures
 
-Measured on the same busy machine, one after the other, against the test project. Steps are native, so that the release's
-own time shows.
+Measured on 24 December 2026 on one rented 8-core x86-64 Linux machine, one after the other, against the test project with
+native steps, so that the release's own time shows. This version is the static program that is published. Medians of five,
+and one `ship`.
 
-| | v1.3.5 | 1.4.0 |
-|---|---|---|
-| `status` | 115 ms | 2 ms |
-| `status` over 1,000 records | 403 ms | 36 ms |
-| `plan` | 255 ms | 18 ms |
-| `ship` | 700 ms | 305 ms |
-| Memory | 67 to 84 MB | 15 MB |
-| Program | 1.29 MB, and Node 24 | 3.75 MB (Linux x86-64), 3.06 MB (Linux arm64), 3.16 MB (macOS) |
-| `release.mjs` | 1.29 MB | 6.7 MB |
-| Everything, from a clean clone | 152 s | 71 to 87 s on 4 cores |
+| | v1.3.5 | v1.3.12 | 1.4.0 |
+|---|---|---|---|
+| `status ID` | 86 ms | 84 ms | 1 ms |
+| `plan` | 109 ms | 114 ms | 3 ms |
+| `ship` | 213 ms | 310 ms | 70 ms |
+| `status` over 1,000 releases | 248 ms | 269 ms | 15 ms |
+| `ship` after 1,000 releases | 528 ms | 616 ms | 151 ms |
+| `status` over 10,000 releases | | 4,043 ms | 225 ms |
+| `ship` after 10,000 releases | | 5,149 to 8,381 ms | 1,353 ms |
+| Memory; with 10,000 releases | 70 to 90 MB | 70 to 92 MB | 13 MB; 22 MB |
+| Program | 1.29 MB, and Node 24 | 1.3 MB, and Node 24 | 3.9 MB (Linux x86-64), 3.2 MB (Linux arm64) |
+
+The rows with 10,000 releases come from two busier machines. Before old releases were cut down to what a command needs of
+them, that `ship` took 2,018 to 2,493 ms and 82 MB here.
+
+What a step writes to stderr is passed on at 35 to 98 MB each second with a listed key file and a listed number, and at 8 MB
+when every line is JSON full of escapes. v1.3.12 manages 18 to 22 MB in all of them.
 
 HTTP, TLS and Git make up about half of the program. The source holds what shell scripts, `git`, `gh` and four libraries
 did.
@@ -462,11 +470,12 @@ proof is skipped if it has already passed for exactly the code it protects.
 | Model of the writes (`@tag("model")`) | P1, P5 and an end by name, in any order of events | When its code changed | Yes | Yes |
 | Model of the journey | P2, P4 | Always | Yes | Yes |
 | `trial check`, 115 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
+| `trial front`, 21 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
 | `trial kill`, 65 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
 | The action, in the job `self-test` | W2, W3 | When its code changed | No, only GitHub can | |
 | Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Always | Yes | Yes |
 | The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Linux x86-64 |
-| Mixed with v1.3.8, 40 and 36 kills | Going back and forth | | By hand: `trial kill A -- B` | |
+| Mixed with v1.3.12, 40 and 36 kills | Going back and forth | | By hand: `trial kill A -- B` | |
 | `published=REF` | The published file, how it is fetched and checked, and `v1` | | `release --fetch v1`, then `trial check` with that file | After publishing |
 | Secret scan | Nothing private in a public repository | Always | No | |
 

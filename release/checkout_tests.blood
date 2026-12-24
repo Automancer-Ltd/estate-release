@@ -1,0 +1,54 @@
+/// Real repositories, with the `git` of this machine.
+namespace release
+
+priv fn git_in(folder: str, words: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("git")
+    for a in ["-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.com"] { std.sys.arg(mut command, a) }
+    for a in words.split(" ") { std.sys.arg(mut command, a) }
+    std.sys.in_dir(mut command, folder)
+    std.text.from_utf8_lossy(std.sys.run_bytes(command, 65_536)?.stdout).trim()
+}
+
+/// A repository at `at` with a commit `one`, `two` after it on `main`, and `side` after `one`.
+priv fn with_three(at: str, options: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(at)?
+    git_in(at, "init --quiet --template= -b main$options")?
+    git_in(at, "remote add origin https://github.com/acme/web.git")?
+    let commits: Vec<str> = []
+    for name in ["one", "two", "side"] {
+        if name == "side" { git_in(at, "checkout --quiet -b side HEAD~1")? }
+        git_in(at, "commit --quiet --allow-empty -m $name")?
+        commits.push(git_in(at, "rev-parse HEAD")?)
+    }
+    git_in(at, "checkout --quiet main")?
+    commits
+}
+
+test "what is checked out and what came before it is known, also where only git itself can read it" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/estate-release-git-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(at)?
+        defer { let _ = try std.sys.Fs.remove_tree(at) }
+        for how in ["loose", "packed", "reftable", "shallow"] {
+            let folder = "$at/$how"
+            let commits = with_three(folder, if how == "reftable" { " --ref-format=reftable" } else { "" })?
+            // Git before 2.45 does not know the format, and then nobody has such a repository.
+            if how == "reftable" && !is_commit(commits[0]) { continue }
+            if how == "packed" { for words in ["repack --quiet -a -d", "pack-refs --all"] { git_in(folder, words)? } }
+            if how == "shallow" {
+                git_in(at, "clone --quiet --depth 1 file://$folder $at/cut")?
+                folder = "$at/cut"
+            }
+            provide { Checkout.Live(folder) } {
+                assert "$how: ${Checkout.commit()}" == "$how: ${Option.Some(commits[1].clone())}"
+                // The clone does not have the first commit, so nobody can say that it came before.
+                let known = [Checkout.contains(commits[1], c) for c in [commits[1].clone(), commits[0].clone(), commits[2].clone(), std.text.repeat("0", 40)]]
+                assert "$how: $known" == "$how: [true, ${how != "shallow"}, false, false]"
+                if how != "shallow" { assert Checkout.origin() == .Some("acme/web") && !Checkout.contains(commits[0], commits[1]) }
+            }
+        }
+        std.sys.Fs.make_dir_all("$at/none")?
+        std.sys.write_text("$at/none/.git", "gitdir: nowhere")?
+        provide { Checkout.Live("$at/none") } { assert Checkout.commit() is .None && Checkout.origin() is .None }
+    }
+}

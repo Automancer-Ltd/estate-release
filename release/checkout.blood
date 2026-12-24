@@ -11,8 +11,7 @@ pub service Checkout {
 }
 
 /// Reads the repository with `pkg/git`. `git` itself is asked only where that package cannot
-/// answer: it does not read configuration, reftable references, or history whose packs have only
-/// a multi-pack index.
+/// answer: it does not read configuration or reftable references, and a shallow clone hides history.
 pub layer Checkout.Live(move folder: str): Checkout needs { std.sys.Fs, std.sys.Process } {
     fn commit() -> Option<str> {
         let read: Option<Option<git.Oid>> = try { git.refs.resolve_head(git.open(folder)?)? }
