@@ -503,4 +503,5 @@ The program is written in [Blood](https://blood-lang.org) and pinned to one comp
   `-- node /path/to/v1.3.8/release.mjs` to carry them on with another version.
 
 [contract.json](contract/contract.json) lists every result field, reason, state and limit. See
-[AGENTS.md](AGENTS.md) for how to publish.
+[AGENTS.md](AGENTS.md#publish-and-move-v1) for how to publish: one command, `dist/trial publish <full-sha>`,
+which can be run again after an interruption.
