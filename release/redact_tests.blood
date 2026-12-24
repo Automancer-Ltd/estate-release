@@ -78,7 +78,7 @@ test "a value written in two ways is told of once" {
 test "a letter of any width is known by its code" {
     for c in [
         ("caf\u{E9}-secret", "caf\\u00e9-secret"), ("20\u{20AC}-secret", "20\\u20ac-secret"), ("\u{D55C}\u{AE00}-secret", "\\ud55c\\uae00-secret")
-        ("\u{FFFD}\u{7FF}\u{800}-secret", "\\ufffd\\u07ff\\u0800-secret"), ("\u{1F511}\u{10FFFF}-secret", "\\ud83d\\udd11\\udbff\\udfff-secret"), ("\u{10000}\u{D7FF}\u{E000}-secret", "\\ud800\\udc00\\ud7ff\\ue000-secret"), ("a\u{7F}\u{80}b-secret", "a\\u007f\\u0080b-secret")
+        ("\u{FFFD}\u{7FF}\u{800}-secret", "\\ufffd\\u07ff\\u0800-secret"), ("\u{1F511}\u{10FFFF}-secret", "\\ud83d\\udd11\\udbff\\udfff-secret"), ("\u{10000}\u{D7FF}\u{E000}-secret", "\\ud800\\udc00\\ud7ff\\ue000-secret"), ("a\u{7F}\u{80}\u{FFFF}b-secret", "a\\u007f\\u0080\\uffffb-secret")
         ("tab\tline\nback\rslash/quote\"both\\bell\u{8}page\u{C}end", "tab\\tline\\nback\\rslash\\/quote\\\"both\\\\bell\\bpage\\fend")
     ] { assert Redactor.new([("A", c.0.clone())]).clean("x ${c.1} y").text == "x [redacted] y" }
     // A number of eight digits is long enough, one of seven is not.
@@ -420,8 +420,23 @@ test "whatever follows Authorization is hidden, listed or not, as curl and JSON 
         assert r.clean(c.1).text == c.1
         for cut in 1..c.0.len() { assert in_two(r, "${c.0}\n", cut) == "${c.1}\n" }
     }
+    // In a line without an end that is passed on in parts, too, wherever the parts end.
+    for token in [std.text.repeat("unlisted-", 40), std.text.repeat("unlisted.x ", 8000)] { for before in [1000u64, 60_000, 65_400, 65_530, 65_536, 70_000] {
+        let bytes = std.bytes.of_str("${std.text.repeat("y ", before / 2)}Authorization: Bearer $token${std.text.repeat("z", 200_000)}\nend\n")
+        let s = Redactor.Stream.new()
+        let out = ""
+        let at: u64 = 0
+        while at < bytes.len() {
+            let to = std.num.min(at + 5000, bytes.len())
+            out.push(s.push(r, bytes[at..to]))
+            at = to
+        }
+        out.push(s.finish(r))
+        assert !out.contains("unlisted") && !out.contains("zzz") && out.ends_with("\nend\n") && out.contains("y Authorization: Bearer [redacted]")
+    } }
     for left in ["Authorization:", "Authorization: ", "no authorization needed", "Authorization is on", "authorizationMode: x"] { assert r.clean(left).text == left && r.clean(left).found.is_empty() }
     assert Redactor.new([]).clean("Authorization: Bearer x").text == "Authorization: Bearer x"
+    assert said.hear("{\"evidence\":{\"authorization\":\"x\"}}", Redactor.new([])).said.object() == .Some("{\"evidence\":{\"authorization\":\"x\"}}")
     assert r.clean("Authorization: Bearer x").found == ["an Authorization header"]
     let answer = said.hear("{\"evidence\":{\"Authorization\":\"a b\",\"list\":[{\"authorization\":\"[redacted]\"}],\"note\":\"Authorization: Bearer x\"}}", r)
     assert answer.said.object() == .Some("{\"evidence\":{\"Authorization\":\"[redacted]\",\"list\":[{\"authorization\":\"[redacted]\"}],\"note\":\"Authorization: Bearer [redacted]\"}}") && answer.found == ["an Authorization header"]

@@ -243,6 +243,7 @@ priv fn Redactor.spot_headers(r: Redactor, seen: Reading, mut spotted: Spotted) 
     let bytes = seen.bytes.view_of()
     let at = next_header(bytes, 0)
     while at < bytes.len() {
+        let word = at
         let i = at + 13
         at = next_header(bytes, i)
         // `Authorization: x`, `"Authorization" : "x"` and `Authorization=x` in a form.
@@ -265,7 +266,8 @@ priv fn Redactor.spot_headers(r: Redactor, seen: Reading, mut spotted: Spotted) 
         let from = i
         while i < bytes.len() && bytes[i] != '\n' && bytes[i] != '\r' && if mark != 0 { bytes[i] != mark } else { !ends_header(bytes[i]) } { i += if mark != 0 && bytes[i] == '\\' { 2 } else { 1 } }
         i = std.num.min(i, bytes.len())
-        if i == bytes.len() && !spotted.last { spotted.opens(seen.start_of(from)) }
+        // What comes next is known by the word, so the word waits as well.
+        if i == bytes.len() && !spotted.last { spotted.opens(seen.start_of(word)) }
         if i > from && std.text.from_utf8_lossy(bytes[from..i]).trim() != HIDDEN { spotted.add(seen, from, i, HEADER, r.secrets.len()) }
     }
 }
@@ -544,6 +546,8 @@ pub struct Redactor.Stream {
     priv looked: u64 = 0
     /// What was passed on last ended inside a word that holds a value, and the rest of the word goes too.
     priv within: bool = false
+    /// The same for what follows `Authorization:`, which goes to the end of the line.
+    priv in_header: bool = false
 }
 
 pub fn Redactor.Stream.new() -> Redactor.Stream { Redactor.Stream { held: std.bytes.Bytes.new() } }
@@ -569,6 +573,9 @@ pub fn Redactor.Stream.push(mut s: Redactor.Stream, r: Redactor, piece: [u8]) ->
 /// A piece without the rest of a word whose beginning was hidden.
 priv fn Redactor.Stream.rest_of(mut s: Redactor.Stream, piece: [u8]) -> Vec<u8> {
     let i: u64 = 0
+    while s.in_header && i < piece.len() {
+        if piece[i] == '\n' || piece[i] == '\r' || ends_header(piece[i]) { s.in_header = false } else { i += 1 }
+    }
     while s.within && i < piece.len() {
         if is_base64(piece[i]) || piece[i] == '=' { i += 1 } else { s.within = false }
     }
@@ -595,6 +602,11 @@ priv fn Redactor.Stream.pass(mut s: Redactor.Stream, r: Redactor, end: u64, tail
         s.within = cut == text.len()
         // Or only a few letters that a key might go on after, with nothing but blanks since.
         if cut == 0 { cut = text.floor_char_boundary(text.len() - tail) }
+        // A header that is longer than all that is kept goes as well, and so does what is still to come of it.
+        if spotted.places.any({ p => p.2 == r.secrets.len() && p.0 < cut && p.1 == text.len() }) {
+            cut = text.len()
+            s.in_header = true
+        }
     }
     let rest = std.bytes.Bytes.new()
     rest.push_str(text[cut..text.len()].clone())
@@ -610,6 +622,7 @@ pub fn Redactor.Stream.finish(mut s: Redactor.Stream, r: Redactor) -> str {
     s.held.clear()
     s.looked = 0
     s.within = false
+    s.in_header = false
     out
 }
 

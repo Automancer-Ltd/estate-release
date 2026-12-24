@@ -205,8 +205,8 @@ priv fn by_action(p: Project) -> Option<str> needs { Outside } fails { std.sys.I
         let ended = p.run(["--action"], odd)
         if ended.code != c.2 || !ended.line.is_empty() || !p.lines("stderr.log").any({ l => l.contains(c.3) }) { return .Some("${c.0}: exit ${ended.code}: ${ended.line}") }
     }
-    // The two hidden words of the program.
-    for c in [("--fetch v0", 10u8, false), ("--fetch v0 more", 10, true), ("--keep", 5, false)] {
+    // The hidden words of the program.
+    for c in [("--fetch v0", 10u8, false), ("--fetch v0 more", 10, true), ("--keep", 5, false), ("--listen", 5, false), ("--listen more", 10, true)] {
         let ended = p.run(c.0.split(" "), Map.new())
         if ended.code != c.1 || ended.line.contains("invalid-arguments") != c.2 { return .Some("${c.0}: exit ${ended.code}: ${ended.line}") }
     }

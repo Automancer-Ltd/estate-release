@@ -413,7 +413,7 @@ P5 has been taken out, one at a time, to see something fail. The same was done w
 in `redact`, `key`, `inside`, `said`, `protocol`, `config`, `pin`, `github`, `checkout` and `steps`, and with every rule of `trial publish`. A new
 guard needs the same, and a warning from the linter does not count as noticing.
 
-On 24 December 2026 that was 803 mistakes, each planted alone. A test or trial noticed 797, and one of these, git's part in
+On 24 December 2026 that was 805 mistakes, each planted alone. A test or trial noticed 799, and one of these, git's part in
 a reftable repository, only where git is 2.45 or later. The other six change nothing that can be seen:
 
 - The age of a rehearsal compared in milliseconds and not in seconds: the largest age that `deploy.json` takes still fits.
@@ -424,7 +424,7 @@ a reftable repository, only where git is 2.45 or later. The other six change not
 - The stop of a command that would rehearse a third time. Nothing can lead there. It is kept because another mistake then
   ends the command, and does not keep it busy for ever.
 
-**Every number in the program** was also made one higher and one lower, each alone: 435 of them, among them the limits, the
+**Every number in the program** was also made one higher and one lower, each alone: 446 of them, among them the limits, the
 defaults, the pauses and the exit codes. A unit such as a thousand was made ten times larger and smaller. What a person can
 rely on has a test at its exact edge, or the README names it and a test compares the two. These are the ones that nothing
 notices, and why that is no harm:
@@ -432,7 +432,9 @@ notices, and why that is no harm:
 - How long one look at a pipe or a process lasts before the next, and by how much a program that hangs is outwaited: `curl`,
   `git`, `gh`, `ps`. A nanosecond or a millisecond more is not visible. The limits that a project sets are tested exactly.
 - What only macOS runs, in tests on Linux: the exit code of `lsof`.
-- Guards that stand before a stricter one, such as the length of a time that is then parsed.
+- Guards that stand before or behind a stricter one, such as the length of a time that is then parsed, or the count of the
+  steps that have to be tried, which is asked in two places.
+- How much more of a text than needed is held back, covered or looked through. One less still reaches as far as a value does.
 - How many letters are looked at before a private key is compared letter by letter. That only decides how fast it is.
 
 The model also assumes three things, which are the exceptions named above: `check` tells the truth, a request lands

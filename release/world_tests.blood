@@ -1436,6 +1436,7 @@ test "what a first write rests on is read again when check took longer than it l
         let quick = count_calls("plan read")
         // Rehearsal, preparation, and the approval right before the write: half a minute is within what lasts.
         assert quick == 3
+        assert saved(saved_id() ?? "")?.context.rehearsal_probes is .Some(p) && p.upload is .Some(u) && u.duration_ms == 30_000
     }
     provide { World } {
         set_up()?
