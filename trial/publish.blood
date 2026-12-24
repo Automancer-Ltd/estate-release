@@ -107,22 +107,18 @@ priv fn Publication.elapsed(p: Publication) -> i64 needs { std.sys.Clock } {
     (std.sys.Clock.wall().ns - merged.ns) / 1_000_000_000
 }
 
-/// Whether both required jobs of `main`'s own run have passed for this very commit.
+/// Whether the job `check` of `main`'s own run has passed for this very commit. One that was skipped has not.
 priv fn Publication.is_checked(p: Publication) -> bool needs { Forge } fails { Trouble, Halt } {
     let runs: Vec<RunSeen> = p.ask(["run", "list", "--workflow", "ci.yml", "--commit", p.commit.clone(), "--event", "push", "--branch", "main", "--limit", "1", "--json", "databaseId,status"])?
     if runs.is_empty() { return false }
     let run = runs[0]
     let seen: JobsSeen = p.ask(["run", "view", "${run.id}", "--json", "jobs"])?
-    let passed = true
-    for name in ["check", "self-test"] {
-        let job = seen.jobs.find({ j => j.name == name })
-        if job is .Some(j) && j.status == "completed" && j.conclusion == "success" { continue }
-        if (job is .Some(j) && j.status == "completed") || (job is .None && run.status == "completed") {
-            fail stop("Run ${run.id}: $name did not pass. Nothing was tagged. Fix it, or run gh run rerun ${run.id} --repo ${p.repo}, then repeat this command.")
-        }
-        passed = false
+    let job = seen.jobs.find({ j => j.name == "check" })
+    if job is .Some(j) && j.status == "completed" && j.conclusion == "success" { return true }
+    if (job is .Some(j) && j.status == "completed") || (job is .None && run.status == "completed") {
+        fail stop("Run ${run.id}: check did not pass. Nothing was tagged. Fix it, or run gh run rerun ${run.id} --repo ${p.repo}, then repeat this command.")
     }
-    passed
+    false
 }
 
 pub fn Publication.release(p: Publication) -> ReleaseSeen needs { Forge } fails { Trouble } { p.ask(["release", "view", p.tag.clone(), "--json", "isDraft,body,assets"])? }
@@ -222,12 +218,12 @@ priv fn Publication.publish(p: Publication) -> str needs { Forge, std.sys.Fs, st
     let from = before.from ?? v1
     if before.promoted is .None && !is_ancestor(from, p.commit) { fail stop("v1 is at $from, which is not an ancestor of ${p.commit}. A newer release owns v1.") }
 
-    tell("waiting for main's check and self-test")
+    tell("waiting for main's check")
     loop {
         let trouble = ""
         let ready = p.is_checked() catch { Trouble { why } => { trouble = why.clone(); false }, Halt { code, why } => fail Halt { code, why } }
         if ready { break }
-        p.pause("main's check and self-test", trouble)?
+        p.pause("main's check", trouble)?
     }
     if before.tag is .None {
         p.begin(from)?

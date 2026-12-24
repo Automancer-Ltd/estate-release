@@ -119,7 +119,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 | v1.3.14 | 1.4.0 | | Reached by |
 |---|---|---|---|
-| Its nine inputs | Same | Same | the jobs `self-test`, `candidate-ship`, `candidate-continue` |
+| Its nine inputs | Same | Same | the jobs `check`, `candidate-ship`, `candidate-continue` |
 | Outputs `json`, `exit-code` | Same | Same | `front`: "the action goes on" |
 | Restoring a journal has no time limit of its own | It ends after five minutes in all, and says why | Better | Test "taking a journal over ends after five minutes" |
 | Restores the newest record of a run: `live` for `verify`, `failed` for `resume` and `rollback` | Any state that the command can start from. It never deletes or replaces a newer record that is already there, and says why it found none | Better | `front`: "the action goes on"; the job `candidate-continue` |
@@ -136,4 +136,5 @@ well. One line is left, with its reason: how deep JSON may be nested.
 | What is published is downloaded for the check into a new folder for each run | Same, so two runs at the same moment do not check each other's files | Same | `front`: "a commit is published with real git" |
 | A retry does not move `v1` again after a rollback, but for one case: the answer to the move was lost | Not in that case either, because the move and its receipt are one push (`trial front`, with real git) | Better | `front`: "a commit is published with real git" |
 | `candidate=SHA`: the action against a made-up project | On three platforms, with 118 scenarios and 81 kills, and the action across two jobs. `action_only=true` tries just the action | Better | itself |
+| A pull request: 3.6 job minutes in two jobs, with every test | One job, at most 2 job minutes: 62 to 99 s for its steps, measured in a container and not yet on GitHub. The long proof runs once before a release, and [DESIGN.md](DESIGN.md#where-each-proof-runs) says what a pull request no longer shows | Better | the job `check` |
 | `published=REF`, `expected=SHA` | Same inputs. It tries the published file itself, with every scenario, and never a local build (`release --fetch REF`) | Better | itself, once something of this version is published; until then `candidate-fetch` |

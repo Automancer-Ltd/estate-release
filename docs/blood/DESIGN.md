@@ -526,45 +526,57 @@ did.
 
 ## Where each proof runs
 
-`dist/trial prove` is the one command to run before a push. It builds the program and runs every proof below that this
-machine can give, without asking any cache. `dist/trial prove --changed` is what a pull request runs: the same, but a slow
-proof is skipped if it has already passed for exactly the code it protects. The program is built and tried in a folder of its
-own, and lies in `dist/release` once it has passed. So two proofs in one checkout do not disturb each other; Blood's own
-commands take turns.
+A pull request gets a quick answer, and a release gets the whole proof. Both are one command of the same program.
 
-Each suite ends with a line that says whether all of it was played, and only that line lets a proof be remembered
+- **`dist/trial quick`**, on each pull request and each push to `main`: `blood check`, `blood lint`, all tests of Blood with
+  both models, and one walk through the built program, which releases, asks for the status and verifies. Blood remembers
+  which tests passed for exactly the code that they reach, so what a change cannot touch is not run again. The same job
+  then tries the action itself, and scans for secrets.
+- **`dist/trial prove --old release.mjs --mistakes 1/1`**, once before a release, on a machine of our own: everything in
+  the third column below, with no cache asked. `--old` mixes it with an earlier version, whose published file is named.
+  `--mistakes K/N` plants share K of N of the mistakes in `contract/mistakes.jsonl`, each alone in a copy of the checkout, and
+  each has to be noticed by a test or trial that names what failed. One machine needs a night for all of them; N machines
+  with a share each need as much less. Without the two options it takes about a minute.
+- **A candidate on GitHub**, once before a tag, builds and drives macOS and Linux arm64 as well.
+
+The program is built and tried in a folder of its own, and lies in `dist/release` once it has passed. So two proofs in one
+checkout do not disturb each other; Blood's own commands take turns.
+
+Each suite ends with a line that says whether all of it was played, and a whole proof counts nothing else
 (`trial/tally.blood`). A selection with `--only` ends well and says that it proves nothing of the rest. A turn that cannot be
-had, a warning or a line that is missing makes the proof fail.
+had, a warning or a line that is missing makes the proof fail. Both commands end by naming what they did not try.
 
-| Proof | What it protects | Pull request | `trial prove` | Candidate, 3 platforms |
+| Proof | What it protects | Pull request | `trial prove` | Candidate and tag, 3 platforms |
 |---|---|---|---|---|
-| `blood check`, `blood lint` | Types, effects, linear locks; no warnings | Always | Yes | Yes |
-| Tests on the simulated world, disk and clock | P1 to P8 around the rules: saving, locks, who may write, records, credentials, pins | Always | Yes | Yes |
-| Model of the writes (`@tag("model")`) | P1, P5 and an end by name, in any order of events | When its code changed | Yes | Yes |
-| Model of the journey | P2, P4 | Always | Yes | Yes |
-| `trial check`, 118 scenarios | The contract: every answer projects rely on | When its code changed | Yes | Yes |
-| `trial front`, 35 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | When its code changed | Yes | Yes |
-| `trial kill`, 81 kills | P1, P5 with real processes | When its code changed | Yes | Yes |
-| The action, in the job `self-test` | W2, W3 | When its code changed | No, only GitHub can | |
-| Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Always | Yes | Yes |
-| The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Linux x86-64 |
-| Mixed with v1.3.14, 56 and 52 kills | Going back and forth | | By hand: `trial kill A -- B` | |
+| `blood check`, `blood lint` | Types, effects, linear locks; no warnings | Yes | Yes | Yes |
+| Tests on the simulated world, disk and clock | P1 to P8 around the rules: saving, locks, who may write, records, credentials, pins | Yes | Yes | Yes |
+| Models of the writes and of the journey | P1, P2, P4, P5 and an end by name, in any order of events | Yes | Yes | Yes |
+| Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a checked commit; no push twice; a rollback stays | Yes | Yes | Yes |
+| `trial check`, 118 scenarios | The contract: every answer projects rely on | One of them | Yes | Yes |
+| `trial front`, 35 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | | Yes | Yes |
+| `trial kill`, 81 kills | P1, P5 with real processes | | Yes | Yes |
+| Mixed with v1.3.14, 56 and 52 kills | Going back and forth | | `--old` | |
+| 820 planted mistakes | That the proofs would notice | | `--mistakes` | |
+| The action: ship, then verify from the uploaded journal | W2, W3 | Yes, in one job | No, only GitHub can | |
+| The action across two jobs | W2, W3: a journal that comes only from an artifact | | No, only GitHub can | Candidate only, Linux x86-64 |
 | `published=REF` | The published file, how it is fetched and checked, and `v1` | | `release --fetch v1`, then `trial check` with that file | After publishing |
-| Secret scan | Nothing private in a public repository | Always | No | |
+| Secret scan | Nothing private in a public repository | Yes | No | |
 
-What "its code changed" means is in `trial/prove.blood`. A proof is tied to a digest of **every** file in the repository,
-except prose and the few files listed there as having no part in it. So a new or unknown file makes it run, and so does a
-change to the proof, the compiler version, a dependency or a workflow. The log says `SKIPPED`, what the proof protects, and
-the digest. A pull request tries the quick `--dev` build; the optimised static one is tried on a candidate, before any tag.
+**What a green pull request does not show by itself:** that the other 117 scenarios answer as before, that the built program
+uses each of its parts, that a real kill is survived, that an earlier version can carry on, that the optimised build
+behaves like the quick one, and anything about macOS and Linux arm64. Such a fault can reach `main`. It cannot be published:
+`release.yml` runs `build.yml` on all three platforms first, with every scenario, front trial and kill, and its publishing job
+needs all of them. `trial publish` then moves `v1` only to a release that holds all three programs. A test keeps the
+two workflows that way.
 
-A pull request is two jobs that always report, because GitHub will not merge without both names. `check` does the work.
-`self-test` waits for it and tries the action with the program that `check` built, or says that this has passed before.
+A pull request is one job, `check`. The repository's rules still ask for a second name, `self-test`, from when the action had
+a job of its own. That job is always skipped, which GitHub counts as passed and does not charge. It can go once the rules ask
+for `check` alone.
 
-From a new clone on a rented 8-core Linux machine, packages fetched, `trial prove` takes 56 s. On GitHub, a candidate for
-Linux x86-64 alone and the action across two jobs took 3 minutes, of which 1.5 are the build. A pull request on `main` takes
-176 s and 209 job-seconds today; what one takes with this version has not been measured on GitHub.
-
-With a rule broken on purpose and the cache in place, the models, the simulated world and the kills all ran and failed.
+Measured on 24 December 2026 by running the steps of `check` as they are written, in a container with 4 cores, as many as
+GitHub's machine has, on a busy rented machine: 99 s with an empty cache, 72 s with a full one, and 62 s after a change to
+`release/write.blood`. One job, so 1 to 2 job minutes. Version 1.3.14 takes 3.6 job minutes in two jobs. On GitHub itself
+this has not been measured. From a new clone on a rented 8-core Linux machine, `trial prove` takes about a minute.
 
 On **manual dispatch**, and never on a pull request:
 

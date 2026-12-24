@@ -1,9 +1,8 @@
 # Estate Release
 
-Before a push, run every proof: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`. A pull request skips a
-slow proof only when `trial/prove.blood` can tell that nothing it protects has changed. When unsure whether a file
-matters to a proof, leave it out of that list, so that the proof runs. [README.md](README.md#develop) holds the step
-protocol and the single commands, and [DESIGN.md](docs/blood/DESIGN.md) says why a write is made the way it is.
+Before a push, run every trial: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`. A pull request runs only
+`dist/trial quick`, so what you skip here may be noticed only before a release. A guard that you change or add needs its
+mistake in `contract/mistakes.jsonl`. [README.md](README.md#develop) holds the step protocol and the single commands, and [DESIGN.md](docs/blood/DESIGN.md) says why a write is made the way it is.
 
 This is Blood, by Waseem's campaign, 23 Dec 2026. A line that asks for TypeScript here describes an earlier version.
 
@@ -26,14 +25,14 @@ Moving `v1` changes the production releases of every project that pins it. A mer
 ## Publish and move v1
 
 GitHub takes a merge to `main`, and a numbered tag, only after the jobs `check` and `self-test` have passed on that commit.
-Keep those two names. The version is in the three `package.blood` files and in `VERSION`; a test holds them together.
+Keep those two names. All the work is in `check`; `self-test` is always skipped, which GitHub counts as passed. The version is in the three `package.blood` files and in `VERSION`; a test holds them together.
 
-1. Raise the version and merge.
+1. Raise the version, run the long proof ([README.md](README.md#develop)) and merge.
 2. Build and drive the merge commit on every platform, and use its action across two jobs:
    `gh workflow run ci.yml --ref main -f candidate=<full-sha>`. This run only reads: it holds no secret and cannot
    publish. A build that is broken on one platform is found here, before its number is used up.
 3. From a clean, current checkout: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial publish <full-sha>`. It waits
-   for `check` and `self-test` on that commit, pushes the numbered tag, checks what was published and who built it, writes
+   for `check` on that commit, pushes the numbered tag, checks what was published and who built it, writes
    the previous `v1` into the release notes, moves `v1` and runs the published check. Every step reads GitHub first, so
    after an interruption, or exit 75, run the same command again. Do not push a numbered tag by hand: its receipt,
    `refs/release/from/vX.Y.Z`, comes with it. If the command stops with exit 1 it names each reference, what it is and

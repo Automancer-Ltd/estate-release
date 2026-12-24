@@ -4,7 +4,9 @@
 /// `trial kill PROGRAM... [-- OTHER...]`: real kills at every stage, carried on by the same
 /// program or by the other one.
 /// `trial front PROGRAM...`: the parts that only count when the built program uses them.
-/// `trial prove [--changed]`: builds the program and runs all of it.
+/// `trial quick`: what a pull request runs. The checks, all tests of Blood and one short walk.
+/// `trial prove [--old release.mjs] [--mistakes K/N]`: what comes before a release. Builds the program and runs
+/// everything, mixed with an earlier version if there is one, and with share K of N of the planted mistakes.
 /// `--only TEXT` plays the cases with that in their names, and `--pin v1` tries a published version, through
 /// the launcher in PROGRAM.
 /// `trial project DIR`: leaves a throwaway project behind, for the workflows.
@@ -20,11 +22,11 @@ pub fn main() -> u8 {
             provide { std.os.Libc } { later(std.num.parse_u64(args[1]) ?? 0, args[2]) }
             return 0
         }
-        if args.len() > 0 && args[0] == "prove" {
-            if !(args.len() == 1 || (args.len() == 2 && args[1] == "--changed")) { return usage() }
+        if args.len() > 0 && (args[0] == "prove" || args[0] == "quick") {
+            let size = size_of(args, std.path.resolve(".") ?? return 1) ?? return usage()
             let env = ["${v.0}=${v.1}" for v in std.sys.Env.vars()]
             let at = own_folder() ?? return 1
-            let code = prove(args.contains("--changed"), env, std.sys.Env.var("GITHUB_OUTPUT") ?? "", at) ?? 1
+            let code = prove(size, env, at) ?? 1
             let _ = try std.sys.Fs.remove_tree(at)
             return code
         }
@@ -87,6 +89,21 @@ test "no two runs share a folder" {
     }
 }
 
+/// How much `trial quick` or `trial prove` is asked to try.
+priv fn size_of(args: Vec<str>, here: str) -> Option<Size> {
+    let rest = args.slice(1, args.len())
+    if args[0] == "quick" { return if rest.is_empty() { .Some(.Quick) } else { .None } }
+    let old = if taken(mut rest, "--old") is .Some(file) { std.path.join(here, file) } else { "" }
+    let mistakes: Option<Share> = if taken(mut rest, "--mistakes") is .Some(share) { .Some(Share.parse(share) ?? return .None) } else { .None }
+    if rest.is_empty() { .Some(.Whole { old, mistakes }) } else { .None }
+}
+
+test "a proof tries what it is asked for, and a word that it does not know stops it" {
+    assert size_of(["quick"], "/here") is .Some(.Quick) && size_of(["prove"], "/here") is .Some(.Whole { old, mistakes }) && old.is_empty() && mistakes is .None
+    assert size_of(["prove", "--old", "a.mjs", "--mistakes", "2/9"], "/here") is .Some(.Whole { old, mistakes }) && old == "/here/a.mjs" && mistakes == .Some(Share { n: 2, of: 9 })
+    for bad in ["quick --old a", "prove --changed", "prove --old", "prove --mistakes 9/2", "prove --mistakes", "prove x"] { assert size_of(bad.split(" "), "/here") is .None }
+}
+
 /// Takes an option and its value from the front of the words.
 priv fn taken(mut words: Vec<str>, name: str) -> Option<str> {
     if words.len() < 2 || words[0] != name { return .None }
@@ -96,7 +113,7 @@ priv fn taken(mut words: Vec<str>, name: str) -> Option<str> {
 }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: trial prove [--changed], or trial check|front|kill [--only TEXT] [--pin REF] PROGRAM... [-- OTHER...], or trial record|record-meant|odd PROGRAM..., or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
+    std.sys.Stdio.eprintln("usage: trial quick, or trial prove [--old release.mjs] [--mistakes K/N], or trial check|front|kill [--only TEXT] [--pin REF] PROGRAM... [-- OTHER...], or trial record|record-meant|odd PROGRAM..., or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
     2
 }
 

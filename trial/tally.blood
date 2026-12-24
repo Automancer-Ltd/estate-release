@@ -1,6 +1,6 @@
 /// Which cases of a suite were played, and what that proves. A run that picked its cases can end well and
-/// still proves nothing of the suite, so only a run of all of them can make a [[Whole]], and only a
-/// [[Whole]] can be remembered.
+/// still proves nothing of the suite, so only a run of all of them can make a [[Whole]], and a whole proof
+/// counts nothing else.
 namespace trial
 
 /// The cases that a command plays. Even a text that every name holds is a selection.
@@ -13,21 +13,15 @@ pub struct Tally { pub suite: Suite, pub cases: Cases, pub played: u64, pub all:
 
 /// The suites that a proof consists of, by the name that each one's last line has.
 @derive(Copy, Eq, Show)
-pub enum Suite { Models, Tests, Scenarios, Front, Kills }
+pub enum Suite { Tests, Scenarios, Front, Kills }
 
-pub fn Suite.name(s: Suite) -> str { match s { .Models => "models", .Tests => "tests", .Scenarios => "scenarios", .Front => "front", .Kills => "kills" } }
+pub fn Suite.name(s: Suite) -> str { match s { .Tests => "tests", .Scenarios => "scenarios", .Front => "front", .Kills => "kills" } }
 
 /// That every case of a suite was played and none went wrong. Only this file can say so.
 @derive(Copy)
 pub struct Whole { priv suite: Suite, priv cases: u64 }
 
-pub fn Whole.cases(w: Whole) -> u64 { w.cases }
-
-/// The name under which it is remembered for the code with this digest. Before 1.4.0 was finished a
-/// selection could leave a name without `whole` in it.
-pub fn Whole.mark(w: Whole, digest: str) -> str { mark_of(w.suite, digest) }
-
-pub fn mark_of(s: Suite, digest: str) -> str { "whole-${s.name()}-$digest" }
+priv fn Whole.cases(w: Whole) -> u64 { w.cases }
 
 pub fn Tally.whole(t: Tally) -> Option<Whole> {
     if t.cases is .All && t.wrong == 0 && t.all > 0 && t.played == t.all { .Some(Whole { suite: t.suite, cases: t.all }) } else { .None }
@@ -84,7 +78,7 @@ test "only a run of every case can say that it was whole" {
         // A program of its own proves the same, and nothing of another suite.
         assert (Whole.read(.Front, "more\n${t.line()}\n\n") is .Some(_)) == c.4 && Whole.read(.Kills, t.line()) is .None
     }
-    assert Whole.read(.Front, "front: the whole suite, 5 of 5 right") is .Some(w) && w.cases() == 5 && w.mark("d") == "whole-front-d"
+    assert Whole.read(.Front, "front: the whole suite, 5 of 5 right") is .Some(w) && w.cases() == 5
     for bad in ["", "front: the whole suite, 0 of 0 right", "front: the whole suite, 5 of 6 right", "front: the whole suite, 5 of 5 right, kept", "it says front: the whole suite, 5 of 5 right", "front: the whole suite, 5 of 5 right\nkept: /tmp"] { assert Whole.read(.Front, bad) is .None }
 }
 

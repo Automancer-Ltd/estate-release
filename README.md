@@ -624,10 +624,12 @@ wait out the step's time limit first.
 
 The program is written in [Blood](https://blood-lang.org) and pinned to one compiler in `workspace.blood`.
 
-- **Before a push, run this one command.** It builds the program and runs every proof this machine can give, in under
+- **Before a push, run this one command.** It builds the program and runs every trial of it, in under
   two minutes: `blood build trial.main --dev -o dist/trial && dist/trial prove`. A new clone first needs
-  `blood pkg fetch`, once. With `--changed` it skips a slow proof
-  that has already passed for the same code, and says so. Pull requests run that.
+  `blood pkg fetch`, once. A pull request runs only `dist/trial quick`: the checks, all tests and one release.
+- **Before a release, run the long proof** with the last published `release.mjs`:
+  `dist/trial prove --old release.mjs --mistakes 1/1`. It also mixes the two versions and plants every known mistake, which
+  takes one machine a night; `--mistakes 3/24` does the third of 24 shares.
   [Where each proof runs](docs/blood/DESIGN.md#where-each-proof-runs) lists them all.
 - `blood check`, `blood lint` and `blood test` are the quicker half. The tests hold a model of every order of events
   around a write, and a simulated release that is cut at every disk operation. If the models run out of time on a busy

@@ -16,7 +16,6 @@ priv struct Github.State {
     refs: Map<str, str> = Map.new()
     /// How each required job of `main` stands: `success`, `failure`, `skipped`, `running` or `missing`.
     check: str = "success"
-    self_test: str = "success"
     /// How the workflow that builds and publishes a tag ended, and what it left.
     built: str = "success"
     missing: str = ""
@@ -54,7 +53,7 @@ priv layer Github.Memory: Github {
     fn change(how: str, to: str) {
         std.sync.Shared.with_mutex(state) { mut s =>
             match how {
-                "check" => s.check = to.clone(), "self-test" => s.self_test = to.clone(), "built" => s.built = to.clone(), "missing" => s.missing = to.clone()
+                "check" => s.check = to.clone(), "built" => s.built = to.clone(), "missing" => s.missing = to.clone()
                 "bundle" => s.bundle = to.clone(), "verdict" => s.verdict = to.clone(), "forged" => s.genuine = false, "draft" => s.draft = true, "published" => s.draft = false, "body" => s.body = to.clone(), "not on main" => s.on_main = false
                 "dies" => { s.dies_at = std.num.parse_u64(to) ?? 0; s.heard = false }, "dies after" => { s.dies_at = std.num.parse_u64(to) ?? 0; s.heard = true }
                 "lives" => { s.dies_at = 0; s.calls = []; s.mute = false; s.trouble = "" }
@@ -126,11 +125,11 @@ pub fn Github.State.gh(mut s: Github.State, args: Vec<str>) -> Option<str> {
         "run list" => if after(args, "--workflow") == "release.yml" {
             .Some(if tagged { "[{\"databaseId\":2,\"status\":\"${if s.built == "running" { "in_progress" } else { "completed" }}\",\"conclusion\":\"${s.built}\"}]" } else { "[]" })
         } else if after(args, "--event") == "push" {
-            .Some("[{\"databaseId\":1,\"status\":\"${if s.check == "running" || s.self_test == "running" { "in_progress" } else { "completed" }}\"}]")
+            .Some("[{\"databaseId\":1,\"status\":\"${if s.check == "running" { "in_progress" } else { "completed" }}\"}]")
         } else {
             .Some("[${std.text.join(["{\"databaseId\":${100 + s.checks.len() - i},\"displayTitle\":\"${s.checks[i].0}\",\"status\":\"completed\",\"conclusion\":\"${s.checks[i].1}\"}" for i in 0..s.checks.len()], ",")}]")
         },
-        "run view" => .Some("{\"jobs\":[${std.text.join([job(j.0, j.1) for j in [("check", s.check.clone()), ("self-test", s.self_test.clone())] if j.1 != "missing"], ",")}]}"),
+        "run view" => .Some("{\"jobs\":[${std.text.join([job(j.0, j.1) for j in [("check", s.check.clone()), ("self-test", "skipped")] if j.1 != "missing"], ",")}]}"),
         "workflow run" => {
             let all: Vec<(str, str)> = [("published v1 ${args[args.len() - 3][9..49].clone()}", s.verdict.clone())]
             for c in s.checks { all.push(c.clone()) }
@@ -186,13 +185,29 @@ test "a commit is tagged, checked, noted and served, each once, and doing it aga
     }
 }
 
-test "nothing is tagged until check and self-test have both passed on that commit" {
-    for c in [("running", "success", 75u8), ("success", "running", 75), ("missing", "running", 75), ("failure", "success", 1), ("success", "failure", 1), ("success", "skipped", 1), ("success", "missing", 1)] {
+/// The workflows are plain text here. They are what keeps a release from going out untried on a Mac or on Arm,
+/// because a pull request does not build for either.
+test "nothing is published that was not built and driven on every platform" {
+    provide { std.sys.SystemFs } {
+        let release = std.sys.Fs.read_text(".github/workflows/release.yml")?
+        assert release.contains("  build:\n    uses: ./.github/workflows/build.yml\n    with:\n      ref: $${{ github.sha }}\n\n") && !release.contains("action_only")
+        assert release.contains("  publish:\n    needs: build\n    runs-on:") && !release.contains(" if:") && !release.contains("continue-on-error")
+        let build = std.sys.Fs.read_text(".github/workflows/build.yml")?
+        assert build.contains("'[\"linux-x64\", \"linux-arm64\", \"darwin-arm64\"]'") && !build.contains("continue-on-error")
+        for what in ["blood check && blood lint && blood test\n", "dist/trial check \"", "dist/trial front \"", "dist/trial kill \""] {
+            assert build.contains("      - if: $${{ !inputs.action_only }}\n        run: $what")
+        }
+        // The one job that has to pass before a tag runs all tests, and this one with them.
+        assert std.sys.Fs.read_text(".github/workflows/ci.yml")?.contains("        run: dist/trial quick\n")
+    }
+}
+
+test "nothing is tagged until check has passed on that commit" {
+    for c in [("running", 75u8), ("failure", 1), ("cancelled", 1), ("skipped", 1), ("missing", 1)] {
         provide { Rehearsal } {
             started()
             Github.change("check", c.0)
-            Github.change("self-test", c.1)
-            assert published("30")? == c.2
+            assert published("30")? == c.1
             assert Github.look().pushes.is_empty() && Github.look().calls.contains("gh run list --workflow ci.yml --commit $NEW --event push --branch main --limit 1 --json databaseId,status --repo acme/tool")
         }
     }

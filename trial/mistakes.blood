@@ -1,0 +1,164 @@
+/// Mistakes that are planted one at a time, to see that something notices. Each is a line of
+/// `contract/mistakes.jsonl`: a file, what stands there, and what stands there instead. If nothing notices one,
+/// the promise that it breaks is not tested.
+namespace trial
+
+@derive(std.Json)
+priv struct Mistake {
+    name: str
+    file: str
+    was: str
+    now: str
+    /// Why nothing can notice it, where that is so.
+    @std.Json(omit_empty: true) harmless: str = ""
+}
+
+/// The share of one machine: every `of`-th mistake from `n` on, counted from 1.
+@derive(Copy, Eq, Show)
+pub struct Share { pub n: u64, pub of: u64 }
+
+/// `3/24`, or nothing.
+pub fn Share.parse(text: str) -> Option<Share> {
+    let words = text.split("/")
+    if words.len() != 2 { return .None }
+    let read: Option<Share> = try { Share { n: std.num.parse_u64(words[0])?, of: std.num.parse_u64(words[1])? } }
+    if read is .Some(p) && p.n >= 1 && p.n <= p.of { read } else { .None }
+}
+
+priv fn Share.has(p: Share, at: u64) -> bool { at % p.of == p.n - 1 }
+
+priv fn all_mistakes() -> Vec<Mistake> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    [std.json.decode<Mistake>(line)? for line in std.sys.Fs.read_text("contract/mistakes.jsonl")?.lines() if !line.is_empty()]
+}
+
+/// What came of looking for a mistake.
+priv enum Found { By { what: str }, Nothing, Broken { why: str } }
+
+/// Whether what came of it is what should. One that nothing can notice may still be noticed, by a newer git.
+priv fn Mistake.is_right(m: Mistake, f: Found) -> bool { match f { .By { .. } => true, .Nothing => !m.harmless.is_empty(), .Broken { .. } => false } }
+
+test "only a failure that names itself counts as noticing" {
+    let m = Mistake { name: "a", file: "b", was: "c", now: "d" }
+    let harmless = Mistake { harmless: "why", ..m.clone() }
+    assert m.is_right(.By("test: x")) && !m.is_right(.Nothing) && !m.is_right(.Broken("late")) && harmless.is_right(.Nothing) && !harmless.is_right(.Broken("late"))
+}
+
+/// A copy of the checkout, in which nothing but this works.
+priv struct Copy { dir: str, env: Vec<str> }
+
+priv fn Copy.blood(c: Copy, args: Vec<str>) -> (bool, str) needs { Outside } { c.run("blood", args) }
+
+/// Whether a command ended well, and what it said.
+priv fn Copy.run(c: Copy, program: str, args: Vec<str>) -> (bool, str) needs { Outside } {
+    let command = std.sys.command(program)
+    for a in args { std.sys.arg(mut command, a) }
+    command.env = .Some(c.env.clone())
+    std.sys.in_dir(mut command, c.dir)
+    std.sys.timeout(mut command, 300_000_000_000)
+    let out = std.sys.run_bytes(command, 8_000_000) catch { std.sys.IoError { path, kind } => return (false, "$path: $kind") }
+    (out.status is .Code { code: 0 } && !out.timed_out, "${std.text.from_utf8_lossy(out.stdout)}${std.text.from_utf8_lossy(out.stderr)}${if out.timed_out { "\nout of time" } else { "" }}")
+}
+
+/// Runs what a proof runs, the quickest first, until something says by its own message that it noticed. A
+/// program that does not compile, or a test that only ran out of time, has noticed nothing.
+priv fn Copy.look(c: Copy) -> Found needs { Outside } {
+    let compiled = c.blood(["check"])
+    if !compiled.0 { return .Broken("it does not compile: ${first_with(compiled.1, "rejected")}") }
+    let tested = c.blood(["test"])
+    if !tested.0 {
+        let names = failed_tests(tested.1)
+        if !names.is_empty() { return .By("test: ${names[0]}") }
+        return .Broken("the tests ended without a result: ${last_line(tested.1)}")
+    }
+    for name in ["release", "trial"] {
+        let built = c.blood(["build", "$name.main", "--dev", "-o", "dist/$name"])
+        if !built.0 { return .Broken("it cannot be built: ${last_line(built.1)}") }
+    }
+    for verb in ["check", "front", "kill"] {
+        let tried = c.run("${c.dir}/dist/trial", [verb.clone(), "${c.dir}/dist/release"])
+        if tried.0 { continue }
+        let said = first_with(tried.1, if verb == "front" { "FAILED  " } else { "WRONG " })
+        if !said.is_empty() { return .By("trial $verb: $said") }
+        return .Broken("trial $verb ended without a result: ${last_line(tried.1)}")
+    }
+    .Nothing
+}
+
+priv fn first_with(said: str, start: str) -> str {
+    for l in said.lines() { if l.contains(start) { return piece(l, 0) } }
+    ""
+}
+
+/// The names of the tests that failed by an assertion.
+priv fn failed_tests(said: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let last = ""
+    for l in said.lines() {
+        if l.trim().starts_with("fail ") && !l.contains("timed out") && !l.contains("timeout") { names.push(last.split(" (depth")[0].clone()) }
+        if !l.starts_with(" ") && !l.is_empty() { last = l.clone() }
+    }
+    names
+}
+
+/// Plants each mistake of this part in a copy of the checkout. First the copy has to pass as it is.
+pub fn every_mistake(part: Share, env: Vec<str>, at: str) -> bool needs { Outside } fails { std.sys.IoError } {
+    let all = all_mistakes() catch { std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }, _ => { std.sys.Stdio.write_out("contract/mistakes.jsonl cannot be read\n")?; return false } }
+    let dir = "${std.path.resolve(at)?}/copy"
+    let copied = std.sys.command("cp")
+    for a in ["-R", ".", dir.clone()] { std.sys.arg(mut copied, a) }
+    let made = std.sys.run_bytes(copied, 65_536)?
+    if !(made.status is .Code { code: 0 }) { std.sys.Stdio.write_out("FAILED  mistakes: the checkout could not be copied: ${std.text.from_utf8_lossy(made.stderr)}\n")?; return false }
+    let c = Copy { dir, env: env.clone() }
+    let clean = c.look()
+    if !(clean is .Nothing) { std.sys.Stdio.write_out("FAILED  mistakes: the copy does not pass as it is: ${clean.text()}\n")?; return false }
+    let tried: u64 = 0
+    let wrong: u64 = 0
+    for i in 0..all.len() {
+        if !part.has(i) { continue }
+        let m = all[i]
+        tried += 1
+        let path = "${c.dir}/${m.file}"
+        let text = std.sys.Fs.read_text(path) ?? ""
+        let found: Found = if std.text.count(text, m.was) != 1 { .Broken("what it replaces is there ${std.text.count(text, m.was)} times") } else {
+            std.sys.write_text(path, text.replace(m.was, m.now))?
+            let seen = c.look()
+            std.sys.write_text(path, text)?
+            seen
+        }
+        let fine = m.is_right(found)
+        if !fine { wrong += 1 }
+        std.sys.Stdio.write_out("${if fine { "noticed" } else { "MISSED " }} ${m.name} (${m.file}): ${found.text()}${if found is .Nothing && !m.harmless.is_empty() { ". ${m.harmless}" } else { "" }}\n")?
+    }
+    std.sys.Stdio.write_out("${if wrong == 0 && tried > 0 { "passed" } else { "FAILED" }}  mistakes: part ${part.n} of ${part.of}, ${tried - wrong} of $tried right, of ${all.len()} in all\n")?
+    wrong == 0 && tried > 0
+}
+
+priv fn Found.text(f: Found) -> str { match f { .By { what } => what.clone(), .Nothing => "nothing noticed it", .Broken { why } => "it proves nothing, because ${why}" } }
+
+test "every planted mistake still has its place, and each has a name of its own" {
+    provide { std.sys.SystemFs } {
+        let all = all_mistakes()?
+        let names: Set<str> = Set.new()
+        let texts: Map<str, str> = Map.new()
+        let lost: Vec<str> = []
+        for m in all {
+            assert names.insert(m.name.clone()) && m.was != m.now
+            if !texts.contains(m.file) { texts.insert(m.file.clone(), std.sys.Fs.read_text(m.file)?) }
+            if std.text.count(texts.get(m.file)?, m.was) != 1 { lost.push(m.name.clone()) }
+        }
+        // Whoever changes such a line plants the mistake anew, or takes it out because what it broke is gone.
+        assert std.text.join(lost, "; ") == "" && all.len() > 700
+    }
+}
+
+test "a share is a number of a number, and all shares together are everything" {
+    for bad in ["", "1", "0/3", "4/3", "1/0", "a/3", "1/3/3", "-1/3"] { assert Share.parse(bad) is .None }
+    assert Share.parse("3/24") == .Some(Share { n: 3, of: 24 })
+    for i in 0u64..50 { assert [n for n in 1u64..8 if Share { n, of: 7 }.has(i)].len() == 1 }
+}
+
+test "a mistake is noticed by a name, and not by a time that ran out" {
+    assert failed_tests("release.one thing (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed\n\nrelease.other (depth 0, Direct) native\n  pass cases=1\n") == ["release.one thing"]
+    assert failed_tests("release.one thing (depth 0, Direct) native\n  fail timed out after 240000 ms\nlisted=0 picked=1") == []
+    assert failed_tests("release.one (depth 0, Direct) native\n  pass cases=1\n").is_empty()
+}

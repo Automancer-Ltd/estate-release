@@ -1,67 +1,12 @@
-/// `trial prove`: every proof this machine can give, before a push.
-/// `trial prove --changed`: the same, but a proof is skipped when it has already passed for exactly
-/// the code it protects. Nothing is ever skipped on a guess: what decides is a digest of every file
-/// except the few named here as having no part in it, so a new or unknown file makes a proof run.
+/// What a change is tried with, in two sizes.
+///
+/// `trial quick`, for each pull request: the checks and all tests of Blood, and a short walk through the
+/// built program. `trial prove`, before a release: that and every trial there is. With `--old` it is mixed
+/// with an earlier version, and with `--mistakes` every planted mistake has to be noticed.
 namespace trial
 
-/// The slow proofs. The rest of `blood test` always runs.
-@derive(Copy, Eq)
-priv enum Proof { Models, Scenarios, Front, Kills, Action }
-
-priv struct Ground { name: str, protects: str, leaves_out: Vec<str>, tests: str = "" }
-
-/// What each proof protects, and the only files that a change to cannot matter to it.
-priv fn Proof.ground(p: Proof) -> Ground {
-    match p {
-        .Models => Ground {
-            name: "models", protects: "no write twice or beside another, in any order of events", tests: "release/write_model_tests.blood"
-            leaves_out: ["release/action.blood", "release/github.blood", "release/pin.blood", "release/redact.blood", "trial/", "contract/", "action.yml", "bridge/", "docs/"]
-        },
-        .Scenarios => Ground { name: "scenarios", protects: "every answer that projects rely on", leaves_out: ["release/action.blood", "release/github.blood", "trial/publish.blood", "trial/receipt.blood", "action.yml", "bridge/", "docs/"] },
-        .Front => Ground { name: "front", protects: "that the built program uses each of its parts", leaves_out: ["trial/kills.blood", "action.yml", "bridge/", "docs/"] },
-        .Kills => Ground { name: "kills", protects: "no write twice, whatever is killed", leaves_out: ["release/action.blood", "release/github.blood", "release/pin.blood", "release/redact.blood", "trial/publish.blood", "action.yml", "bridge/", "docs/"] },
-        .Action => Ground { name: "action", protects: "the GitHub action", leaves_out: ["trial/kills.blood", "trial/publish.blood", "contract/", "bridge/", "docs/"] },
-    }
-}
-
-priv const PASSED: str = ".proofs"
-
-/// Every file that could matter to anything, in order.
-priv fn all_files() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let found: Vec<str> = []
-    let folders: Vec<str> = ["."]
-    while folders.len() > 0 {
-        let folder = folders.pop() ?? break
-        for entry in std.sys.Fs.list(folder)? {
-            let path = if folder == "." { entry.name.clone() } else { "$folder/${entry.name}" }
-            // Git's own files, Blood's cache, what is built, and what is written here.
-            if [".git", ".blood", "dist", "node_modules", PASSED].any({ skip => skip == path }) { continue }
-            if entry.kind is .Dir { folders.push(path) } else { found.push(path) }
-        }
-    }
-    found.sort()
-    found
-}
-
-/// Whether a file has a part in the proof. Prose is no part of a program, and tests only of the proof that
-/// they are.
-priv fn Ground.counts(g: Ground, path: str) -> bool {
-    !(path.ends_with(".md") || (path.ends_with("_tests.blood") && path != g.tests) || g.leaves_out.any({ out => path == out || (out.ends_with("/") && path.starts_with(out)) }))
-}
-
-/// Stands for the code a proof protects, the proof itself, and the compiler, which `workspace.blood` names.
-priv fn Ground.digest(g: Ground, files: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let all = std.bytes.Bytes.new()
-    for path in files {
-        if !g.counts(path) { continue }
-        all.push_str("$path ${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(path)?))}\n")
-    }
-    std.enc.hex_32(std.crypto.sha256(all))
-}
-
-/// One command of the proof, and how it is spoken of. With `proves` it has to show that a whole suite passed,
-/// which is remembered for that code if `digest` says which code it was.
-priv struct Task { name: str, program: str, args: Vec<str>, env: Vec<str>, proves: Option<Suite> = .None, digest: str = "" }
+/// One command of the proof, and how it is spoken of. With `proves` it has to show that a whole suite passed.
+priv struct Task { name: str, program: str, args: Vec<str>, env: Vec<str>, proves: Option<Suite> = .None }
 
 priv struct Told { ok: bool, text: str }
 
@@ -95,7 +40,7 @@ pub fn Task.run(t: Task) -> Told needs { Outside } {
 /// proof that cannot get its turn is none.
 priv fn in_turn(command: std.sys.Command) -> Result<std.sys.BytesOutput, std.sys.IoError> needs { Outside } {
     try {
-        let turn = std.sys.Fs.open("$PASSED/.turn", .ReadWriteCreateNoFollow)?
+        let turn = std.sys.Fs.open("dist/.turn", .ReadWriteCreateNoFollow)?
         defer std.sys.Fs.close_quiet(move turn)
         std.sys.Fs.lock(turn, .Exclusive)?
         std.sys.run_bytes(command, 4_000_000)?
@@ -106,7 +51,7 @@ priv fn in_turn(command: std.sys.Command) -> Result<std.sys.BytesOutput, std.sys
 @derive(Eq) priv struct Uncounted { why: str }
 
 /// What a task that ended came to, or why it does not count.
-priv fn Task.judged(t: Task, ended_well: bool, said: str) -> str needs { std.sys.Fs } fails { Uncounted } {
+priv fn Task.judged(t: Task, ended_well: bool, said: str) -> str fails { Uncounted } {
     if !ended_well { fail Uncounted { why: "" } }
     if t.name == "lint" {
         let warnings = findings(said, "warning")
@@ -115,10 +60,7 @@ priv fn Task.judged(t: Task, ended_well: bool, said: str) -> str needs { std.sys
     }
     if t.proves is .Some(suite) {
         let shown = if t.program == "blood" { Whole.of_blood_test(suite, said) } else { Whole.read(suite, said) }
-        let .Some(whole) = shown else { fail Uncounted { why: "it ended well, but not as a run of the whole suite" } }
-        if !t.digest.is_empty() {
-            std.sys.write_text("$PASSED/${whole.mark(t.digest)}", "${whole.cases()} passed\n") catch { std.sys.IoError { path, kind } => fail Uncounted { why: "it passed, but that cannot be remembered: $path: $kind" } }
-        }
+        if shown is .None { fail Uncounted { why: "it ended well, but not as a run of the whole suite" } }
     }
     let last = last_line(said)
     if last.is_empty() { "ok" } else { last }
@@ -127,26 +69,19 @@ priv fn Task.judged(t: Task, ended_well: bool, said: str) -> str needs { std.sys
 /// How many findings of a kind the linter reports.
 priv fn findings(said: str, kind: str) -> u64 { [l.len() for l in said.lines() if l.contains(": $kind lint[")].len() }
 
-test "a task counts only for what it shows, and a selection leaves no mark" {
-    provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all(PASSED)?
-        let of = Task { name: "front", program: "/trial", args: [], env: [], proves: .Some(.Front), digest: "d" }
-        let judge = [
-            (true, "front: a selection, 3 of 3 right with \"check\" in their names, of 32. It proves nothing of the others", "it ended well, but not as a run of the whole suite"), (true, "", "it ended well, but not as a run of the whole suite")
-            (true, "kills: the whole suite, 65 of 65 right", "it ended well, but not as a run of the whole suite"), (false, "front: the whole suite, 32 of 32 right", ""), (true, "front: the whole suite, 32 of 32 right", "front: the whole suite, 32 of 32 right")
-        ]
-        for c in judge {
-            assert !std.sys.Fs.exists("$PASSED/${mark_of(.Front, "d")}")?
-            let came = try of.judged(c.0, c.1)
-            assert (match came { .Ok(what) => what.clone(), .Err(u) => u.why.clone() }) == c.2
-        }
-        assert std.sys.Fs.exists("$PASSED/${mark_of(.Front, "d")}")?
-        // The same without a digest is right, but not remembered.
-        let once = Task { name: "tests", program: "blood", args: [], env: [], proves: .Some(.Tests) }
-        assert (try once.judged(true, "ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0")) is .Ok(_) && std.sys.Fs.list(PASSED)?.len() == 1
-        let lint = Task { name: "lint", program: "blood", args: [], env: [] }
-        assert (try lint.judged(true, "a: advice lint[x] (a): b\nc: advice lint[y] (c): d\n")) == .Ok("no warnings, 2 pieces of advice") && (try lint.judged(true, "a: warning lint[x] (a): b")) == .Err(Uncounted { why: "1 warnings" })
+test "a task counts only for what it shows" {
+    let of = Task { name: "front", program: "/trial", args: [], env: [], proves: .Some(.Front) }
+    for c in [
+        (true, "front: a selection, 3 of 3 right with \"check\" in their names, of 32. It proves nothing of the others", "it ended well, but not as a run of the whole suite"), (true, "", "it ended well, but not as a run of the whole suite")
+        (true, "kills: the whole suite, 65 of 65 right", "it ended well, but not as a run of the whole suite"), (false, "front: the whole suite, 32 of 32 right", ""), (true, "front: the whole suite, 32 of 32 right", "front: the whole suite, 32 of 32 right")
+    ] {
+        let came = try of.judged(c.0, c.1)
+        assert (match came { .Ok(what) => what.clone(), .Err(u) => u.why.clone() }) == c.2
     }
+    let once = Task { name: "tests", program: "blood", args: [], env: [], proves: .Some(.Tests) }
+    assert (try once.judged(true, "ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0")) is .Ok(_)
+    let lint = Task { name: "lint", program: "blood", args: [], env: [] }
+    assert (try lint.judged(true, "a: advice lint[x] (a): b\nc: advice lint[y] (c): d\n")) == .Ok("no warnings, 2 pieces of advice") && (try lint.judged(true, "a: warning lint[x] (a): b")) == .Err(Uncounted { why: "1 warnings" })
 }
 
 /// Runs tasks one after another, and says at once how each went.
@@ -159,60 +94,99 @@ priv fn run_in_turn(tasks: Vec<Task>) -> bool needs { Outside } {
     true
 }
 
-/// `env` is this program's own environment, `outputs` the file GitHub reads a step's outputs from. The
-/// program is built and tried in the folder `at`, so that nothing can replace it on the way, and is put in
-/// `dist` once it has passed.
-pub fn prove(changed: bool, env: Vec<str>, outputs: str, at: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
+/// How much is tried.
+pub enum Size {
+    Quick
+    /// `old` is the whole path of an earlier version's `release.mjs`, or empty.
+    Whole { old: str, mistakes: Option<Share> }
+}
+
+/// What a pull request walks through, by its scenario's name: a release that goes live, `status` and `verify`.
+priv const WALK: str = "ship, status and verify"
+
+/// What is tried of a program that is built, in lanes that run at the same time.
+priv fn lanes_of(size: Size, me: str, program: str, blood_env: Vec<str>, env: Vec<str>) -> Vec<Vec<Task>> {
+    // Blood commands take turns, because they share a store. The trials run beside them.
+    let lanes: Vec<Vec<Task>> = [[
+        Task { name: "check", program: "blood", args: ["check"], env: blood_env.clone() }, Task { name: "lint", program: "blood", args: ["lint"], env: blood_env.clone() }
+        Task { name: "tests", program: "blood", args: ["test"], env: blood_env.clone(), proves: .Some(.Tests) }
+    ]]
+    match size {
+        .Quick => lanes.push([Task { name: "a short walk", program: me.clone(), args: ["check", "--only", WALK, program.clone()], env: env.clone() }]),
+        .Whole { old, .. } => {
+            for suite in [Suite.Scenarios, .Front, .Kills] {
+                let verb = match suite { .Scenarios => "check", .Front => "front", _ => "kill" }
+                lanes.push([Task { name: suite.name(), program: me.clone(), args: [verb, program.clone()], env: env.clone(), proves: .Some(suite) }])
+            }
+            if !old.is_empty() {
+                lanes.push([
+                    Task { name: "kills, carried on by the earlier version", program: me.clone(), args: ["kill", program.clone(), "--", "node", old.clone()], env: env.clone(), proves: .Some(.Kills) }
+                    Task { name: "kills, begun by the earlier version", program: me.clone(), args: ["kill", "node", old.clone(), "--", program.clone()], env: env.clone(), proves: .Some(.Kills) }
+                ])
+            }
+        },
+    }
+    lanes
+}
+
+priv fn all_of(lanes: Vec<Vec<Task>>) -> Vec<Task> {
+    let all: Vec<Task> = []
+    for lane in lanes { for t in lane { all.push(t.clone()) } }
+    all
+}
+
+test "a pull request runs all tests and one walk, and a whole proof every suite and both mixtures" {
+    let quick = all_of(lanes_of(.Quick, "me", "/p", [], []))
+    assert [std.text.join(t.args, " ") for t in quick] == ["check", "lint", "test", "check --only $WALK /p"]
+    let whole = all_of(lanes_of(.Whole { old: "/o", mistakes: .None }, "me", "/p", [], []))
+    assert [std.text.join(t.args, " ") for t in whole] == ["check", "lint", "test", "check /p", "front /p", "kill /p", "kill /p -- node /o", "kill node /o -- /p"]
+    // Only the checks may end without saying that they were whole.
+    assert [t.name.clone() for t in whole if t.proves is .None] == ["check", "lint"]
+}
+
+test "what a task fails at stops the ones after it" {
+    provide { std.sys.Host } {
+        let at = "/tmp/estate-release-turn-${std.enc.hex_str(std.sys.Random.bytes(8) ?? [])}"
+        let good = Task { name: "good", program: "/bin/sh", args: ["-c", "echo fine"], env: [] }
+        let bad = Task { name: "bad", program: "/bin/sh", args: ["-c", "exit 3"], env: [] }
+        let after = Task { name: "after", program: "/bin/sh", args: ["-c", "echo > $at"], env: [] }
+        assert !run_in_turn([good, bad, after.clone()]) && !std.sys.Fs.exists(at)?
+        assert run_in_turn([after]) && std.sys.Fs.exists(at)?
+        std.sys.Fs.remove_tree(at)?
+    }
+}
+
+/// `env` is this program's own environment. The program is built and tried in the folder `at`, so that nothing
+/// can replace it on the way, and is put in `dist` once it has passed.
+pub fn prove(size: Size, env: Vec<str>, at: str) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
     let from = std.sys.Clock.now()
-    std.sys.Fs.make_dir_all(PASSED)?
-    let files = all_files()?
+    let quick = size is .Quick
     let me = std.sys.Process.self_path()?
     let program = "${std.path.resolve(at)?}/release"
     std.sys.Fs.make_dir_all("dist")?
 
-    // Everything a proof needs is built once. A full proof builds what would be published.
-    let build = Task { name: "build", program: "blood", args: ["build", "release.main", if changed { "--dev" } else { "--release" }, "-o", program.clone()], env: env.clone() }
+    // Everything a proof needs is built once. A whole proof builds what would be published.
+    let build = Task { name: "build", program: "blood", args: ["build", "release.main", if quick { "--dev" } else { "--release" }, "-o", program.clone()], env: env.clone() }
     if !run_in_turn([build]) { return 1 }
-    let size = std.sys.Fs.read(program)?.len()
-    std.sys.Stdio.write_out("size    ${size / 1000} kB${if changed { ", before the optimised build" } else { "" }}\n")?
+    std.sys.Stdio.write_out("size    ${std.sys.Fs.read(program)?.len() / 1000} kB${if quick { ", before the optimised build" } else { "" }}\n")?
 
     let blood_env = env.clone()
-    if !changed { blood_env.push("BLOOD_NO_VERDICT_CACHE=1") }
+    // Blood remembers which tests have passed for exactly the code that they reach. Before a release nobody asks it.
+    if !quick { blood_env.push("BLOOD_NO_VERDICT_CACHE=1") }
     // The models are slow on a small or busy machine. The usual limit is for tests that hang.
     if !env.any({ v => v.starts_with("BLOOD_TEST_TIMEOUT_MS=") }) { blood_env.push("BLOOD_TEST_TIMEOUT_MS=240000") }
-    // Blood commands take turns, because they share a store. The trials run beside them.
-    let lanes: Vec<Vec<Task>> = [[for_blood("check", blood_env), for_blood("lint", blood_env)]]
-    let skipped: Vec<str> = []
-    for proof in [Proof.Models, .Scenarios, .Front, .Kills, .Action] {
-        let g = proof.ground()
-        let digest = g.digest(files)?
-        let suite: Suite = match proof {
-            .Models => .Models, .Scenarios => .Scenarios, .Front => .Front, .Kills => .Kills,
-            .Action => {
-                // Only GitHub can run it, so the workflow is told what to look for and tries it in `self-test`.
-                if !outputs.is_empty() { add_line(outputs, "action=${g.name}-$digest")? }
-                continue
-            },
-        }
-        if changed && std.sys.Fs.exists("$PASSED/${mark_of(suite, digest)}")? {
-            skipped.push(g.name.clone())
-            std.sys.Stdio.write_out("SKIPPED ${g.name}, which protects ${g.protects}: all of it passed before for exactly this code (${digest[0..12].clone()})\n")?
-            continue
-        }
-        match suite {
-            .Models => lanes[0].push(Task { name: "models", program: "blood", args: ["test", "--tag", "model"], env: blood_env.clone(), proves: .Some(.Models), digest }),
-            _ => {
-                let verb = match suite { .Scenarios => "check", .Front => "front", _ => "kill" }
-                lanes.push([Task { name: suite.name(), program: me.clone(), args: [verb, program.clone()], env: env.clone(), proves: .Some(suite), digest }])
-            },
-        }
-    }
-    lanes[0].push(Task { name: "tests", program: "blood", args: ["test", "--skip-tag", "model"], env: blood_env.clone(), proves: .Some(.Tests) })
+    let lanes = lanes_of(size, me, program, blood_env, env)
     let ok = !std.tasks.run_workers(lanes.len(), { i => run_in_turn(lanes[i]) }).contains(false)
+    if ok && size is .Whole { mistakes: .Some(part), .. } { ok = every_mistake(part, blood_env, at)? }
     if ok { put_down("dist/release", std.sys.Fs.read(program)?)? }
-    std.sys.Stdio.write_out("not tried here: the action, which only GitHub can run, and the other platforms\n")?
-    let earlier = if skipped.is_empty() { "" } else { ", with ${std.text.join(skipped, ", ")} from an earlier run on the same code" }
-    std.sys.Stdio.write_out("${if ok { "proved" } else { "NOT PROVED" }} in ${seconds_since(from)}$earlier\n")?
+    let left_out: Vec<str> = ["the other platforms"]
+    if size is .Whole { old, mistakes } {
+        left_out.push("the action, which only GitHub can run")
+        if old.is_empty() { left_out.push("a release that another version carries on (--old)") }
+        if mistakes is .None { left_out.push("the planted mistakes (--mistakes)") }
+    } else { left_out.push("every scenario but one, the front trials, the kills and the optimised build, which `trial prove` runs") }
+    std.sys.Stdio.write_out("not tried here: ${std.text.join(left_out, "; ")}\n")?
+    std.sys.Stdio.write_out("${if !ok { "NOT PROVED" } else if quick { "good enough to merge" } else { "proved" }} in ${seconds_since(from)}\n")?
     if ok { 0 } else { 1 }
 }
 
@@ -221,17 +195,4 @@ priv fn put_down(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.Io
     let file = std.sys.AtomicFile.create(path, 0o755)?
     file.write_all(bytes) catch { e => { std.sys.AtomicFile.abort(move file); fail e } }
     std.sys.AtomicFile.commit_durable(move file, .Stable)?
-}
-
-priv fn for_blood(verb: str, env: Vec<str>) -> Task { Task { name: verb.clone(), program: "blood", args: [verb.clone()], env: env.clone() } }
-
-test "a proof runs again when a file changes that it reads, and only a file that has no part in it is left out" {
-    // What each trial opens or drives, beside the program's own code.
-    for c in [
-        (Proof.Front, ["release/github.blood", "release/action.blood", "release/redact.blood", "trial/publish.blood", "trial/receipt.blood", "trial/limits.blood", "contract/spellings.jsonl", "contract/odd-names.json"])
-        (.Scenarios, ["release/session.blood", "release/redact.blood", "contract/scenarios.json", "contract/expected.jsonl", "contract/meant.jsonl", "trial/acme.blood", "keep/keep.blood", "package.lock"])
-        (.Kills, ["release/call.blood", "release/watch.blood", "keep/keep.blood", "contract/node-records.jsonl", "trial/acme.blood", "trial/kills.blood", "workspace.blood", "package.lock"])
-        (.Models, ["release/write.blood", "release/watch.blood", "release/write_model_tests.blood", "workspace.blood", "package.lock", "release/journey.blood", "release/record.blood", "release/permit/permit.blood"])
-        (.Action, ["action.yml", "release/action.blood", "release/github.blood", ".github/workflows/ci.yml", "trial/acme.blood", "trial/project.blood", "release/redact.blood", "keep/keep.blood"])
-    ] { for path in c.1 { assert "${c.0.ground().name} $path ${c.0.ground().counts(path)}" == "${c.0.ground().name} $path true" } }
 }
