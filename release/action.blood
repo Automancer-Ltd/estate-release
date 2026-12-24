@@ -47,7 +47,7 @@ priv const PAUSES: [i64; 6] = [0, 1, 2, 4, 8, 16]
 
 /// Whether a restored record is one this command can start from. The list can still show an
 /// earlier copy, saved while the release was moving, before the newest appears.
-priv fn is_wanted(command: str, r: Record) -> bool {
+pub fn is_wanted(command: str, r: Record) -> bool {
     match command {
         "verify" => r.state is .Live | .Held | .Verified,
         "resume" => r.settled() && !(r.state is .Live),
@@ -56,37 +56,106 @@ priv fn is_wanted(command: str, r: Record) -> bool {
     }
 }
 
-/// Puts the journal of an earlier run in place. False when none that fits appears in time.
-pub fn Inputs.restore(i: Inputs) -> bool needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    let token = std.sys.Env.var_non_empty("ESTATE_RELEASE_GH_TOKEN")
-    for pause in PAUSES {
-        std.sys.Clock.sleep(std.time.seconds(pause))
-        let .Some(files) = stored_journal(i.repository, i.run, i.release, token) else {
-            complain("release: no saved journal in run ${i.run} yet\n")
-            continue
-        }
-        let fits = true
-        for f in files {
-            let r = std.json.decode<Record>(f.1) catch { std.json.Bad { .. } => { fits = false; continue } }
-            // A handover inside one run has only one record it can mean. With no ID, every record must fit.
-            let meant = i.release is .None || i.release == .Some(r.id.clone())
-            if i.run != i.this_run && meant && !is_wanted(i.words[0], r) { fits = false }
-        }
-        if fits && i.put(files) { return true }
-        complain("release: the journal saved in run ${i.run} is not the latest yet\n")
-    }
-    false
+/// Whether a sound record of the release is in this journal already, at a point to start from.
+pub fn Inputs.is_here(i: Inputs) -> bool needs { std.sys.Fs } {
+    let .Some(id) = i.release else { return false }
+    let saved: Option<Option<Record>> = try { Journal.at(i.journal, false).read(id)? }
+    saved is .Some(.Some(r)) && is_wanted(i.words[0], r) && (try permit.place_of(r)) is .Ok(_)
 }
 
-priv fn Inputs.put(i: Inputs, files: Vec<(str, str)>) -> bool needs { std.sys.Fs } {
-    let done: Option<()> = try {
-        std.sys.Fs.make_dir_all(i.journal)?
-        for entry in std.sys.Fs.list(i.journal)? {
-            if entry.name.starts_with("rel_") && entry.name.ends_with(".json") { std.sys.Fs.remove("${i.journal}/${entry.name}")? }
+/// What came of looking for the journal that another job left.
+@derive(Eq, Show)
+pub enum Handover {
+    Taken
+    /// The run holds none that fits.
+    Missing { why: str }
+    /// Nobody can say whether it holds one.
+    Failed { why: str }
+    /// What it holds and what is here cannot both be true.
+    Contradicts { why: str }
+}
+
+/// Whether the command can be run after this. A record that is here already will do. Without one, a
+/// command of this very run may be the first, so a journal that is proven missing is no obstacle.
+pub fn Inputs.may_start(i: Inputs, came: Handover) -> bool needs { std.sys.Fs } {
+    came is .Taken || i.is_here() || (came is .Missing { .. } && i.release is .None && i.run == i.this_run)
+}
+
+/// Brings the journal of an earlier run into this one. What cannot change by waiting ends it at once.
+pub fn Inputs.restore(i: Inputs) -> Handover needs { Api, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let token = std.sys.Env.var_non_empty("ESTATE_RELEASE_GH_TOKEN")
+    let last = Handover.Missing { why: "" }
+    for pause in PAUSES {
+        std.sys.Clock.sleep(std.time.seconds(pause))
+        let may_pass = true
+        last = i.find(token) catch {
+            u => {
+                may_pass = u.may_pass()
+                .Failed(u.told("the journals of run ${i.run}"))
+            },
         }
-        for f in files { note("${i.journal}/${f.0}", f.1)? }
+        match last {
+            .Taken => return .Taken,
+            .Missing { why } | .Failed { why } | .Contradicts { why } => complain("release: $why\n"),
+        }
+        if !may_pass || last is .Contradicts { .. } { return last }
     }
-    done is .Some(_)
+    last
+}
+
+/// Looks once: the newest journal in which the release is, if it is one to start from.
+priv fn Inputs.find(i: Inputs, token: Option<str>) -> Handover needs { Api, std.sys.Fs } fails { Unfetched } {
+    let all = journals_of(i.repository, i.run, i.release, token)?
+    if all.is_empty() { return .Missing("run ${i.run} holds no journal${if i.release is .Some(id) { " of $id" } else { "" }} yet") }
+    for artifact in all {
+        let kept = journal_in(i.repository, artifact, token)?
+        let meant = [r.0.clone() for r in kept.records if i.release is .None || i.release == .Some(r.0.id.clone())]
+        // The oldest name says nothing of which release is inside.
+        if meant.is_empty() { continue }
+        // A handover inside one run has only one record it can mean.
+        if i.run != i.this_run && meant.any({ r => !is_wanted(i.words[0], r) }) { return .Missing("the journal of run ${i.run} is not the latest yet") }
+        let j = Journal.at(i.journal, false)
+        let done: Result<(), str> = j.take_in(kept)
+        return if done is .Err(why) { .Contradicts("the journal here and the one of run ${i.run} $why") } else { .Taken }
+    }
+    .Missing("no journal of run ${i.run} holds ${i.release ?? "a release"}")
+}
+
+/// Adds what another job kept to this journal. Nothing here is deleted, and nothing newer replaced:
+/// first everything is compared, then each file is written in one step.
+priv fn Journal.take_in(mut j: Journal, kept: Kept) -> Result<(), str> needs { std.sys.Fs } {
+    let done: Result<Result<(), str>, std.sys.IoError> = try {
+        j.create()?
+        let new: Vec<(Record, str)> = []
+        for r in kept.records {
+            let ours = j.read(r.0.id) catch { Unreadable { path } => return .Err("disagree: $path cannot be read"), _ => ? }
+            if ours is .Some(o) {
+                if o.seq == r.0.seq && std.json.encode(o) != std.json.encode(r.0) { return .Err("hold two different saves of ${o.id}") }
+                if o.seq >= r.0.seq { continue }
+            }
+            new.push(r.clone())
+        }
+        let orders: Vec<Writers> = []
+        for w in kept.writers {
+            let ours = j.writers(w.route) catch { Unreadable { path } => return .Err("disagree: $path cannot be read"), _ => ? }
+            if ours is .Some(o) {
+                if o.goes_on_to(w) { orders.push(w.clone()) } else if !w.goes_on_to(o) { return .Err("disagree about who wrote last on ${w.route}") }
+            } else { orders.push(w.clone()) }
+        }
+        // The order goes first: until its records are here, it only names releases that nobody knows.
+        for w in orders { note(j.writers_path(w.route), "${std.json.encode(w)}\n")? }
+        for r in new {
+            let route = r.0.route.clone()
+            let known = j.writers(route) catch { Unreadable { .. } => .None, _ => ? }
+            if known is .Some(w) && r.0.began() && !w.order.contains(r.0.id) && !w.strangers.contains(r.0.id) {
+                w.strangers.push(r.0.id.clone())
+                note(j.writers_path(route), "${std.json.encode(w)}\n")?
+            }
+            note("${j.dir}/${r.0.id}.json", r.1)?
+        }
+        .Ok(())
+    }
+    match done { .Ok(told) => told, .Err(e) => .Err("could not be put together: ${e.path}: ${e.kind}") }
 }
 
 /// The outputs of the action, one to a line. Nothing here is an input's own text: the command is

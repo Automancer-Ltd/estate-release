@@ -205,3 +205,41 @@ pub fn Record.settled(r: Record) -> bool {
         _ => false,
     }
 }
+
+/// What a rollback finds live.
+pub enum Outside {
+    /// Every service is where the release began.
+    Back { restored: Restored }
+    /// Each is either there or what this release deployed, which is what a deployment leaves that was
+    /// cut off half-way. One that is gone altogether is nobody's.
+    Ours
+    /// These are neither.
+    Foreign { services: Vec<(str, Service)> }
+}
+
+/// Compares what is live with what this release deployed and with where it began.
+pub fn Record.what_is_live(r: Record, live: Live) -> Outside {
+    let before = r.context.rollback_point.clone() ?? Live { services: Map.new() }
+    let foreign: Vec<(str, Service)> = []
+    let restored: Map<str, str> = Map.new()
+    for entry in live.services.entries() {
+        let now = entry.1.clone()
+        if before.services.lookup(entry.0) is .Some(old) && old.commit == now.commit {
+            restored.insert(entry.0.clone(), now.commit.clone())
+        } else if !r.deployed(entry.0, now) { foreign.push((entry.0.clone(), now)) }
+    }
+    if foreign.len() > 0 {
+        foreign.sort_by { a, b => a.0.cmp(b.0) }
+        return .Foreign { services: foreign }
+    }
+    if restored.len() == before.services.len() && live.services.len() == before.services.len() { .Back { restored: Restored { restored } } } else { .Ours }
+}
+
+/// Whether this release put `now` there. Until an upload is confirmed nobody knows its deployments, and
+/// only the commit can tell.
+priv fn Record.deployed(r: Record, name: str, now: Service) -> bool {
+    if r.context.live is .Some(seen) && seen.services.lookup(name) is .Some(s) && s.commit == now.commit && s.deployment == now.deployment { return true }
+    if now.commit != r.commit { return false }
+    let .Some(up) = r.context.upload else { return true }
+    up.deployments.lookup(name) == .Some(now.deployment.clone())
+}

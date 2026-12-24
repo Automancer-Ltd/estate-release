@@ -9,23 +9,40 @@ pub service Keep default keep.Live {
     /// Names the running system and the processes this program can see: programs that read the
     /// same name can see each other's. Empty when the system will not say.
     fn here() -> str;
-    /// From now on, orphans of this process's children become its own children (Linux).
-    fn adopt_orphans();
+    /// From now on, orphans of this process's children become its own children (Linux). Answers
+    /// whether that is so: if not, nobody can account for them later.
+    fn adopt_orphans() -> bool;
     /// Keeps every file that this program was started with from its own children. The caller may
     /// have left anything open, and a step has no business with it.
     fn keep_files_back() {}
     /// Whether the children started next inherit `fd`.
     fn share(fd: i32, with_children: bool);
-    /// Every other process that carries the call's mark or has its lock file open.
-    fn survivors(call: str, lock: str) -> Vec<u32>;
-    /// Ends those, and every descendant of this process. True when it is certain that nothing the
-    /// call started is left, which only Linux can say, and only to the process that adopted them.
-    fn end_all(call: str, lock: str) -> bool;
+    /// Every other process that carries the call's mark or has its lock file open. Processes of
+    /// other users cannot be looked into, and are not counted.
+    fn survivors(call: str, lock: str) -> Vec<u32> fails { Unseen };
+    /// Ends those, and every descendant of this process.
+    fn end_all(call: str, lock: str) -> Cleared;
     /// Holds the address the Node version locks a route by, until the descriptor is closed.
     /// `None` when another program has it. Linux only.
     fn node_lock(key: str) -> Option<std.os.Fd> from {};
     /// Replaces this program with another. Returns only if that fails.
     fn become(path: str, args: Vec<str>, env: Vec<str>);
+}
+
+/// The system would not say which processes there are.
+@derive(Copy)
+pub struct Unseen {}
+
+/// What is left of a call after everything found of it was ended.
+@derive(Copy, Eq, Show)
+pub enum Cleared {
+    /// Nothing, and that is certain. Only Linux can say so, and only to the process that adopted
+    /// the orphans.
+    All
+    /// Something that would not end.
+    SomeLeft
+    /// Nothing was found, but something may have hidden, or the system would not say.
+    CannotTell
 }
 
 pub extern service C {
@@ -50,10 +67,12 @@ pub layer Live: Keep needs { std.sys.Fs, std.sys.Process, std.sys.Clock, C, std.
             let space = std.sys.Fs.read_link("/proc/self/ns/pid") ?? ""
             return if boot.is_empty() || space.is_empty() { "" } else { "${boot.trim()}/$space" }
         }
-        ask("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]).trim()
+        (ask("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], 0) ?? "").trim()
     }
-    fn adopt_orphans() {
-        if std.os.target() is .Linux { let _ = C.prctl(PR_SET_CHILD_SUBREAPER, 1u64) ?? 0 }
+    fn adopt_orphans() -> bool {
+        if !(std.os.target() is .Linux) { return false }
+        let done: Result<i32, std.os.Errno> = try C.prctl(PR_SET_CHILD_SUBREAPER, 1u64)
+        done is .Ok(0)
     }
     fn keep_files_back() {
         for entry in std.sys.Fs.list("/dev/fd") ?? [] {
@@ -65,16 +84,16 @@ pub layer Live: Keep needs { std.sys.Fs, std.sys.Process, std.sys.Clock, C, std.
         let flags = if with_children { 0 } else { std.os.FD_CLOEXEC }
         let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, flags) ?? 0
     }
-    fn survivors(call: str, lock: str) -> Vec<u32> { find(call, lock) }
-    fn end_all(call: str, lock: str) -> bool {
+    fn survivors(call: str, lock: str) -> Vec<u32> fails { Unseen } { find(call, lock)? }
+    fn end_all(call: str, lock: str) -> Cleared {
         for _ in 0..100 {
-            let left = find(call, lock)
-            for pid in family(std.sys.Process.pid()) { if !left.contains(pid) { left.push(pid) } }
-            if left.is_empty() { return std.os.target() is .Linux }
+            let left = find(call, lock) catch { Unseen {} => return .CannotTell }
+            for pid in family(std.sys.Process.pid()) catch { Unseen {} => return .CannotTell } { if !left.contains(pid) { left.push(pid) } }
+            if left.is_empty() { return if std.os.target() is .Linux { .All } else { .CannotTell } }
             for pid in left { let _ = C.kill(pid.to_i32(), SIGKILL) }
             std.sys.Clock.sleep(std.time.millis(20))
         }
-        false
+        .SomeLeft
     }
     fn node_lock(key: str) -> Option<std.os.Fd> {
         let name = "estate-release-${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(key)))}"
@@ -101,28 +120,33 @@ priv fn abstract_socket(name: str) -> std.os.Fd needs { C, std.os.Libc } fails {
     fd
 }
 
-/// What a system tool prints, or nothing if it cannot run.
-priv fn ask(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+/// What a system tool prints. `lsof` ends with 1 when it finds nothing.
+priv fn ask(program: str, args: Vec<str>, nothing: u8) -> str needs { std.sys.Process } fails { Unseen } {
     let command = std.sys.command(program)
     for a in args { std.sys.arg(mut command, a) }
     std.sys.timeout(mut command, 5_000_000_000)
-    let out = std.sys.run_bytes(command, 64_000_000) catch { std.sys.IoError { .. } => return "" }
+    let out = std.sys.run_bytes(command, 64_000_000) catch { std.sys.IoError { .. } => fail Unseen {} }
+    if out.timed_out || !(out.status is .Code { code } && (code == 0 || (code == nothing && out.stdout.is_empty()))) { fail Unseen {} }
     std.text.from_utf8_lossy(out.stdout)
 }
 
-priv fn find(call: str, lock: str) -> Vec<u32> needs { std.sys.Fs, std.sys.Process } {
+priv fn find(call: str, lock: str) -> Vec<u32> needs { std.sys.Fs, std.sys.Process } fails { Unseen } {
     let me = std.sys.Process.pid()
     let found: Vec<u32> = []
     if std.os.target() is .Linux {
-        for pid in pids() { if pid != me && (marked(pid, "$MARK=$call") || opened(pid, lock)) { found.push(pid) } }
+        for pid in pids()? { if pid != me && (marked(pid, "$MARK=$call")? || opened(pid, lock)?) { found.push(pid) } }
         return found
     }
-    let processes = ask("/bin/ps", ["-axwwE", "-o", "pid=,command="])
+    let processes = ask("/bin/ps", ["-axwwE", "-o", "pid=,command="], 0)?
+    // This very program is among them, or the list is not one.
+    if !processes.lines().any({ line => line.trim().split(" ")[0] == "$me" }) { fail Unseen {} }
     for line in processes.lines() {
         if line.contains("$MARK=$call") { note(mut found, line.trim().split(" ")[0], me) }
     }
-    let holders = ask("/usr/sbin/lsof", ["-t", "--", lock.clone()])
-    for line in holders.lines() { note(mut found, line, me) }
+    if std.sys.Fs.exists(lock) ?? true {
+        let holders = ask("/usr/sbin/lsof", ["-t", "--", lock.clone()], 1)?
+        for line in holders.lines() { note(mut found, line, me) }
+    }
     found
 }
 
@@ -131,32 +155,36 @@ priv fn note(mut found: Vec<u32>, text: str, me: u32) {
     if pid != 0 && pid != me && !found.contains(pid) { found.push(pid) }
 }
 
-priv fn pids() -> Vec<u32> needs { std.sys.Fs } {
+priv fn pids() -> Vec<u32> needs { std.sys.Fs } fails { Unseen } {
     let all: Vec<u32> = []
-    for entry in std.sys.Fs.list("/proc") ?? [] {
+    for entry in std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => fail Unseen {} } {
         let pid = std.num.parse_u64(entry.name) ?? 0
         if pid != 0 { all.push(pid.to_u32()) }
     }
+    if all.is_empty() { fail Unseen {} }
     all
 }
 
-priv fn marked(pid: u32, mark: str) -> bool needs { std.sys.Fs } {
-    let environment = std.sys.Fs.read("/proc/$pid/environ") ?? []
+/// Whether a process that could not be read is none of ours: it has ended, or it is somebody else's.
+priv fn is_no_concern(e: std.sys.IoError) -> bool { e.kind is .NotFound | .Denied || e.kind == .Other(std.os.ESRCH) }
+
+priv fn marked(pid: u32, mark: str) -> bool needs { std.sys.Fs } fails { Unseen } {
+    let environment = std.sys.Fs.read("/proc/$pid/environ") catch { e => { if is_no_concern(e) { return false }; fail Unseen {} } }
     std.text.from_utf8_lossy(environment).split("\0").contains(mark)
 }
 
-priv fn opened(pid: u32, path: str) -> bool needs { std.sys.Fs } {
-    for fd in std.sys.Fs.list("/proc/$pid/fd") ?? [] {
-        if (std.sys.Fs.read_link("/proc/$pid/fd/${fd.name}") ?? "") == path { return true }
-    }
+priv fn opened(pid: u32, path: str) -> bool needs { std.sys.Fs } fails { Unseen } {
+    let files = std.sys.Fs.list("/proc/$pid/fd") catch { e => { if is_no_concern(e) { return false }; fail Unseen {} } }
+    // One that was closed meanwhile is no longer open.
+    for fd in files { if (std.sys.Fs.read_link("/proc/$pid/fd/${fd.name}") ?? "") == path { return true } }
     false
 }
 
 /// The living children of `parent`, and theirs.
-priv fn family(parent: u32) -> Vec<u32> needs { std.sys.Fs } {
+priv fn family(parent: u32) -> Vec<u32> needs { std.sys.Fs } fails { Unseen } {
     if !(std.os.target() is .Linux) { return [] }
     let parents: Vec<(u32, u32)> = []
-    for pid in pids() {
+    for pid in pids()? {
         let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
         if parent_in(stat) is .Some(up) { parents.push((pid, up)) }
     }

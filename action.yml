@@ -96,7 +96,9 @@ runs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ steps.release.outputs.artifact }}
-        path: ${{ steps.release.outputs.journal }}/rel_*.json
+        path: |
+          ${{ steps.release.outputs.journal }}/rel_*.json
+          ${{ steps.release.outputs.journal }}/writers-*.json
         if-no-files-found: ignore
         overwrite: true
         include-hidden-files: true
@@ -109,7 +111,9 @@ runs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ steps.release.outputs.artifact }}
-        path: ${{ steps.release.outputs.journal }}/rel_*.json
+        path: |
+          ${{ steps.release.outputs.journal }}/rel_*.json
+          ${{ steps.release.outputs.journal }}/writers-*.json
         if-no-files-found: ignore
         overwrite: true
         include-hidden-files: true

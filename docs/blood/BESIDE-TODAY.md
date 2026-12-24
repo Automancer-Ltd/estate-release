@@ -1,0 +1,113 @@
+# Beside today's version
+
+Everything that a person, a project or a workflow can use or see in v1.3.10, taken from its source: `src/cli.ts`,
+`contract.ts`, `steps.ts`, `store.ts`, `launcher/release`, `action.yml`, `scripts/` and the workflows. "Same" means that
+the scenarios in [contract/](../../contract/) compare it. **Poorer** marks what still has to be mended before this version
+may replace that one.
+
+## Commands and options
+
+| v1.3.10 | 1.4.0 | |
+|---|---|---|
+| `plan`, `rehearse`, `status`, `supersede ID` | Same | Same |
+| `ship` | Same. The approval is read once more right before the first write | Better |
+| `resume ID` | Same. Before the first write it also rehearses again if the system, the checkout or a step's file has changed | Better |
+| `verify ID` | Same. A failed check no longer takes away a version that somebody else made live | Better |
+| `rollback [ID]` | Same. It looks at what is live first, and holds if that is not this release's | Better |
+| None | `rollback ID --take-away DEPLOYMENT`: replaces somebody else's version, by name | Better |
+| `--env NAME`, `--route`, `--wait SECONDS`, `--instruction-ref`, `--instruction-at`, `--detach` | Same | Same |
+| `--wait` with a number too large for the clock | Crashes without a result | **Poorer** |
+| None: refused as `invalid-arguments` | `--help`, `--version` | Better |
+
+## Results
+
+| v1.3.10 | 1.4.0 | |
+|---|---|---|
+| One line of JSON with its 19 fields, in their order | Same | Same |
+| Exit codes 0, 1, 2, 3, 4, 5, 10, 75 | Same | Same |
+| 38 state names | Same | Same |
+| Reasons of a refusal, a stop or a crash | Same, but for the lines below | Same |
+| `release-order-unknown` when two releases cannot be ordered: a failed `verify` holds | Same, and it is far rarer, because this version keeps the order in a file. A `rollback` of the release that is live still works | Better |
+| `previous-write-not-cleared`: a person has to remove a file | Only for a release that v1.3.8 to v1.3.10 began. Otherwise `STEP-still-running`, and the wait ends by itself | Better |
+| `required-tools-missing`: `timeout` or `sha256sum` is not there | Never: neither is needed | Better |
+| `node-24-required` | Only for a pin before 1.4.0 | Better |
+| None | `live-version-not-ours`, `release-record-inconsistent`, `unsupported-platform` | Better |
+| `next` | Same. For the new reasons it says what to check and what to run | Same |
+
+## What goes to stderr
+
+| v1.3.10 | 1.4.0 | |
+|---|---|---|
+| `RELEASE_RECORD_JSON=` for each save on GitHub | Same | Same |
+| What a step writes, without listed values | Same | Same |
+| A listed value in any JSON spelling is hidden, in a step's answer and on stderr | Only the usual spellings | **Poorer** |
+| Which variable was removed from a step's answer | Same | Same |
+| That a `detach` hook did not start the child | Same | Same |
+| That the machine's launcher is outdated | Same | Same |
+| Nothing when a version or a journal cannot be had | Which thing GitHub did not give, and why, without its address | Better |
+
+## `deploy.json`
+
+| v1.3.10 | 1.4.0 | |
+|---|---|---|
+| `project`, `environment`, `release`, `environments` | Same | Same |
+| `machine`, `route`, `runs_in`, `verify_minutes`, `rehearsal_max_age_seconds`, `notify`, `detach`, `step_timeout_seconds`, `step_wait_seconds`, `write_settle_ms`, `write_attempt_limit`, `retry_delay_ms`, `pass_env`, `pass_env_prefixes`, `steps` | Same names, limits and defaults | Same |
+
+## Steps and hooks
+
+| v1.3.10 | 1.4.0 | |
+|---|---|---|
+| `read`, `check`, `do`; one JSON object in, one line out; 64 KiB; exits 0, 10, 75 and others | Same | Same |
+| A step that does not read its input can hold the command past its time limit | The same fault | Same |
+| The variables a step sees | Same, and `do` sees `ESTATE_RELEASE_CALL` instead of `ESTATE_RELEASE_OWNER` and `LC_CTYPE` | Same |
+| Files that the caller had open do not reach a step | Same | Same |
+| `notify`: once for each stop, with `event`, `resume`, `log`, `origin`, `command` | Same | Same |
+| `detach`: starts the child somewhere that lasts | Same | Same |
+
+## Environment
+
+| v1.3.10 | 1.4.0 | |
+|---|---|---|
+| `RELEASE_JOURNAL_DIR`, `RELEASE_MACHINE_REF`, `GITHUB_ACTIONS` | Same | Same |
+| `ESTATE_RELEASE_GH_TOKEN`, `GH_TOKEN` for `gh` | Same | Same |
+| `ESTATE_RELEASE_TEST_ASSETS`: a folder instead of GitHub, for the launcher's own test | Not needed: the tests have a made-up GitHub inside | Same |
+| `ESTATE_RELEASE_LAUNCHER`, `_CHILD_LOG`, `_CHILD_ACK`: between its own processes | Same | Same |
+
+## Files
+
+| v1.3.10 | 1.4.0 | |
+|---|---|---|
+| `ID.json`, private, replaced whole, numbered | Same, with a few more optional fields | Same |
+| `ID.run.log`, `ID.verify.log` | Same | Same |
+| `.ID.writing` while a write may run | Hidden files for each call, which nobody has to remove | Better |
+| `writeSeq` in the record | Same, and `writers-….json` with the order of a route | Better |
+| `~/.cache/estate-release/TAG/` with a checked copy | Same place, and it is checked against its hash each time | Same |
+
+## On a machine
+
+| v1.3.10 | 1.4.0 | |
+|---|---|---|
+| Needs Node 24, Bash, `timeout`, `sha256sum`, `git`, `gh` | `gh` for the first run of a version. `git` only for repositories that `pkg/git` cannot read | Better |
+| Linux | Linux on x86-64 and arm64, macOS on Apple silicon | Better |
+| A pin of `v1`, a number or a commit | Same | Same |
+| Python 3, to see what a killed write left running | Not needed | Better |
+
+## The GitHub action
+
+| v1.3.10 | 1.4.0 | |
+|---|---|---|
+| Its nine inputs | Same | Same |
+| Outputs `json`, `exit-code` | Same | Same |
+| Restores the newest record of a run: `live` for `verify`, `failed` for `resume` and `rollback` | Any state that the command can start from. It never deletes or replaces a newer record that is already there, and says why it found none | Better |
+| Uploads the journal under a name of its own, and tries again | Same, with the order of writers | Same |
+| The runner's own `gh` reads the journal with the token | The runner's own `curl` does. The token is not in the list of processes and does not go to another host | Same |
+| Rights: `contents: read`, and `actions: read` to restore | Same | Same |
+
+## For maintainers
+
+| v1.3.10 | 1.4.0 | |
+|---|---|---|
+| `node scripts/publish.ts SHA [--wait SECONDS]`, exits 0, 1, 75 | `trial publish SHA [--wait SECONDS]`, the same exits | Same |
+| A retry does not move `v1` again after a rollback | It can, if the answer to the move was lost | **Poorer** |
+| `candidate=SHA`: the action against a made-up project | On three platforms, with 115 scenarios and 65 kills, and the action across two jobs. `action_only=true` tries just the action | Better |
+| `published=REF`, `expected=SHA` | Same inputs, but if the pin is the version just built, it tries that build and not the published file | **Poorer** |

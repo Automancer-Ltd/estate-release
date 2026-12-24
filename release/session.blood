@@ -205,7 +205,7 @@ priv fn new_id() -> str needs { std.sys.Random } fails { std.sys.IoError } {
     "rel_${hex[0..8].clone()}-${hex[8..12].clone()}-${hex[12..16].clone()}-${hex[16..20].clone()}-${hex[20..32].clone()}"
 }
 
-priv fn Session.plan(mut s: Session, p: Project, next: str) -> Answered needs { Working } fails { Busy, Unreadable, std.sys.IoError, Refusal } {
+priv fn Session.plan(mut s: Session, p: Project, next: str) -> Answered needs { Working } fails { std.sys.IoError } {
     let r = s.fresh(p, .Plan)?
     s.site(p, next).plan(mut r)
     let planned = r.state is .Doing { phase: .ReadingRehearsalLive }
@@ -265,9 +265,13 @@ priv fn Session.under_lock(mut s: Session, command: Command, saved: Option<Recor
     let current: Option<Record> = if saved is .Some(r) { s.journal.read(r.id)? } else { .None }
     if s.worker is .Some(w) && !(current is .Some(r) && r.seq == w.seq) { fail Busy {} }
     let route = s.journal.route(p.config.route)?
-    let writer = latest_writer(route)
+    let last = s.journal.last_writer(p.config.route, route)?
+    let writer: Option<Record> = .None
+    if last is .Release { id } { for r in route { if r.id == id { writer = .Some(r.clone()) } } }
+    let unclear = last is .Unclear
     match command {
-        .Supersede { .. } => return s.supersede(current ?? fail no_config(), p, writer)?,
+        .Supersede { .. } => return s.supersede(current ?? fail no_config(), p, writer, unclear)?,
+        // With the order unclear a new release is the way out. It waits for every earlier write as well.
         .Ship { .. } => if writer is .Some(w) && w.interrupted() {
             s.latest = .Some(w.clone())
             fail Refusal.new("resume-interrupted-release", "release resume ${w.id}")
@@ -276,7 +280,7 @@ priv fn Session.under_lock(mut s: Session, command: Command, saved: Option<Recor
     }
     let r = match command {
         .Ship { .. } | .Rehearse => s.begin(command, current, route, p)?,
-        _ => s.continue_with(command, current, writer, p)?,
+        _ => s.continue_with(command, current, writer, unclear, p)?,
     }
     if command.detaches() && s.worker is .None { return }
     s.latest = .Some(r.clone())
@@ -293,7 +297,9 @@ priv fn Session.under_lock(mut s: Session, command: Command, saved: Option<Recor
         .Resume { .. } => if r.context.goal is .Rehearse { .Rehearsed } else { .Live },
         _ => .Settled,
     }
-    s.site(p, "release resume ${r.id}").drive(taken, mut r, goal)?
+    let site = s.site(p, "release resume ${r.id}")
+    if command is .Rollback { take_away, .. } { site.take_away = take_away.clone() }
+    site.drive(taken, mut r, goal)?
     s.latest = .Some(r.clone())
     if !(r.state is .Doing { phase: .Verifying }) { s.tell(p.config, s.show(.None)) }
 }
@@ -358,16 +364,25 @@ priv fn Session.assert_same(s: Session, r: Record, p: Project, any_commit: bool)
     if !any_commit && r.commit != p.commit { fail Refusal { reason: "release-commit-mismatch", next: "git switch --detach ${r.commit}" } }
 }
 
+/// Two releases of this route may each be the last that wrote. A new one settles it.
+priv fn unclear_order() -> Refusal { Refusal.new("release-order-unknown", "release ship") }
+
 /// Moves a saved release to where `resume`, `rollback` or `verify` starts.
-priv fn Session.continue_with(mut s: Session, command: Command, current: Option<Record>, writer: Option<Record>, p: Project) -> Record
+priv fn Session.continue_with(mut s: Session, command: Command, current: Option<Record>, writer: Option<Record>, unclear: bool, p: Project) -> Record
     needs { Working } fails { Refusal, Busy, Unreadable, std.sys.IoError } {
     let chosen: Option<Record> = if command.id() is .Some(_) || s.worker is .Some(_) { current } else { writer }
+    if chosen is .None && unclear { fail unclear_order() }
     let r = chosen.clone() ?? fail Refusal.new("release-not-found", "release status")
     s.latest = .Some(r.clone())
     if r.context.superseded_by is .Some(_) { fail Refusal.new("release-superseded", "release status") }
     s.assert_same(r, p, false)?
     let other: Option<Record> = if writer is .Some(w) && w.id != r.id { .Some(w.clone()) } else { .None }
-    if r.context.write_started_at is .Some(_) && (other is .Some(_)) { fail Refusal.new("release-superseded", "release status") }
+    // A person may still name a release that went live. What is live now settles whether it is the
+    // last: the rollback looks right before it writes, and leaves alone what is not its own.
+    // Verifying it writes nothing, and does not go back by itself.
+    let named = command is .Rollback { id: .Some(_), .. } | .Verify { .. } && r.context.live is .Some(_)
+    if r.began() && unclear && !named { fail unclear_order() }
+    if r.began() && other is .Some(_) { fail Refusal.new("release-superseded", "release status") }
     if other is .Some(w) && w.interrupted() && r.context.goal is .Ship { fail Refusal { reason: "resume-interrupted-release", next: "release resume ${w.id}" } }
 
     let place = s.site(p, "").place(r)?
@@ -389,7 +404,7 @@ priv fn Session.continue_with(mut s: Session, command: Command, current: Option<
 }
 
 /// Frees the route from a failed write that newer live code has overtaken.
-priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<Record>)
+priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<Record>, unclear: bool)
     needs { Working } fails { Refusal, Busy, StillRunning, Unreadable, std.sys.IoError } {
     s.latest = .Some(r.clone())
     // The checkout has moved on to the newer commit; that is the point.
@@ -398,6 +413,7 @@ priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<
     let here = "release status ${r.id}"
     let conclusive = r.state is .Failed && r.context.failure is .Some(f) && f.kind is .Failed && r.interrupted()
     if !conclusive { fail Refusal.new("not-a-conclusive-write-failure", here) }
+    if unclear { fail unclear_order() }
     if !(writer is .Some(w) && w.id == r.id) { fail Refusal.new("not-the-latest-writer", "release status") }
     let site = s.site(p, here)
     // Freeing the route lets another release write, so every call on it must be clear first. None can
@@ -427,7 +443,7 @@ priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<
 /// Checks the release after it went live. This holds no route, so it never delays a newer
 /// release; a measured failure takes the route to roll back, if this release still owns it.
 pub fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Working } fails { Busy, Unreadable, std.sys.IoError, Refusal } {
-    let lock = s.journal.hold(s.journal.verify_key(verifying.id))?
+    let lock = s.journal.hold(verify_lock(verifying.id))?
     defer Held.release(move lock)
     if !(s.journal.read(verifying.id)? is .Some(r) && r.seq == verifying.seq) { fail Busy {} }
     let r = verifying.clone()
@@ -440,11 +456,12 @@ pub fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Wor
     let held: Option<(str, str)> = .None
     if move permit.Route.take(s.journal, p.config.route)? is .Some(route) {
         defer permit.Route.release(move route)
-        if latest_writer(s.journal.route(p.config.route)?) is .Some(w) && w.id == r.id {
+        let last = s.journal.last_writer(p.config.route, s.journal.route(p.config.route)?)?
+        if last is .Release { id } && id == r.id {
             s.save(r)?
             s.site(p, "release resume ${r.id}").drive(route, mut r, .Settled)?
             s.latest = .Some(r.clone())
-        } else { held = .Some(("release-superseded", "release status")) }
+        } else { held = .Some(if last is .Unclear { ("release-order-unknown", "release rollback ${r.id}") } else { ("release-superseded", "release status") }) }
     } else { held = .Some(("route-busy", "release verify ${r.id}")) }
     if held is .Some(why) {
         let stays = verifying.clone()

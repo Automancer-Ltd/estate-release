@@ -205,6 +205,8 @@ pub struct Context {
     pub instruction_at: Option<str> = .None
     @std.Json(omit_empty: true) pub admitted_at: Option<Moment> = .None
     @std.Json(omit_empty: true) pub write_started_at: Option<Moment> = .None
+    /// The number of this writer on its route: see [[Journal.make_last]].
+    @std.Json(omit_empty: true) pub write_seq: Option<u64> = .None
     pub admission: Option<str> = .None
     @std.Json(omit_empty: true) pub artifact: Option<Artifact> = .None
     @std.Json(omit_empty: true) pub plan: Option<Plan> = .None

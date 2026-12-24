@@ -77,7 +77,7 @@ fn check(program: Vec<str>, m: Machine, only: str) -> u8 needs { Outside, std.ta
     let expected: Map<str, str> = Map.new()
     for line in std.sys.Fs.read_text(EXPECTED)?.lines() { if !line.is_empty() { expected.insert(text_of(line, "scenario"), line.clone()) } }
     // `node` is an earlier version, which has nothing of its own to mean.
-    let ours = !program[0].ends_with("node") && m.pin is .None
+    let ours = is_ours(program, m)
     if ours { for line in std.sys.Fs.read_text("contract/meant.jsonl")?.lines() { if !line.is_empty() { expected.insert(text_of(line, "scenario"), line.clone()) } } }
     let wrong: u64 = 0
     let answers = play_all(program, m, only)?

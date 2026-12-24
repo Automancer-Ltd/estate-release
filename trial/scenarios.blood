@@ -64,6 +64,7 @@ fn Scenario.act_out(s: Scenario, m: Machine, at: u64, program: Vec<str>) -> str 
     let calls: Vec<str> = []
     // Polling depends on the clock, so a run of the same call counts as one.
     for l in p.lines("calls.jsonl") { push_new(mut calls, names.tidy(l)) }
+    if is_ours(program, m) { calls = without_new_looks(calls) }
     let moves: Vec<str> = []
     for l in p.lines("stderr.log") {
         if l.starts_with("RELEASE_RECORD_JSON=") { push_new(mut moves, "\"${text_of(l[20..l.len()].clone(), "state")}\"") }
@@ -71,6 +72,43 @@ fn Scenario.act_out(s: Scenario, m: Machine, at: u64, program: Vec<str>) -> str 
     let notices = [names.tidy(l) for l in p.lines("notices.jsonl")]
     let launched = p.lines("launched.log").len()
     "{\"scenario\":\"${s.name}\",\"answers\":[${std.text.join(answers, ",")}],\"records\":[${std.text.join(records, ",")}],\"calls\":[${std.text.join(calls, ",")}],\"moves\":[${std.text.join(moves, ",")}],\"notices\":[${std.text.join(notices, ",")}],\"launched\":$launched,\"private\":${p.is_private()},\"leaks\":${p.leaks()}}"
+}
+
+/// Whether the program is this version, and not an earlier one that Node runs.
+fn is_ours(program: Vec<str>, m: Machine) -> bool { !program.is_empty() && !program[0].ends_with("node") && m.pin is .None }
+
+/// Takes out the calls that no earlier version makes. The plan is read once more right before the
+/// first write of a release, because it carries the approval. Where it is missing, or anywhere else,
+/// the line says so, and the scenario fails.
+fn without_new_looks(calls: Vec<str>) -> Vec<str> {
+    let rest: Vec<str> = []
+    // A rollback looks at what is live right before its write, because somebody else may have deployed.
+    let looked = false
+    // Set once a release has looked at what is live, until it writes.
+    let due = false
+    for i in 0..calls.len() {
+        let step = text_of(calls[i], "step")
+        let mode = text_of(calls[i], "mode")
+        let state = text_of(calls[i], "state")
+        let writes = mode == "do" && (step == "migrate" || step == "upload")
+        if state == "preparingLive" { due = true }
+        if step == "plan" && (state == "migrating" || state == "uploading") {
+            let next = if i + 1 < calls.len() { text_of(calls[i + 1], "mode") } else { "" }
+            if !due || next != "do" { rest.push("\"an approval that no first write follows\"") }
+            continue
+        }
+        if step == "read_live" && state == "rollingBack" { looked = true; continue }
+        if step == "rollback" && mode == "do" {
+            if !looked { rest.push("\"a rollback that did not look\"") }
+            looked = false
+        }
+        if writes && due {
+            if i == 0 || text_of(calls[i - 1], "step") != "plan" { rest.push("\"a first write without an approval\"") }
+            due = false
+        }
+        rest.push(calls[i].clone())
+    }
+    rest
 }
 
 fn push_new(mut list: Vec<str>, move item: str) { if list.is_empty() || list[list.len() - 1] != item { list.push(item) } }
@@ -108,7 +146,7 @@ fn Project.wait_for_state(p: Project, state: str) needs { Outside } {
 struct Names { ids: Vec<str>, commits: Vec<str>, dir: str, host: str }
 
 /// Kept by 1.4.0 and dropped by the Node version, or different every time.
-const LEFT_OUT: [str; 9] = ["seq", "machineVersion", "rehearsedOn", "on", "until", "ended", "timingsMs", "files", "tag"]
+const LEFT_OUT: [str; 10] = ["seq", "writeSeq", "machineVersion", "rehearsedOn", "on", "until", "ended", "timingsMs", "files", "tag"]
 
 fn Names.tidy(n: Names, line: str) -> str {
     let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => return std.json.encode("not JSON: $line") }

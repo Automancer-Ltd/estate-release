@@ -14,7 +14,7 @@ Status: built, as version 1.4.0, and not yet published. The Node version is gone
    function through every order of kills, power cuts, failed saves, lost replies and late requests.
 3. **Survive a cut at every disk operation**, tested on a simulated disk, not assumed.
 4. **Run on a Mac and on Arm Linux**, and lock the route across containers that share a journal.
-5. **Start at once and need nothing installed**: one file of 3 to 4 MB instead of Node 24 and a script. `status` answers in
+5. **Start at once and need nothing installed**: one file instead of Node 24 and a script. `status` answers in
    about 2 ms instead of 100.
 6. **Test in seconds.** Waits run on simulated time, so CI no longer sleeps for two minutes.
 
@@ -32,11 +32,16 @@ means depends on what this machine can know:
 | What is known of the earlier `do` | When it is clear |
 |---|---|
 | **Ended**: its keeper saved how it ended, or it is proved never to have started | The settle time after it ended. At once, if its own step was confirmed by `check` |
-| **Running**: its lock is held, or something it started is still there, whichever version started it | Not yet. Past its time limit, the release ends it |
+| **Running**: its lock is held, by whoever and seen from any container, or something it started is still there, whichever version started it | Not yet. Past its time limit, the release ends it |
 | **Unknown**: anything else | The settle time after its time limit, or after a release first looked at it, whichever is later |
 
 "Ended" is proof that nothing the step started is left, if the step failed. If the step answered with exit 0, its
 helpers are left alone and its answer is believed.
+
+**Not knowing is not an end.** Only a missing file means that nothing was written about a call. A word or a marker that is
+there and cannot be read stops the command, and names the file. A search for processes that fails counts as Unknown, and
+is never saved as an end. After a step that failed, its keeper vouches for the end only if it had taken over the orphans,
+and then found and ended all of them.
 
 ### Exceptions, by name
 
@@ -47,6 +52,7 @@ helpers are left alone and its answer is believed.
 - the call was made by the **Node version**, unless v1.3.8 left word of it: see below;
 - on **macOS, a step was killed or ran out of time**. Only Linux hands a step's orphans to its keeper, so only there can
   the keeper say that nothing is left;
+- the **system would not say** which processes there are;
 - the **keeper itself was killed**. What it started is looked for by its lock and its mark, and while any of it is
   found the call is Running. Finding nothing is not proof: a worker can drop both, and macOS does not show the marks
   of Apple's own programs.
@@ -54,6 +60,8 @@ helpers are left alone and its answer is believed.
 v1.3.8 keeps a file, `.ID.writing`, until nothing of its `do` is left, and only its supervisor or a person may remove it.
 While it is there the call is Running. After the time limit the command refuses with `previous-write-not-cleared`, as
 v1.3.8 does, and names the file. If the file says that the step answered, only a helper is left, and that is no write.
+
+A process of another user cannot be looked into, so it is not seen.
 
 No rule here helps with:
 
@@ -102,11 +110,20 @@ A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, whi
 - **Before the first write** every restart begins with the plan again, whatever the state is called. First every earlier
   `do` on the route must be clear, then the plan is compared, then the live version becomes the rollback point, and then
   the intent is saved together with that point.
-- **What was read lasts a minute.** If the step's `check` takes longer than that, both are read again right before the
-  intent. Nothing runs in between, so this happens at most once for a write, and it cannot go round for ever. It is inside
-  the step's own wait limit; past that the command stops with `STEP-deadline-expired`.
-- **After the first write** the old plan and the old rollback point stay, even if a new plan would need approval. Half a
+- **The approval is the last thing that is read.** The plan carries it, so right before the first intent the plan is read
+  once more, whatever was read before. What is left between its answer and the write is the saving of the intent and the
+  start of the keeper: a few milliseconds of this program's own work, and no step of the project. An approval that is
+  withdrawn in that moment, or while the plan step is still answering, is missed.
+- **What was seen live lasts a minute**, counted from when that reading began. If it is older when the write is due, it is
+  read again first, and then the plan. Each is read at most once more for a write, so a project whose steps are slow can
+  still release.
+- **After the first intent is saved** the old plan and the old rollback point stay, even if a new plan would need approval.
+  From then on a write may have begun. If the program died in between, none has, but nobody can know that. Half a
   deployment is finished, or taken back to where it began.
+- **A rollback looks first.** Whatever it finds live it would replace, and the journal does not know who else deploys. A
+  service may be at the rollback point or at what this release deployed; anything else is somebody's, and the release is
+  held and says what is live. If everything is back already, nothing is written. If it cannot be read, it is held as well.
+  `--take-away DEPLOYMENT` lets a person replace a version by its name.
 - **A rehearsal counts only where it was made.** The record keeps a digest of the running system, the checkout's path, the
   configured step paths and what is in those files. If anything differs, or an earlier version dropped it, the release
   rehearses again. It does not look into what a step calls in turn, so the age limit is still needed.
@@ -115,6 +132,24 @@ A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, whi
 - **A record that cannot be true** is refused before any step runs, with what is missing and what to do. No version can save
   such a record: the state machines of v0.1.0 to v1.3.8 were walked through every event, and all 946 kinds of record that
   they can leave are taken up.
+
+### Who wrote last
+
+Only the last writer of a route may go on writing, go back, or be verified into a rollback. No clock decides that: two
+releases can begin in one millisecond, and a clock can go backwards.
+
+- `writers-….json` in the journal lists the releases of a route in the order they began to write. A release puts itself at
+  the end, under the route's lock, before its first writing phase. The name is a digest of the route, and the file holds the
+  route itself, so that a clash would be seen. A release whose record has gone is left out when the next one is added.
+- Each also gets the next `writeSeq`, by which v1.3.9 and v1.3.10 go.
+- **A writer that the file does not know** wrote with an earlier version. It counts as the last only if its record says so
+  too, by its number, or by its time if there is none. One that a restore brought in is marked, and does not count.
+- **If that does not settle it**, the answer is `release-order-unknown`. Nothing goes back by itself. A new release settles
+  it, and a person may name the release to roll back: what is live decides then.
+- If the clock went back between two releases of versions before v1.3.9, their records are wrong and nothing shows it.
+
+**Lock files are named without the folder**, so two containers that mount one journal in different places take the same
+lock. Node's own address holds the path, as Node computes it.
 
 ### Which process holds what
 
@@ -161,6 +196,9 @@ trials always leave two such files open, and every step says which files it was 
 - **Time is a service.** Settle, backoff, deadlines and `--wait` use `std.sys.Clock` and `pkg/schedule`.
 - **A started child says so in a file**, not over an inherited channel, so a `detach` hook may hand the work to a system
   service that inherits nothing.
+- **A token never rests on Blood's own encryption.** Whatever opens a project's data on GitHub goes through the runner's
+  `curl`: the token on its standard input, only `https`, a time limit, and nothing passed on to another host. What Blood
+  fetches itself is public, and its origin or hash is checked afterwards.
 - **Git is read by `pkg/git`.** `git` itself is asked only for what that package says it cannot read: reftable
   repositories, and history whose packs have only a multi-pack index. It never reads the index, so split indexes do
   not matter.
@@ -258,6 +296,9 @@ in both directions.
 | P1: a failing disk | 250 ships, each with one failed disk operation | None wrote unrecorded |
 | P1, P5: two releases on one route | Simulated: a new ship, a rollback and a supersede after a call whose end nobody saw; a newer release during a failing verification; a taken route; two commands from one place | Each waits, or stops |
 | P2, P3, P4 | A model of the promise that shares no code with the product: plans, live versions and systems that change, a program that dies. The product's own functions are taken through every step of it, and have to refuse every step that it forbids | Proved: 1,300 states, 9,848 moves |
+| P5: who wrote last | Every history of up to four writers of this version, v1.3.10 and older ones, restored or copied records, with a clock that goes on, stands still or goes back | The real last one, or unknown |
+| P1: what is known of a call | Every combination of its word, its lock, its place and the search: 162 | Only a saved word or a free lock says that it ended |
+| W3: restoring | Every way that GitHub can fail to answer; journals that lag, contradict or hold another release; a cut at every disk operation | Nothing here is lost, and each failure is told apart |
 | P2, P3, P4: what changes while a release is stopped | A simulated ship, killed after each of its 22 saves. Then the hash, the approval, the schema, the live version, the system, a step's file or the hour changes, and it is resumed | 176 cases: before the first write it reads again, after it keeps its way back |
 | P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back, or not told the truth; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 65 of 65 |
 | Going back and forth | `trial kill` with v1.3.8 finishing what this began, and the other way round | 40 of 40, 36 of 36 |
@@ -284,7 +325,7 @@ It does **not** run the code around them, and its copy of that code proves nothi
 | Who may touch the route (`release/session`, `release/journal`) | The simulated world and the scenarios |
 
 Every guard in `write`, `watch`, `call`, `keep`, `steps`, `drive`, `journal`, `session` and `journey` that protects P1 to
-P5 has been taken out, one at a time, to see something fail: 126 mistakes in all. The same was done with every accepted form,
+P5 has been taken out, one at a time, to see something fail: 227 mistakes in all. The same was done with every accepted form,
 limit and refusal in `redact`, `protocol`, `config`, `pin`, `github` and `steps`, and with every rule of `trial publish`:
 269 more. A new guard needs the same, and a warning from the linter does not count as noticing.
 
@@ -327,10 +368,9 @@ own time shows.
 | Program | 1.29 MB, and Node 24 | 3.75 MB (Linux x86-64), 3.06 MB (Linux arm64), 3.16 MB (macOS) |
 | `release.mjs` | 1.29 MB | 6.7 MB |
 | Everything, from a clean clone | 152 s | 71 to 87 s on 4 cores |
-| Source, lines | 1,936, and 336 of shell and 176 of action | 3,723, and 115 of action |
 
-The program is bigger than the 2 MB aimed for: HTTP, TLS and Git make up about half of it. The source is longer because it
-now holds what shell scripts, `git`, `gh` and four libraries did.
+HTTP, TLS and Git make up about half of the program. The source holds what shell scripts, `git`, `gh` and four libraries
+did.
 
 ## Where each proof runs
 

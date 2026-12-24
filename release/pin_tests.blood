@@ -27,20 +27,22 @@ priv fn github() -> http.ClientStubConfig {
         route(".git/info/refs", REFS), route("/releases/download/v1.9.0/release-linux-x64", "program"), route("/releases/download/v1.9.0/release-linux-arm64", "program")
         route("/releases/download/v1.9.0/release-darwin-arm64", "program"), route("/releases/download/v1.3.5/release.mjs", "node program"), route("/releases/download/v1.3.5/SHA256SUMS", "$digest  release.mjs\n")
     ]
+    // As GitHub does for whatever a release does not have.
+    c.default_reply = .Some(.Ok { status: 404 })
     c
 }
 
 priv const NOTHING: Journal = Journal { dir: "/app/.release-records", github: false }
 
 /// What the launcher makes of a pin, in words.
-priv fn chosen(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock } {
+priv fn chosen(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     std.sys.Env.TestControl.set("HOME", "/home")
     std.sys.Env.TestControl.set("RELEASE_MACHINE_REF", pin)
     let c = choose(["plan"], "/app", NOTHING) catch { Refusal { reason, .. } => return reason }
     match c { .Stay => "stay", .Become { path, args } => "$path ${std.text.join(args, " ")}" }
 }
 
-bundle Machine = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Env.Test }
+bundle Machine = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture }
 
 test "a pin becomes the version it stands for, and the program itself stays when it is that version" {
     provide { Machine, http.Client.Stub(github()), Provenance.Ours } {
@@ -176,7 +178,7 @@ test "the pin comes from the environment that the command names, or that its rel
 
 /// Puts a script called `name` in `dir`. A shell of its own writes it, so that no program started
 /// meanwhile by another test holds it open.
-priv fn stand_in(dir: str, name: str, script: str) needs { std.sys.Process } fails { std.sys.IoError } {
+fn stand_in(dir: str, name: str, script: str) needs { std.sys.Process } fails { std.sys.IoError } {
     let command = std.sys.command("/bin/sh")
     for a in ["-c", "printf '%s\\n' '#!/bin/sh' \"$$2\" > \"$$1\" && chmod 700 \"$$1\"", "sh", "$dir/$name", script.clone()] { std.sys.arg(mut command, a) }
     let _ = std.sys.run_bytes(command, 1000)?
@@ -238,5 +240,26 @@ test "what is kept can be run by its owner" {
         let command = std.sys.command("/bin/sh")
         for a in ["-c", "test -x \"$$1\"", "sh", "${dir.path()}/v1.9.0/release"] { std.sys.arg(mut command, a) }
         assert std.sys.run_bytes(command, 1000)?.status is .Code { code: 0 }
+    }
+}
+
+test "why a version cannot be had is said, and a moving pin says what it goes on with" {
+    for c in [(503u16, "GitHub did not give the list of releases (status 503)"), (403, "GitHub did not give the list of releases (status 403): the token may not read it")] {
+        let down = http.StubRoute.text(.Get, .Exact { path: "/$REPOSITORY.git/info/refs" }, c.0, "x")
+        provide { Machine, http.Client.Stub(github_with([down])), Provenance.Ours } {
+            assert chosen("v1") == "release-assets-unavailable"
+            assert std.sys.Stdio.CaptureControl.stderr_text()? == "release: ${c.1}.\n"
+            std.sys.Stdio.CaptureControl.clear_stderr()
+            std.sys.Fs.make_dir_all(KEPT)?
+            std.sys.write_text("$KEPT/v1.tag", "v1.9.0")?
+            assert chosen("v1") == "$KEPT/v1.9.0/release plan"
+            assert std.sys.Stdio.CaptureControl.stderr_text()? == "release: ${c.1}. Going on with v1.9.0, which v1 stood for when that last worked.\n"
+        }
+    }
+    // A program that GitHub would not give is no sign of a version from before there were programs.
+    let refused = http.StubRoute { method: .Some(.Get), matcher: .Prefix { prefix: "/$REPOSITORY/releases/download/v1.9.0/release-" }, reply: .Ok { status: 500 } }
+    provide { Machine, http.Client.Stub(github_with([refused, route("/releases/download/v1.9.0/release.mjs", "old"), route("/releases/download/v1.9.0/SHA256SUMS", "${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("old")))}  release.mjs")])), Provenance.Ours } {
+        assert chosen("v1.9.0") == "release-assets-unavailable" && !std.sys.Fs.exists("$KEPT/v1.9.0/release.mjs")?
+        assert std.sys.Stdio.CaptureControl.stderr_text()? == "release: GitHub did not give the program of v1.9.0 (status 500).\n"
     }
 }

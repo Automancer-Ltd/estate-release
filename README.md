@@ -76,7 +76,7 @@ the release ID from the ship step's `json` output. See
 | `release status [ID \| --route ROUTE] [--wait SECONDS]` | Reads a saved release. Without an argument it reads the latest record for the configured route. |
 | `release resume ID [--detach]` | Continues from the saved checkpoint. A writing step starts with `check` again. If the checkpoint is `prepared`, it refreshes the plan and rollback point. |
 | `release supersede ID` | Frees the route from a failed write that a newer release has overtaken. Only a conclusive failure at `migrating`, `uploading`, `promoting` or `rollingBack` that is the latest writer qualifies, and only when every service `read_live` reports now serves a strict descendant of the failed commit (`git merge-base --is-ancestor`, run in the checkout). A write still running, crashed, held, temporary or with an uncertain dispatch is refused, so it keeps blocking `ship`. The record, its dispatch files and logs are kept; it gains `context.supersededBy`, and `resume`, `rollback` and `verify` on it are refused as `release-superseded`. Status on it reports reason `superseded`, `retrySafe: false` and next `release ship`. The checkout may be on any commit. It never writes to the provider. |
-| `release rollback [ID] [--detach]` | Restores the rollback point for the most recently started deployment. It checks what was restored before reporting success. |
+| `release rollback [ID] [--detach] [--take-away DEPLOYMENT]` | Restores the rollback point for the most recently started deployment. It first reads what is live. If somebody else has deployed since, it changes nothing, holds the release with `live-version-not-ours` and says what is live; name that deployment with `--take-away` to replace it. It checks what was restored before reporting success. |
 | `release verify ID` | Runs post-deploy checks. Measured failure triggers rollback while this release still owns the route. An unknown result holds the release. |
 
 Every command accepts `--env NAME`. When a rollback hits its wait deadline or
@@ -197,6 +197,13 @@ the wait, from the end of a `do`, before a check can authorise another one.
 release ID, including attempts that lost their reply.
 `rehearsal_max_age_seconds` defaults to 900. Set it to 0 to run probes again
 when starting or resuming a release that has yet to issue a write.
+
+### When nobody can say which release wrote last
+
+`release-order-unknown` means that two releases of the route may each be the last. That can happen with
+records of versions before 1.3.9, or when an old record was copied or restored into the journal. Nothing goes
+back by itself then. `release ship` settles it. To go back instead, name the release: `release rollback ID`
+looks at what is live, and holds if that is not its own.
 
 ### When a record is refused
 

@@ -12,6 +12,9 @@ test "only the documented forms are commands" {
     assert Wanted.parse(["ship", "--detach", "--env", "live one"]) is .Some(w) && w.command.detaches() && w.env == .Some("live one")
     assert Wanted.parse(["--wait", "5", "status", id.clone()]) is .Some(w) && w.command is .Status { wait: .Some(5), .. } && w.command.id() == .Some(id.clone())
     for words in [["ship", id.clone()], ["resume", "x"], ["plan", "--detach"], ["verify", "--wait"], ["status", "--route="], ["launch", id.clone()]] { assert Wanted.parse([w.clone() for w in words]) is .None }
+    assert Wanted.parse(["rollback", id.clone(), "--take-away", "a", "--take-away", "b"]) is .Some(w) && w.command is .Rollback { take_away, .. } && take_away == ["a", "b"]
+    for words in [["rollback", "--take-away", "a"], ["resume", id.clone(), "--take-away"], ["rollback", id.clone(), "--take-away="]] { assert Wanted.parse([w.clone() for w in words]) is .None }
+    assert Wanted.parse(["resume", id.clone(), "--take-away", "a"]) is .None
     assert Wanted.parse(["status", id.clone(), "--route", "r"]) is .None && Wanted.parse([]) is .None && Wanted.parse(["resume"]) is .None
 }
 

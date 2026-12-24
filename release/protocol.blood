@@ -62,6 +62,8 @@ pub enum Stop {
     /// Worth trying again. `pending` when it is only a matter of waiting.
     Temporary { reason: str, next: Option<str>, pending: bool }
     Failed { reason: str, next: Option<str> }
+    /// What is live does not allow it, or cannot be read. Nothing was changed.
+    Outside { reason: str, next: str }
     /// The step broke the protocol. A rehearsal says how.
     Crashed { reason: Option<str> }
 }

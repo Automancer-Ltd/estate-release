@@ -3,7 +3,7 @@
 namespace release
 
 pub struct Journal {
-    /// The folder's real path, which is part of every lock's name.
+    /// The folder's real path.
     pub dir: str
     /// On GitHub each save is also a line in the log.
     pub github: bool
@@ -54,17 +54,19 @@ pub fn Journal.create(mut j: Journal) needs { std.sys.Fs } fails { std.sys.IoErr
 
 priv fn Journal.path_of(j: Journal, id: str) -> str { "${j.dir}/$id.json" }
 
-/// The key both versions lock a route by.
-pub fn Journal.route_key(j: Journal, route: str) -> str { "${j.dir}/route/$route" }
+/// The names that locks are taken by. They say nothing of where the journal is, so that two
+/// containers which mount it in different places still take the same lock.
+pub fn route_lock(route: str) -> str { "route/$route" }
 
-pub fn Journal.verify_key(j: Journal, id: str) -> str { "${j.dir}/verify/$id" }
+pub fn verify_lock(id: str) -> str { "verify/$id" }
 
 /// Takes a lock, or fails at once if another program has it.
-pub fn Journal.hold(j: Journal, key: str) -> Held needs { std.sys.Fs, keep.Keep } fails { std.sys.IoError, Busy } {
-    let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(key)))
+pub fn Journal.hold(j: Journal, name: str) -> Held needs { std.sys.Fs, keep.Keep } fails { std.sys.IoError, Busy } {
+    let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(name)))
     let .Some(file) = try_lock("${j.dir}/.lock-${digest[0..16].clone()}", .ReadWriteCreateNoFollow)? else { fail Busy {} }
     if !(std.os.target() is .Linux) { return Held { file: move file, address: .None } }
-    let .Some(address) = keep.Keep.node_lock(key) else {
+    // The Node version makes the folder a part of its name, so this has to do so too.
+    let .Some(address) = keep.Keep.node_lock("${j.dir}/$name") else {
         std.sys.Fs.close_quiet(move file)
         fail Busy {}
     }
@@ -72,15 +74,15 @@ pub fn Journal.hold(j: Journal, key: str) -> Held needs { std.sys.Fs, keep.Keep 
 }
 
 /// The same, but nothing instead of a failure when another program has it.
-pub fn Journal.hold_if_free(j: Journal, key: str) -> Option<Held> needs { std.sys.Fs, keep.Keep } fails { std.sys.IoError } {
-    let held = j.hold(key) catch { Busy {} => return .None, _ => ? }
+pub fn Journal.hold_if_free(j: Journal, name: str) -> Option<Held> needs { std.sys.Fs, keep.Keep } fails { std.sys.IoError } {
+    let held = j.hold(name) catch { Busy {} => return .None, _ => ? }
     .Some(move held)
 }
 
 /// The same, for a lock that is only ever held for the length of one save.
-priv fn Journal.hold_soon(j: Journal, key: str) -> Held needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Busy } {
+priv fn Journal.hold_soon(j: Journal, name: str) -> Held needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Busy } {
     for _ in 0..200 {
-        if move j.hold_if_free(key)? is .Some(held) { return move held }
+        if move j.hold_if_free(name)? is .Some(held) { return move held }
         std.sys.Clock.sleep(std.time.millis(10))
     }
     fail Busy {}
@@ -112,27 +114,10 @@ pub fn Journal.route(j: Journal, route: str) -> Vec<Record> needs { std.sys.Fs }
     found
 }
 
-/// The release that most recently began to write.
-pub fn latest_writer(route: Vec<Record>) -> Option<Record> {
-    let latest: Option<Record> = .None
-    for r in route {
-        let .Some(started) = r.context.write_started_at else { continue }
-        let newer = match latest {
-            .None => true,
-            .Some(l) => {
-                let other = l.context.write_started_at ?? Moment { ms: 0 }
-                started > other || (started == other && r.id > l.id)
-            },
-        }
-        if newer { latest = .Some(r.clone()) }
-    }
-    latest
-}
-
 /// Saves the record as the one after the save it was read from. When this returns, the record is
 /// on the disk; when it fails, nobody can say whether it is.
 pub fn Journal.save(j: Journal, r: Record) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable, Busy } {
-    let lock = j.hold_soon("${j.dir}/record/${r.id}")?
+    let lock = j.hold_soon("record/${r.id}")?
     defer Held.release(move lock)
     let before = j.read(r.id)?
     let expected: Option<u64> = if r.seq == 0 { .None } else { .Some(r.seq - 1) }

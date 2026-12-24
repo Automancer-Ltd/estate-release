@@ -17,6 +17,8 @@ priv struct Arguments {
     instruction_at: Option<str>
     @cli.Command(help: "ship, resume, rollback: carry on after this command returns")
     detach: bool = false
+    @cli.Command(help: "rollback: a deployment this release did not make that may be replaced; repeat it for each")
+    take_away: Vec<str> = []
     @cli.Command(help: "status: seconds to wait for the release to stop moving")
     wait: Option<u64>
 }
@@ -28,7 +30,8 @@ pub enum Command {
     Ship { reference: Option<str>, asked_at: Option<str>, detach: bool }
     Status { id: Option<str>, route: Option<str>, wait: Option<u64> }
     Resume { id: str, detach: bool }
-    Rollback { id: Option<str>, detach: bool }
+    /// `take_away` names deployments of somebody else that may go.
+    Rollback { id: Option<str>, detach: bool, take_away: Vec<str> }
     Verify { id: str }
     Supersede { id: str }
 }
@@ -65,12 +68,13 @@ pub fn Wanted.parse(argv: Vec<str>) -> Option<Wanted> {
     let instructed = a.instruction_ref is .Some(_) || a.instruction_at is .Some(_)
     if (instructed && name != "ship") || (a.wait is .Some(_) && name != "status") || (a.route is .Some(_) && (name != "status" || id is .Some(_))) { return .None }
     if a.detach && !(name == "ship" || name == "resume" || name == "rollback") { return .None }
+    if !a.take_away.is_empty() && (name != "rollback" || id is .None || a.take_away.contains("")) { return .None }
     let command: Command = match name {
         "plan" if id is .None => .Plan,
         "rehearse" if id is .None => .Rehearse,
         "ship" if id is .None => .Ship { reference: a.instruction_ref.clone(), asked_at: a.instruction_at.clone(), detach: a.detach },
         "status" => .Status { id, route: a.route.clone(), wait: a.wait },
-        "rollback" => .Rollback { id, detach: a.detach },
+        "rollback" => .Rollback { id, detach: a.detach, take_away: a.take_away.clone() },
         "resume" => .Resume { id: id?, detach: a.detach },
         "verify" => .Verify { id: id? },
         "supersede" => .Supersede { id: id? },

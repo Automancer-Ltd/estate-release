@@ -7,7 +7,7 @@ pub fn main() -> u8 {
         let argv = std.os.args()
         if help_for(argv) is .Some(text) { return say(text, 0) }
         let folder = std.path.resolve(".") ?? "."
-        provide { Steps.Live(folder.clone()), Keeper.Live, Checkout.Live(folder.clone()), Provenance.Live("gh", "node"), http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        provide { Steps.Live(folder.clone()), Keeper.Live, Checkout.Live(folder.clone()), Provenance.Live("gh", "node"), Api.Curl("curl"), http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
             if argv.len() == 1 && argv[0] == KEEP { return keep_as_told() }
             keep.Keep.keep_files_back()
             if argv.len() == 1 && argv[0] == ACTION { act(folder) } else { obey(argv, folder) }
@@ -56,7 +56,7 @@ priv fn obey(argv: Vec<str>, folder: str) -> u8 needs { Working, Provenance, htt
 }
 
 /// Restores the journal, runs the command, and reports to the workflow.
-priv fn act(folder: str) -> u8 needs { Working, http.Client } {
+priv fn act(folder: str) -> u8 needs { Working, Api } {
     let i = Inputs.read(folder)
     if i.problem() is .Some(why) {
         complain("release: $why\n")
@@ -64,9 +64,11 @@ priv fn act(folder: str) -> u8 needs { Working, http.Client } {
     }
     // A command that will be refused has nothing to start from.
     let runs = Wanted.parse(i.words) is .Some(_)
-    if runs && !i.run.is_empty() && !i.restore() && i.run != i.this_run {
-        complain("release: run ${i.run} has no saved journal this command can start from\n")
-        return 1
+    if runs && !i.run.is_empty() {
+        if !i.may_start(i.restore()) {
+            complain("release: run ${i.run} gave no journal that this command can start from\n")
+            return 1
+        }
     }
     let s = Session.start(i.words, folder, i.journal)
     let done = s.answer()

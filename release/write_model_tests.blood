@@ -137,7 +137,7 @@ fn Side.look(s: Side) -> (Fate, Side) {
         now: NOW, until: s.until(), word: s.word(), here: !s.away
         // Elsewhere, a copied lock file is free.
         lock: if !s.away && s.alive() && (s.keeper || !s.hidden) { .Held } else { .Free }
-        survivors: s.alive() && !s.hidden
+        search: if s.alive() && !s.hidden { .Found } else { .Nothing }
         looked: if s.looked is .Some(n) { .Some(NOW - n.to_i64()) } else { .None }
     })
     let after = s

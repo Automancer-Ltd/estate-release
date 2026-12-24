@@ -73,7 +73,7 @@ pub fn platform() -> str needs { std.sys.Env } {
 /// The version to run for these arguments. Any problem with the pin itself is left to the chosen
 /// program to report, so that one place decides what a bad `deploy.json` means.
 pub fn choose(argv: Vec<str>, folder: str, journal: Journal) -> Choice
-    needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Refusal } {
+    needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refusal } {
     if std.sys.Env.var(CHOSEN) is .Some(_) { return .Stay }
     let .Some(pin) = pin_for(argv, folder, journal) else { return .Stay }
     if !(pin == "v1" || version_rank(pin) is .Some(_) || (pin.len() == 40 && std.enc.is_lower_hex(pin))) {
@@ -106,20 +106,27 @@ priv fn pin_for(argv: Vec<str>, folder: str, journal: Journal) -> Option<str> ne
 }
 
 /// The numbered tag a pin stands for now, or stood for when GitHub was last reached.
-priv fn tag_for(pin: str, cache: str) -> str needs { http.Client, std.sys.Fs } fails { Refusal } {
+priv fn tag_for(pin: str, cache: str) -> str needs { http.Client, std.sys.Fs, std.sys.Stdio } fails { Refusal } {
     if version_rank(pin) is .Some(_) { return pin.clone() }
     let note_path = "$cache/$pin.tag"
-    if tags() is .Some(all) {
-        let tag = numbered_tag(all, pin) ?? fail unavailable()
-        keep_file(cache, "$pin.tag", std.bytes.of_str(tag))?
-        return tag
+    let why = ""
+    match (try tags()) {
+        .Ok(all) => {
+            let tag = numbered_tag(all, pin) ?? fail unavailable("no published release is at $pin")
+            keep_file(cache, "$pin.tag", std.bytes.of_str(tag))?
+            return tag
+        },
+        .Err(u) => why = u.told("the list of releases"),
     }
     let known = std.sys.Fs.read_text(note_path) ?? ""
-    if version_rank(known) is .None { fail unavailable() }
+    if version_rank(known) is .None { fail unavailable(why) }
+    complain("release: $why. Going on with $known, which $pin stood for when that last worked.\n")
     known
 }
 
-priv fn unavailable() -> Refusal {
+/// Says on stderr what went wrong, because the refusal is the same for all of it.
+priv fn unavailable(why: str) -> Refusal needs { std.sys.Stdio } {
+    complain("release: $why.\n")
     Refusal.new("release-assets-unavailable", "Go online and use a published release ref.")
 }
 
@@ -132,14 +139,20 @@ priv fn is_kept(folder: str, name: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Fetches and checks a version. Answers whether it is a program; the older ones are a bridge.
-priv fn get(tag: str, cache: str) -> bool needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Refusal } {
+priv fn get(tag: str, cache: str) -> bool needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refusal } {
     let folder = "$cache/$tag"
-    let program = release_file(tag, "release-${platform()}")
+    // Only a release that has no program is an older one. Any other failure is no sign of that.
+    let program: Option<Vec<u8>> = .None
+    match (try release_file(tag, "release-${platform()}")) {
+        .Ok(bytes) => program = .Some(bytes.clone()),
+        .Err(.NotThere) => (),
+        .Err(u) => fail unavailable(u.told("the program of $tag")),
+    }
     let name = if program is .Some(_) { "release" } else { BRIDGE }
-    let bytes = program ?? release_file(tag, BRIDGE) ?? fail unavailable()
+    let bytes = program ?? release_file(tag, BRIDGE) catch { u => fail unavailable(u.told("$BRIDGE of $tag")) }
     let digest = std.enc.hex_32(std.crypto.sha256(bytes))
     if name == BRIDGE {
-        let sums = std.text.from_utf8_lossy(release_file(tag, "SHA256SUMS") ?? fail unavailable())
+        let sums = std.text.from_utf8_lossy(release_file(tag, "SHA256SUMS") catch { u => fail unavailable(u.told("SHA256SUMS of $tag")) })
         if sums.trim() != "$digest  $BRIDGE" { fail Refusal.new("release-hash-mismatch", "Use a published release ref with matching release.mjs and SHA256SUMS assets.") }
     }
     // Checked under a name of its own, and given its real name only once it has passed.
