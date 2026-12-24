@@ -193,6 +193,18 @@ release ID, including attempts that lost their reply.
 `rehearsal_max_age_seconds` defaults to 900. Set it to 0 to run probes again
 when starting or resuming a release that has yet to issue a write.
 
+### After a write is interrupted
+
+Resume or roll back on the original host with the original journal. A keeper
+holds an interrupted `do` to its time limit and ends what a failed step left
+running, so nothing has to be cleared by hand.
+
+The exception is a release that v1.3.8 began. It can leave
+`.<release-id>.writing` in the journal. If that file is still there after the
+call's time limit, the machine refuses with `previous-write-not-cleared` and
+names it. Remove it only after confirming that the step, its workers and its
+helpers have ended, then run the suggested command. Keep the release record.
+
 ### Staging and production in one file
 
 Use `environments` in place of the top-level `release` and `environment`.
@@ -293,10 +305,6 @@ on stdin, followed by a newline.
   came from another machine, the machine restarted, or the keeper was killed.
   Then it waits out that call's full time limit and the settle time before it
   writes again.
-- A release that v1.3.8 began and that was killed can leave `.ID.writing` in the
-  journal. If it is still there after the call's time limit, the machine refuses
-  with `previous-write-not-cleared` and names the file. Remove it only after
-  confirming that the step and everything it started have ended.
 - After issuing `do`, the machine treats a “not started” check as pending
   during the settle window. It can issue another `do` only after that window
   and below the configured limit. If the window has passed and the check still
