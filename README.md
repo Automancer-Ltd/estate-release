@@ -462,9 +462,9 @@ then point a local `uses: ./path/to/estate-release` step at that checkout.
 For this repository's release, `gh workflow run ci.yml --ref main -f
 candidate=<full-candidate-sha>` runs the maintained disposable consumer. It
 checks out that exact candidate, builds it, and exercises plan, ship, verify
-and recovery against a separate fake project. Start it as soon as the candidate
-exists, in parallel with candidate CI. Both must pass before `v1` moves. The
-tagged release still runs its own tests and publishes an attested bundle.
+and recovery against a separate fake project. CI on `main` already runs the
+same consumer for each merge commit, so a release needs no separate dispatch.
+The tagged release publishes an attested bundle.
 
 To check a published pin, dispatch the same workflow with `published=<ref>`
 instead of `candidate`, where the ref is `v1`, a numbered tag such as
@@ -502,4 +502,6 @@ requires the numbered tag to match that version with a `v` prefix. Records
 from releases through `v0.3.0` were stamped `1.0.0` and remain compatible
 with bundles on major version 1.
 
-See [AGENTS.md](AGENTS.md#publish-and-move-v1) for the release procedure.
+`node scripts/publish.ts <full-sha>` publishes a merged commit and moves `v1`.
+It tags only after `check` and `self-test` pass on that commit, and can be rerun
+after an interruption. See [AGENTS.md](AGENTS.md#publish-and-move-v1).
