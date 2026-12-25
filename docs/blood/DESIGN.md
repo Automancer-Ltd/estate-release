@@ -438,8 +438,9 @@ P5 has been taken out, one at a time, to see something fail. The same was done w
 in `redact`, `key`, `inside`, `said`, `protocol`, `config`, `pin`, `github`, `checkout` and `steps`, and with every rule of `trial publish`. A new
 guard needs the same, and a warning from the linter does not count as noticing.
 
-On 25 December 2026 that was 944 mistakes, each planted alone. A test or trial noticed 938, and one of these, git's part in
-a reftable repository, only where git is 2.45 or later. The other six change nothing that can be seen:
+On 25 December 2026 that was 946 mistakes, each planted alone. A test or trial noticed 938 of them on every machine. Two
+more show on some machines only: git's part in a reftable repository, where git is 2.45 or later, and the last words of a
+write that ends in the moment between two looks. The other six change nothing that can be seen:
 
 - The age of a rehearsal compared in milliseconds and not in seconds: the largest age that `deploy.json` takes still fits.
 - `v1` leased from the reading just made and not from the receipt: the line before has found them equal.
@@ -587,7 +588,7 @@ had, a warning or a line that is missing makes the proof fail. Both commands end
 | `trial front`, 36 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | | Yes | Yes |
 | `trial kill`, 81 kills | P1, P5 with real processes | | Yes | Yes |
 | Mixed with v1.3.14, 56 and 52 kills | Going back and forth | | `--old` | |
-| 944 planted mistakes | That the proofs would notice | | `--mistakes` | |
+| 946 planted mistakes | That the proofs would notice | | `--mistakes` | |
 | `trial secrets` | Nothing private in a public repository | Yes | Yes | |
 | The action: ship, then verify and resume in another job from the uploaded journals | W2, W3 | | No, only GitHub can | Yes, Linux x86-64 |
 | `published=REF` | The published file, how it is fetched and checked, and `v1` | | `release --fetch v1`, then `trial check` with that file | After publishing |

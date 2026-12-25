@@ -744,7 +744,7 @@ pub fn Site.drive(s: Site, route: permit.Route, mut r: Record, goal: Until)
         }
         // Nothing is written until every step has been tried here, and recently.
         let unwritten = (try permit.place_of(r)) is .Ok(.Unwritten)
-        let guarded = goal is .Live && unwritten && r.state is .Rehearsed | .Prepared | .Migrated | .Doing { phase: .Migrating | .Uploading }
+        let guarded = unwritten && r.state is .Rehearsed | .Prepared | .Migrated | .Doing { phase: .Migrating | .Uploading }
         let must_be_fresh = if guarded { 4 } else if probing is .Some(_) { reached } else { 0 }
         let stale = false
         for i in 0..must_be_fresh { if !s.is_fresh(r, PROBES[i].1, run_now, .Some(now)) { stale = true } }

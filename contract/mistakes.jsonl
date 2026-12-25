@@ -942,3 +942,5 @@
 {"name": "no answer is success", "file": "release/drive.blood", "was": "        if last is .Temporary { .. } { complain(", "now": "        if last is .Temporary { .. } { return .Ok(()) }\n        if last is .Temporary { .. } { complain("}
 {"name": "supersede: live need not descend", "file": "release/session.blood", "was": "if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {", "now": "if false {"}
 {"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}
+{"name": "a trial is forgotten", "file": "release/drive.blood", "was": "        run_now.push(step)\n        tried = true", "now": "        tried = true"}
+{"name": "a rehearsal tells of a preflight", "file": "release/drive.blood", "was": "if goal is .Live && (r.state is", "now": "if (r.state is"}

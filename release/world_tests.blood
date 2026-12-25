@@ -1796,6 +1796,9 @@ test "one step that cannot be read does not hide that another has changed" {
         std.sys.Fs.remove("$FOLDER/verify")?
         Acme.set("swaps upload migrate check 3")
         assert command(["ship"]).output.reason == .Some("step-changed") && Acme.look().writes == ["migrate"]
+        // It is tried once more, as nobody can say that it is the same, and then the release goes on.
+        let tried = count_calls("verify read")
+        assert command(["resume", saved_id() ?? ""]).output.state == "live" && count_calls("verify read") == tried + 1
     }
 }
 
