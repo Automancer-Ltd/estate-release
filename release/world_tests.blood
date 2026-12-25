@@ -1441,6 +1441,32 @@ test "a writing phase ends when its time is up, whatever it is reading then, and
     }
 }
 
+test "a changed step that is tried before a write is tried in the time of the phase" {
+    // How long the upload may take, what is slow, and how the command ends.
+    for c in [
+        ("1", "slow to verify", "exit 75, verify-deadline-expired after 1000 ms, migrate"), ("1", "healthy", "exit 0,  after 0 ms, migrate upload")
+        ("71", "slow to verify", "exit 0,  after 70000 ms, migrate upload"), ("70", "slow to verify", "exit 75, upload-deadline-expired after 70000 ms, migrate")
+    ] {
+        provide { World } {
+            set_up()?
+            Acme.set("swaps verify migrate check 3")
+            assert command(["ship"]).output.reason == .Some("step-changed") && Acme.look().writes == ["migrate"]
+            allow("\"upload\":${c.0}")?
+            Acme.set(c.1)
+            let id = saved_id() ?? ""
+            let from = Moment.now().ms
+            provide { std.sys.Stdio.Capture } {
+                let a = command(["resume", id.clone()])
+                assert "${c.0}, ${c.1}: exit ${a.code}, ${a.output.reason ?? ""} after ${Moment.now().ms - from} ms, ${std.text.join(Acme.look().writes, " ")}" == "${c.0}, ${c.1}: ${c.2}"
+                assert std.text.count(std.sys.Stdio.CaptureControl.stderr_text()?, "release: verify is not known to be the step that was rehearsed, so it is tried before the next write.") == 1
+            }
+            // With enough time it goes on, and writes once.
+            allow("\"upload\":300")?
+            assert command(["resume", id]).output.state == "live" && Acme.look().writes == ["migrate", "upload"]
+        }
+    }
+}
+
 test "promotion and verification end when their time is up" {
     // Something else stays live, so the release is waited for until the end.
     provide { World } {
@@ -1806,21 +1832,6 @@ test "a write that never shows is given up after three, however often it is aske
             std.sys.Clock.TestControl.advance(std.time.seconds(1000))
         }
         assert last == "rollback-write-not-visible" && Acme.look().writes == ["migrate", "upload", "rollback", "rollback", "rollback"]
-    }
-}
-
-test "trying a changed step takes nothing from the time of the write" {
-    provide { World } {
-        set_up()?
-        allow("\"upload\":100")?
-        Acme.set("swaps upload migrate check 3")
-        assert command(["ship"]).output.reason == .Some("step-changed") && Acme.look().writes == ["migrate"]
-        // Two trials and three checks of half a minute each. Only the checks are the write's.
-        Acme.set("slow to check")
-        provide { std.sys.Stdio.Capture } {
-            assert command(["resume", saved_id() ?? ""]).output.state == "live" && Acme.look().writes == ["migrate", "upload"]
-            assert std.text.count(std.sys.Stdio.CaptureControl.stderr_text()?, "release: upload is not known to be the step that was rehearsed, so it is tried before the next write.") == 1
-        }
     }
 }
 

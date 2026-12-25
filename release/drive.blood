@@ -134,12 +134,20 @@ priv fn is_live(live: Live, expected: Deployments, commit: str) -> bool {
     true
 }
 
-/// Tries a step the way the release will use it, without letting it write.
-priv fn Site.probe(s: Site, r: Record, step: Step) -> Result<Probed, Stop> needs { Steps, std.sys.Clock } {
+/// Tries a step the way the release will use it, without letting it write. Inside a longer phase it has to end
+/// with that phase, so it is given the phase's end as `by`.
+priv fn Site.probe(s: Site, r: Record, step: Step, by: Option<u64>) -> Result<Probed, Stop> needs { Steps, std.sys.Clock } {
     let tries = s.tries(s.reading_ms())
+    if by is .Some(end) { tries.until = std.num.min(tries.until, end) }
     let question: Question = if step is .Verify { .Read } else { .Check }
     loop {
-        let stop: Stop = match interpret_rehearsal(step, Steps.ask(s.program(step), question, r.input(step, tries.attempt, .None, true), s.call_ms(), s.environment)) {
+        let limit = if by is .Some(_) { std.num.min(s.call_ms(), tries.left_ms()) } else { s.call_ms() }
+        let late = Stop.Temporary { reason: "${step.name()}-deadline-expired", next: .None, pending: false }
+        if limit == 0 { return .Err(late) }
+        let ending = Steps.ask(s.program(step), question, r.input(step, tries.attempt, .None, true), limit, s.environment)
+        // It was cut short by the phase, which says nothing about the step.
+        if ending is .OutOfTime && limit < s.call_ms() { return .Err(late) }
+        let stop: Stop = match interpret_rehearsal(step, ending) {
             .Ok(reply) => {
                 if !(step is .Verify) { return .Ok(if reply.done { .Done } else if reply.pending == .Some(true) { .Pending } else { .NotDone }) }
                 if reply.done { return if reply.checks() is .Some(_) { .Ok(.Done) } else { .Err(.Crashed { reason: .Some("verify-invalid-response") }) } }
@@ -280,9 +288,8 @@ priv fn Site.write(s: Site, route: permit.Route, mut right: permit.Right, mut r:
             .Write => {
                 // Before the first write everything was tried, and a way back is never refused.
                 if right is .Going { .. } && !(step is .Rollback) {
-                    let from = std.sys.Clock.now()
-                    match s.try_changed(mut r, step, mut run_now) {
-                        .Ok(true) => { tries.until += std.sys.Clock.now() - from; continue },
+                    match s.try_changed(mut r, step, tries.until, mut run_now) {
+                        .Ok(true) => continue,
                         .Ok(false) => (),
                         .Err(stop) => return .Err(stop.clone()),
                     }
@@ -525,7 +532,7 @@ priv fn Site.rehearse(s: Site, mut r: Record, what: Rehearsing) -> Result<(), St
         .Artifact => return s.identify(mut r),
         .Plan => r.context.plan = .Some(s.read_plan(r, .None)?),
         .Live => r.context.rehearsal_live = .Some(s.read_live(r, .Any, .None)?),
-        .Probe(step) => if !(step is .Migrate) || s.config.steps.migrate is .Some(_) { return s.run_probe(mut r, step) },
+        .Probe(step) => if !(step is .Migrate) || s.config.steps.migrate is .Some(_) { return s.run_probe(mut r, step, .None) },
     }
     .Ok(())
 }
@@ -636,9 +643,9 @@ priv fn matches_point(d: Restored, point: Live) -> bool {
     true
 }
 
-priv fn Site.run_probe(s: Site, mut r: Record, step: Step) -> Result<(), Stop> needs { Steps, std.sys.Clock } {
+priv fn Site.run_probe(s: Site, mut r: Record, step: Step, by: Option<u64>) -> Result<(), Stop> needs { Steps, std.sys.Clock } {
     let started = std.sys.Clock.now()
-    let result = s.probe(r, step)
+    let result = s.probe(r, step, by)
     let outcome: Probed = match result {
         .Ok(p) => p,
         .Err(.Refused { .. }) => .Refused,
@@ -680,15 +687,15 @@ pub fn Site.is_fresh(s: Site, r: Record, step: Step, run_now: Vec<Step>, now: Op
 
 /// Tries each step that the way ahead of `next` still needs and that is not the one that was tried, before a
 /// release that has written already writes again. `run_now` lists those this command has tried. Answers
-/// whether anything was tried.
-priv fn Site.try_changed(s: Site, mut r: Record, ahead: WritingStep, mut run_now: Vec<Step>) -> Result<bool, Stop>
+/// whether anything was tried. All of it has to be done `by` the end of the phase.
+priv fn Site.try_changed(s: Site, mut r: Record, ahead: WritingStep, by: u64, mut run_now: Vec<Step>) -> Result<bool, Stop>
     needs { Steps, std.sys.Clock, std.sys.Stdio } {
     let tried = false
     for row in PROBES {
         let step = row.1
         if (step is .Migrate && !(ahead is .Migrate)) || s.is_fresh(r, step, run_now, .None) { continue }
         complain("release: ${step.name()} is not known to be the step that was rehearsed, so it is tried before the next write.\n")
-        let result = s.run_probe(mut r, step)
+        let result = s.run_probe(mut r, step, .Some(by))
         if result is .Err(stop) { return .Err(stop.clone()) }
         run_now.push(step)
         tried = true

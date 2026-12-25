@@ -448,7 +448,7 @@
 {"name": "not ended", "file": "release/drive.blood", "was": "        let _ = s.end_overdue_of(calls)?\n", "now": ""}
 {"name": "not waited", "file": "release/drive.blood", "was": "        let .Some(step) = s.unclear_of(calls)? else { return .Ok(()) }\n", "now": "        let .Some(step) = s.unclear_of([])? else { return .Ok(()) }\n"}
 {"name": "no migrations unseen", "file": "release/drive.blood", "was": "        if seen is .None { return .None }\n", "now": "", "harmless": "No command can enter a phase that has not read the plan or the live version."}
-{"name": "probe migrate always", "file": "release/drive.blood", "was": "if !(step is .Migrate) || s.config.steps.migrate is .Some(_) { return s.run_probe(mut r, step) }", "now": "return s.run_probe(mut r, step)"}
+{"name": "probe migrate always", "file": "release/drive.blood", "was": "if !(step is .Migrate) || s.config.steps.migrate is .Some(_) { return s.run_probe(mut r, step, .None) }", "now": "return s.run_probe(mut r, step, .None)"}
 {"name": "live before plan", "file": "release/drive.blood", "was": "if now.checked is .Some(checked) { .Some(s.prepare_live(mut r, checked, mut now.seen)) } else { .None }", "now": "if now.checked is .Some(checked) { .Some(s.prepare_live(mut r, checked, mut now.seen)) } else { .Some(.Ok(())) }", "harmless": "No command can enter a phase that has not read the plan or the live version."}
 {"name": "rehearses for ever", "file": "release/drive.blood", "was": "if stale && began_again {", "now": "if false {", "harmless": "Nothing can lead to a third rehearsal. The stop is kept so that another mistake ends the command."}
 {"name": "kinds swapped", "file": "release/journey.blood", "was": ".CheckingRehearsalUpload => .Rehearsal(.Probe(.Upload))", "now": ".CheckingRehearsalUpload => .Rehearsal(.Probe(.Rollback))"}
@@ -683,7 +683,7 @@
 {"name": "a candidate by the clock", "file": "release/pin.blood", "was": "-${std.enc.hex_str(std.sys.Random.bytes(6) ?? [])}\"", "now": "\""}
 {"name": "one acknowledgement", "file": "release/session.blood", "was": "/.ack-${new_id()?}\"", "now": "/.ack\""}
 {"name": "any environment", "file": "release/session.blood", "was": "if saved is .Some(r) && env is .Some(e) && r.env != e { fail", "now": "if saved is .Some(r) && env is .Some(e) && r.env == \"-$e\" { fail"}
-{"name": "a limit of its own", "file": "release/drive.blood", "was": "    if by is .Some(end) { tries.until = std.num.min(tries.until, end) }\n", "now": ""}
+{"name": "a limit of its own", "file": "release/drive.blood", "was": "    if by is .Some(end) { tries.until = std.num.min(tries.until, end) }\n    loop {\n        let left = tries.left_ms()", "now": "    loop {\n        let left = tries.left_ms()"}
 {"name": "last plan", "file": "release/drive.blood", "was": ".Ok(on.approved(s.check_plan(r, .Some(by))?))", "now": ".Ok(on.approved(s.check_plan(r, .None)?))"}
 {"name": "plan before a new look", "file": "release/drive.blood", "was": "s.see(r, s.check_plan(r, .Some(by))?, .Some(by))", "now": "s.see(r, s.check_plan(r, .None)?, .Some(by))"}
 {"name": "new look", "file": "release/drive.blood", "was": "s.see(r, s.check_plan(r, .Some(by))?, .Some(by))", "now": "s.see(r, s.check_plan(r, .Some(by))?, .None)"}
@@ -834,8 +834,8 @@
 {"name": "readback-after-saved", "file": "release/drive.blood", "was": "    s.see_it_back(r, until)?\n    r.context.rollback = .Some(d)\n", "now": "    r.context.rollback = .Some(d)\n    s.see_it_back(r, until)?\n"}
 {"name": "steps-seen-once", "file": "release/drive.blood", "was": "        if step is .Rollback { steps_seen = s.steps_now() }\n", "now": ""}
 {"name": "step changed is told each time", "file": "release/drive.blood", "was": "                    told_changed = true\n", "now": ""}
-{"name": "changed step is not tried", "file": "release/drive.blood", "was": "                    match s.try_changed(mut r, step, mut run_now) {", "now": "                    match Result<bool, Stop>.Ok(false) {"}
-{"name": "trying takes the time of the phase", "file": "release/drive.blood", "was": ".Ok(true) => { tries.until += std.sys.Clock.now() - from; continue },", "now": ".Ok(true) => continue,"}
+{"name": "changed step is not tried", "file": "release/drive.blood", "was": "                    match s.try_changed(mut r, step, tries.until, mut run_now) {", "now": "                    match Result<bool, Stop>.Ok(false) {"}
+{"name": "a trial before a write has a time of its own", "file": "release/drive.blood", "was": "s.run_probe(mut r, step, .Some(by))", "now": "s.run_probe(mut r, step, .None)"}
 {"name": "a changed step that fails goes on", "file": "release/drive.blood", "was": "        if result is .Err(stop) { return .Err(stop.clone()) }\n        run_now", "now": "        run_now"}
 {"name": "a migration is tried after it is done", "file": "release/drive.blood", "was": "(step is .Migrate && !(ahead is .Migrate)) || ", "now": ""}
 {"name": "a file that is away ends it", "file": "release/drive.blood", "was": "if !(step is .Rollback) ||", "now": "if true ||"}
@@ -889,7 +889,6 @@
 {"name": "live without done", "file": "release/drive.blood", "was": "reply is .Ok(said) && said.done { .Some(said", "now": "reply is .Ok(said) { .Some(said"}
 {"name": "every crash is looked for", "file": "release/drive.blood", "was": " || !(s.is_away(step.step()) || s.steps_now() != steps_seen) { return", "now": " { return"}
 {"name": "only a missing file is looked for", "file": "release/drive.blood", "was": "(s.is_away(step.step()) || s.steps_now() != steps_seen)", "now": "s.is_away(step.step())"}
-{"name": "trial takes the time of the write", "file": "release/drive.blood", "was": "{ tries.until += std.sys.Clock.now() - from; continue }", "now": "{ continue }"}
 {"name": "check that is late fails", "file": "release/drive.blood", "was": "r.issue(step), false), limit, s.environment), limit < s.call_ms())", "now": "r.issue(step), false), limit, s.environment), false)"}
 {"name": "verification not kept", "file": "release/drive.blood", "was": "            r.context.verify = .Some(c)\n", "now": ""}
 {"name": "told apart without an upload", "file": "release/drive.blood", "was": "live is .Some(now) && r.has_issued(.Upload)", "now": "live is .Some(now)"}

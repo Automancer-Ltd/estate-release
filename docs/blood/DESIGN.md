@@ -516,7 +516,7 @@ that had stopped in the middle of a write was waited for without end. The time i
 
 What is known of the program and was left is in [KNOWN.md](KNOWN.md).
 
-- **This very commit on GitHub, on macOS and on Linux arm64.** Commit `04e531b` of this branch passed every proof on GitHub,
+- **This very commit on GitHub, on macOS and on Linux arm64.** Commit `99302b0` of this branch passed every proof on GitHub,
   on Linux x86-64, Linux arm64 and macOS on Apple silicon, and the action shipped in one job and went on in the next. What
   came after it was proved on Linux x86-64 only, on machines of our own. On a Mac with Blood 0.0.20, `git` and `jq`, this
   proves it: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`. On Linux that takes 1.5 GB
@@ -590,7 +590,7 @@ had, a warning or a line that is missing makes the proof fail. Both commands end
 | `trial front`, 36 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | | Yes | Yes |
 | `trial kill`, 81 kills | P1, P5 with real processes | | Yes | Yes |
 | Mixed with v1.3.14, 56 and 52 kills | Going back and forth | | `--old` | |
-| 944 planted mistakes | That the proofs would notice | | `--mistakes` | |
+| 943 planted mistakes | That the proofs would notice | | `--mistakes` | |
 | `trial secrets` | Nothing private in a public repository | Yes | Yes | |
 | The action: ship, then verify and resume in another job from the uploaded journals | W2, W3 | | No, only GitHub can | Yes, Linux x86-64 |
 | `published=REF` | The published file, how it is fetched and checked, and `v1` | | `release --fetch v1`, then `trial check` with that file | After publishing |

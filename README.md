@@ -224,7 +224,8 @@ omitted. `verify_minutes` is 1 to 30. Optional `step_timeout_seconds` is 1 to
 600 and defaults to 120 seconds per non-verification command invocation.
 `step_wait_seconds` sets the total wait for a phase in one command: every
 `check`, `do` and pause, and also the last look at the plan and at what is
-live before a write. When the time is up before that write, nothing is
+live before a write, and the trial of a step that has changed since the
+rehearsal. When the time is up before that write, nothing is
 written. A `do` that has to be ended may take five more seconds to end. Its
 optional keys are `migrate`, `upload`, `promoting`, and `rollback`, each
 between 1 and 600 seconds. Upload and promotion default to 300 seconds each.
