@@ -27,8 +27,19 @@ pub fn chatty_hook(m: Machine, at: str, program: Vec<str>) -> Option<str> needs 
         if way.name == "alone" { std.sys.write_text("${p.dir}/verify", (std.sys.Fs.read_text("${p.dir}/verify") ?? "").replace("exec ", "sleep 1.5; echo still at work >&2\nexec "))? }
         let from = std.sys.Clock.now()
         let live = p.run(["ship"], env)
-        // One that ends well may have handed the child to a system service, which gets five seconds. A failure does not.
-        if way.name == "fails" && (std.sys.Clock.now() - from) / 1_000_000 > 4500 { return .Some("a hook that fails was waited for like one that ends well") }
+        // One that ends well may have handed the child to a system service, which gets five seconds. A failure does
+        // not. A busy machine may be as slow by itself, so the quickest of three counts.
+        let quickest = std.sys.Clock.now() - from
+        for i in 0u64..2 {
+            if way.name != "fails" || quickest < 4_500_000_000 { break }
+            let again = Project.make(m, "$at-fails-$i", program, false, "\"detach\":\"hook\",\"pass_env\":[\"ACME_KEY\"]", "")?
+            std.sys.write_text("${again.dir}/hook", "$FIRST_WORDS${way.starts}\n")?
+            make_executable("${again.dir}/hook")?
+            let since = std.sys.Clock.now()
+            let _ = again.run(["ship"], env)
+            quickest = std.num.min(quickest, std.sys.Clock.now() - since)
+        }
+        if way.name == "fails" && quickest >= 4_500_000_000 { return .Some("a hook that fails was waited for like one that ends well") }
         let id = text_of(live.line, "release")
         if live.code != 0 || text_of(live.line, "state") != "live" { return .Some("${way.name}: exit ${live.code}: ${live.line}") }
         let log = "${p.dir}/.release-records/$id.verify.log"

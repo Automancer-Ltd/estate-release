@@ -60,6 +60,7 @@ struct Acme.State {
     /// How many more checks of the rollback crash.
     crashes: u64 = 0
     uploaded: bool = false
+    half_read: bool = false
     /// The file of the rollback is there again from then on, after somebody took it away.
     saved_again_at: i64 = 0
     /// This step fails whatever it is asked, but for a `do`.
@@ -144,6 +145,8 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "cleared up" => { a.cleared += 1; a.orphan = false },
                 "hangs" => a.hangs = true,
                 "loses its migration" => a.migrated = false,
+                "has not read all" => a.half_read = true,
+                "has read all" => a.half_read = false,
                 "is uploaded already" => a.uploaded = true,
                 "its rollback crashes" => a.crashes = 9,
                 "its rollback crashes once" => a.crashes = 1,
@@ -241,6 +244,7 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
         "plan" => say_done(true, "{\"hash\":\"${a.plan}\",\"change\":\"${a.change}\",\"schema\":\"${a.schema}\"}"),
         "migrate" => say_done(a.migrated, "{\"migrations\":[\"one\"]}"),
         "upload" => say_done(a.uploaded || a.live == release && !release.is_empty(), "{\"deployments\":{\"web\":\"${if a.named.is_empty() { release.clone() } else { a.named.clone() }}\"}}"),
+        "read_live" if a.half_read => say_done(false, services(commit_named(3), "not yet sure")),
         "read_live" if a.mute && a.rolled_back => .Exited { code: 75, said: heard("") },
         "read_live" if a.rolled_back && now < a.landed_at + a.back_lag_ms => say_done(true, services(a.live_commit, a.was_live)),
         "read_live" => say_done(true, if !a.says_live.is_empty() { a.says_live.clone() } else if a.nothing_live { "{\"services\":{}}" } else if a.live.is_empty() { services(a.before, "first") } else { services(if a.mixed_up { BEFORE } else if a.live_commit.is_empty() { commit_named(a.commit) } else { a.live_commit.clone() }, if a.elsewhere { "elsewhere" } else { a.live.clone() }) }),
@@ -1060,6 +1064,10 @@ test "supersede refuses when it cannot see what is live" {
         set_up()?
         Acme.set("upload fails")
         let _ = command(["ship"])
+        // What a step says while it is not done is no answer.
+        Acme.set("has not read all")
+        assert command(["supersede", saved_id() ?? ""]).output.reason == .Some("live-state-unreadable")
+        Acme.set("has read all")
         Acme.set("nothing is live")
         assert command(["supersede", saved_id() ?? ""]).output.reason == .Some("live-state-unreadable")
     }
@@ -1801,8 +1809,10 @@ test "each state is given its own time, from when it began" {
 test "a phase that has done its work leaves no old failure behind" {
     let r = a_record("rel_00000000-0000-4000-8000-00000000000d")
     r.context.failure = .Some(Failure { kind: .Failed, at: .Uploading, reason: "no", next: "no" })
+    let again = r.clone()
     r.complete(.Uploading, Moment { ms: 1 })
-    assert r.context.failure is .None
+    again.begin(.Uploading, Moment { ms: 1 })
+    assert r.context.failure is .None && again.context.failure is .None
 }
 
 test "a release is flagged only when it took longer than the ceiling" {
