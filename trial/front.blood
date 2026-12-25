@@ -143,7 +143,7 @@ priv fn wait_long(p: Project) -> Option<str> needs { Outside } fails { std.sys.I
 
 priv fn unread(p: Project) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     // The reader is gone before anything is written.
-    std.sys.write_text("${p.dir}/unread", "#!/bin/sh\n(sleep 0.3; \"$$@\" status rel_00000000-0000-4000-8000-000000000001; echo $$? > code) | true\nsleep 1\n")?
+    std.sys.write_text("${p.dir}/unread", "#!/bin/sh\n(sleep 0.3; \"$$@\" status rel_00000000-0000-4000-8000-000000000001; echo $$? > code) | true\nuntil [ -s code ]; do sleep 0.05; done\n")?
     let _ = p.run_with(["/bin/sh", "./unread", p.program[0].clone()], [], Map.new())
     let code = (std.sys.Fs.read_text("${p.dir}/code") ?? "").trim()
     if code != "10" { return .Some("exit $code without a reader") }

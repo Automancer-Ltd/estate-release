@@ -21,7 +21,8 @@ pub fn Task.run(t: Task) -> Told needs { Outside } {
     let command = std.sys.command(t.program)
     for a in t.args { std.sys.arg(mut command, a) }
     if t.env.len() > 0 { command.env = .Some(t.env.clone()) }
-    std.sys.timeout(mut command, 900_000_000_000)
+    // Only for what hangs. A full machine has taken fifteen minutes for what takes one alone.
+    std.sys.timeout(mut command, 3_600_000_000_000)
     let done = if t.program == "blood" { in_turn(command) } else { try std.sys.run_bytes(command, 4_000_000) }
     match done {
         .Err(e) => Told { ok: false, text: "FAILED  ${t.name}: could not run ${t.program}: ${e.path}: ${e.kind}" },

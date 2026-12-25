@@ -99,7 +99,7 @@ priv fn elsewhere(p: Project) -> Option<str> needs { Outside } fails { std.sys.I
     let theirs = std.text.repeat("b", 40)
     p.controls("{\"live_commit\":\"$theirs\"}")?
     let held = p.run(["rollback"], Map.new())
-    if held.code != 3 || !text_of(held.line, "reason").starts_with("live-version-changed-elsewhere: web=$theirs") { return .Some("exit ${held.code}: ${held.line}") }
+    if held.code != 10 || !text_of(held.line, "reason").starts_with("live-version-changed-elsewhere: web=$theirs") { return .Some("exit ${held.code}: ${held.line}") }
     if writes.len() != 2 || p.lines("writes.log") != writes { return .Some("it wrote: ${std.text.join(p.lines("writes.log"), ", ")}") }
     // The way past it is the command that it names.
     let named = text_of(held.line, "next").split("To take it away all the same: release ")

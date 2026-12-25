@@ -473,17 +473,34 @@ priv fn Site.look_outside(s: Site, mut r: Record, by: u64) -> Result<(), Stop> n
             complain("release: ${now.0} runs ${now.1.deployment}, of the commit of this release. No answer of its upload that is known names it, so it is taken to be its own: that is a conclusion, and not an answer.\n")
         }
     }
-    let foreign = r.foreign_in(live)
-    if foreign.all({ f => s.take_away.contains(f.1.deployment) }) {
+    let .Some(why) = s.foreign_stop(r, live) else {
         r.context.taking_away = .Some(r.to_take(live))
         return .Ok(())
     }
+    let Refusal { reason, next } = why
+    // Where nothing of this release is live, no rollback has failed, and nobody has to wait for one.
+    .Err(if r.taken_back(live) is .Not { .. } { .Outside { reason, next } } else { .Replaced { reason, next } })
+}
+
+/// Why a rollback may not begin while `live` is live: it holds what this release did not deploy, and the command
+/// does not name it.
+priv fn Site.foreign_stop(s: Site, r: Record, live: Live) -> Option<Refusal> {
+    let foreign = r.foreign_in(live)
+    if foreign.all({ f => s.take_away.contains(f.1.deployment) }) { return .None }
     let seen = std.text.join(["${f.0} runs ${f.1.deployment} (commit ${f.1.commit})" for f in foreign], ", ")
     let names = std.text.join(["--take-away ${shell_word(f.1.deployment)}" for f in foreign], " ")
     let reason = "live-version-changed-elsewhere: ${name_all(foreign)}"
-    let next = "$seen, which this release did not deploy. Nothing was changed. To take it away all the same: release rollback ${r.id} $names"
-    // Where nothing of this release is live, no rollback has failed, and nobody has to wait for one.
-    .Err(if r.taken_back(live) is .Not { .. } { .Outside { reason, next } } else { .Replaced { reason, next } })
+    .Some(Refusal { reason, next: "$seen, which this release did not deploy. Nothing was changed. To take it away all the same: release rollback ${r.id} $names" })
+}
+
+/// Refuses a rollback that somebody asks for while somebody else's version is live. This comes before the first
+/// save, so the release stays as it was. A release that was interrupted is not refused: it would hold up every
+/// other one, and [[Site.look_outside]] can let it go. If nobody can say what is live, that look says so.
+pub fn Site.may_go_back(s: Site, r: Record) needs { Steps } fails { Refusal } {
+    if r.interrupted() || r.has_issued(.Rollback) { return }
+    let .Some(said) = s.read_live_now(r) else { return }
+    let .Some(live) = said.live() else { return }
+    if s.foreign_stop(r, live) is .Some(why) { fail why.clone() }
 }
 
 /// Asks what is live once the step has said that the release is taken back, and believes only that. A

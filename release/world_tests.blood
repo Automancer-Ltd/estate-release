@@ -1281,7 +1281,7 @@ test "when nobody can say who wrote last, only what is live decides, and only fo
         // The older of the two: what is live is not its own.
         Acme.set("the first commit again")
         let old = command(["rollback", first])
-        assert old.code == 3 && (old.output.reason ?? "").starts_with("live-version-changed-elsewhere: web=") && Acme.look().writes.len() == writes
+        assert old.code == 10 && (old.output.reason ?? "").starts_with("live-version-changed-elsewhere: web=") && Acme.look().writes.len() == writes
         Acme.set("the second commit again")
         assert command(["rollback", second]).output.state == "rolledBack" && Acme.look().writes.len() == writes + 1
     }
@@ -1613,7 +1613,8 @@ test "what writes is what was rehearsed, up to the last moment, and what goes ba
             set_up()?
             let id = command(["ship"]).output.release ?? ""
             if how == "verify" { Acme.set("unhealthy") }
-            Acme.set("swaps rollback read_live read ${count_calls("read_live read") + 1}")
+            // Somebody who asks for it is asked first whether it may begin.
+            Acme.set("swaps rollback read_live read ${count_calls("read_live read") + if how == "rollback" { 2u64 } else { 1 }}")
             let checks = count_calls("rollback check")
             provide { std.sys.Stdio.Capture } {
                 assert command([how.clone(), id]).output.state == "rolledBack" && count_calls("rollback check") == checks + 3
@@ -2103,11 +2104,13 @@ test "a rollback takes away only what this release deployed, or what the command
             Acme.set("unhealthy")
             Acme.set("says live ${services(third, "theirs")}")
             let a = command([how.clone(), id.clone()])
-            assert a.code == 3 && a.output.state == "held" && a.output.reason == .Some("live-version-changed-elsewhere: web=$third (theirs)")
+            // A verification keeps what it found. A person who is refused leaves everything as it was.
+            assert "${a.code} ${a.output.state}" == if how == "verify" { "3 held" } else { "10 refused" } && a.output.reason == .Some("live-version-changed-elsewhere: web=$third (theirs)")
+            assert saved(id)?.state.name() == (if how == "verify" { "held" } else { "live" }) && (saved(id)?.context.verify is .Some(_)) == (how == "verify")
             assert a.output.next == .Some("web runs theirs (commit $third), which this release did not deploy. Nothing was changed. To take it away all the same: release rollback $id --take-away theirs")
             assert Acme.look().writes == ["migrate", "upload"]
             // Naming another one does not help, and naming nothing neither.
-            assert command(["rollback", id.clone(), "--take-away", "other"]).code == 3 && command(["rollback", id.clone()]).code == 3
+            assert command(["rollback", id.clone(), "--take-away", "other"]).code == 10 && command(["rollback", id.clone()]).code == 10
             assert Acme.look().writes == ["migrate", "upload"]
             // It does not hold up a new release, and it can be verified again.
             assert !saved(id)?.interrupted() && saved(id)?.entry(permit.place_of(saved(id)?)?, .Verify) == .Some(.Verifying)
@@ -2139,8 +2142,9 @@ test "where the step finds nothing to take back, somebody else's version is told
         let id = command(["ship"]).output.release ?? ""
         Acme.set("deployed by ")
         Acme.set("says live ${services(commit_named(3), "theirs")}")
+        Acme.set("unhealthy")
         let from = Moment.now().ms
-        let a = command(["rollback", id])
+        let a = command(["verify", id])
         assert a.code == 3 && a.output.reason == .Some("live-version-changed-elsewhere: web=${commit_named(3)} (theirs)")
         assert Acme.look().writes == ["migrate", "upload"] && Moment.now().ms == from
     }
@@ -2154,9 +2158,12 @@ test "a release that never was live and was taken over is still one to take back
         Acme.set("deployed by ")
         Acme.set("says live ${services(commit_named(3), "theirs")}")
         std.sys.Clock.TestControl.advance(std.time.seconds(300))
-        for words in ["rollback $id", "resume $id", "rollback $id"] {
+        // It was interrupted, so a refusal would hold up every other release. It is let go, and refused from then on.
+        for c in [("rollback $id", 3u8), ("resume $id", 3), ("rollback $id", 10)] {
+            let words = c.0.clone()
             let a = command([w.clone() for w in words.split(" ")])
-            assert "$words: ${a.code} ${a.output.reason ?? ""}" == "$words: 3 live-version-changed-elsewhere: web=${commit_named(3)} (theirs)"
+            assert !saved(id)?.interrupted()
+            assert "$words: ${a.code} ${a.output.reason ?? ""}" == "$words: ${c.1} live-version-changed-elsewhere: web=${commit_named(3)} (theirs)"
         }
         assert command(["verify", id]).code == 10 && Acme.look().writes == ["migrate", "upload"]
     }
@@ -2302,7 +2309,7 @@ test "a release whose rollback may not begin keeps what its verification found, 
         Acme.set("unhealthy")
         let a = command(["verify", id.clone()])
         assert a.code == 3 && a.output.state == "held" && a.output.reason == .Some("previous-write-not-cleared") && a.output.next is .Some(n) && n.contains(".$id.writing")
-        assert saved(id)?.state is .Held && saved(id)?.context.verify is .Some(_) && !saved(id)?.interrupted()
+        assert saved(id)?.state is .Held && saved(id)?.context.verify is .Some(_) && saved(id)?.context.verification_failed && !saved(id)?.interrupted()
         std.sys.Fs.remove("$JOURNAL/.$id.writing")?
         assert command(["resume", id]).output.state == "rolledBack"
     }
@@ -2364,7 +2371,7 @@ test "each version of somebody else has to be named" {
         let third = commit_named(3)
         Acme.set("says live ${web_and_api((third.clone(), "x1"), (third.clone(), "x 2"))}")
         let a = command(["rollback", id.clone(), "--take-away", "x1"])
-        assert a.code == 3 && a.output.reason == .Some("live-version-changed-elsewhere: api=$third (x 2), web=$third (x1)") && a.output.next == .Some("api runs x 2 (commit $third), web runs x1 (commit $third), which this release did not deploy. Nothing was changed. To take it away all the same: release rollback $id --take-away 'x 2' --take-away x1")
+        assert a.code == 10 && a.output.reason == .Some("live-version-changed-elsewhere: api=$third (x 2), web=$third (x1)") && a.output.next == .Some("api runs x 2 (commit $third), web runs x1 (commit $third), which this release did not deploy. Nothing was changed. To take it away all the same: release rollback $id --take-away 'x 2' --take-away x1")
         assert Acme.look().writes == ["migrate", "upload"]
         assert command(["rollback", id, "--take-away", "x1", "--take-away", "x 2"]).code != 3 && Acme.look().writes == ["migrate", "upload", "rollback"]
     }
@@ -2376,7 +2383,7 @@ test "a version that somebody else deployed of the old commit is theirs too, and
         let id = command(["ship"]).output.release ?? ""
         Acme.set("says live ${services(BEFORE, "another deployment of it")}")
         let a = command(["rollback", id.clone()])
-        assert a.code == 3 && a.output.reason == .Some("live-version-changed-elsewhere: web=$BEFORE (another deployment of it)") && Acme.look().writes == ["migrate", "upload"]
+        assert a.code == 10 && a.output.reason == .Some("live-version-changed-elsewhere: web=$BEFORE (another deployment of it)") && Acme.look().writes == ["migrate", "upload"]
         assert command(["rollback", id.clone(), "--take-away", "another deployment of it"]).output.state == "rolledBack" && Acme.look().writes == ["migrate", "upload", "rollback"]
         assert saved(id)?.context.rollback is .Some(b) && b.restored.lookup("web") == .Some(BEFORE)
     }
