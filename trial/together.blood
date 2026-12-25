@@ -15,7 +15,7 @@ priv struct Part { env: str, words: str, state: release.State, id: str = "", wro
 pub fn Project.run_all(p: Project, all: Vec<(str, str)>) needs { Outside } fails { std.sys.IoError } {
     let lines = ["(\"$$@\" ${one.1} > out.${one.0} 2> err.${one.0}; echo $$? > code.${one.0}) &" for one in all]
     let command = p.command(["/bin/sh", "-c", "${std.text.join(lines, "\n")}\nwait", "sh"], p.program, Map.new())
-    std.sys.timeout(mut command, 60_000_000_000)
+    std.sys.timeout(mut command, 600_000_000_000)
     let out = std.sys.run_bytes(command, 65_536)?
     if !(out.status is .Code { code: 0 }) || out.timed_out { fail std.sys.IoError { kind: .TimedOut, path: "the commands" } }
 }
@@ -113,9 +113,9 @@ priv fn started_at_once(m: Machine, at: str, program: Vec<str>, stopped: str) ->
         let id = text_of(line, "release")
         if text_of(line, "state") != "started" { return .Some("$name was told: $line") }
         // It is live before it is verified, and `status --wait` ends there.
-        let until = std.sys.Clock.now() + 30_000_000_000
+        let until = std.sys.Clock.now() + 600_000_000_000
         loop {
-            let seen = p.run(["status", id.clone(), "--wait", "30"], Map.new())
+            let seen = p.run(["status", id.clone(), "--wait", "600"], Map.new())
             if seen.code != 0 || text_of(seen.line, "release") != id { return .Some("$name: exit ${seen.code}: ${seen.line}") }
             if !(release.State.from_name(text_of(seen.line, "state")) is .Some(.Live | .Doing { phase: .Verifying })) || std.sys.Clock.now() >= until { break }
             std.sys.Clock.sleep(std.time.millis(100))

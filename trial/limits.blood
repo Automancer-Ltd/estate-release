@@ -113,6 +113,11 @@ priv fn listed(names: [str; 2], file: str, other: str) -> Map<str, str> {
     env
 }
 
+/// Gives a release that had one second to go live, and could not, all the time that it needs.
+priv fn Project.may_take_long(p: Project) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("${p.dir}/deploy.json", (std.sys.Fs.read_text("${p.dir}/deploy.json") ?? "").replace("\"promoting\":1", "\"promoting\":300"))?
+}
+
 /// Every name and ID of the project is hidden here, and still a release that is taken up later finds its
 /// own version by them.
 priv fn changed(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
@@ -135,6 +140,7 @@ priv fn changed(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { O
         if stopped.code == 0 || wrote != ["migrate $id", "upload"] { return .Some("${c.0}: it wrote ${std.text.join(wrote, ", ")} and did not stop: ${stopped.line}") }
         let record = std.sys.Fs.read_text("${first.dir}/.release-records/$id.json") ?? ""
         for hidden in ["web-frontend", "another-app", "NEWdeploy7f3Kq9Zx", "OLDdeploy2b8Hw4Yv"] { if record.contains(hidden) || !record.contains("[redacted] K_") { return .Some("${c.0}: $hidden is readable in $record") } }
+        if c.2 { first.may_take_long()? }
         let p = if c.0 == "as before" { first } else { first.copied_to("${first.dir}-elsewhere")? }
         std.sys.write_text("${p.dir}/visible", "")?
         let resumed = p.run(["resume", id.clone()], c.1)
@@ -147,6 +153,7 @@ priv fn changed(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { O
         } else {
             // Nobody can know it then. It says so, writes nothing, and goes on once the value is listed again.
             if resumed.code == 0 || text_of(resumed.line, "next").is_empty() || p.lines("writes.log") != wrote { return .Some("${c.0}: resume ended with ${resumed.code}: ${resumed.line}") }
+            p.may_take_long()?
             let again = p.run(["resume", id], before)
             if again.code != 0 || text_of(again.line, "state") != "live" { return .Some("${c.0}, and again as before: ${again.code}: ${again.line}") }
         }

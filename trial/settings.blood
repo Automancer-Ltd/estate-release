@@ -9,7 +9,7 @@ priv const FALLS_SILENT: str = "#!/bin/sh\ngrep -q '^rollback' writes.log && exi
 
 pub fn settings_only(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     for way in ["by hand", "after verify", "the step lies", "nobody answers"] {
-        let p = Project.make(m, "$at-${way.replace(" ", "-")}", program, true, "\"step_wait_seconds\":{\"rollback\":3}", "")?
+        let p = Project.make(m, "$at-${way.replace(" ", "-")}", program, true, "\"step_wait_seconds\":{\"rollback\":${if way == "by hand" || way == "after verify" { "300" } else { "20" }}}", "")?
         let first = p.goes_live()?
         let second = p.goes_live()?
         if p.lives() != second { return .Some("$way: $second went live, and the provider has ${p.lives()}") }

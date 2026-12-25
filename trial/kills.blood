@@ -62,7 +62,7 @@ priv fn every_kill(first: Version, second: Version) -> Vec<Kill> {
     kills.push(Kill.new("uploading do", .KeeperFrozen))
     // A worker that let go of the lock: ended with a step that was stopped, whatever else it let
     // go of, and still found when the keeper is gone as well, even past the time limit.
-    kills.push(Kill { worker_seconds: 2, ..Kill.new("uploading do", .Step) })
+    kills.push(Kill { worker_seconds: 10, ..Kill.new("uploading do", .Step) })
     for worker_seconds in [5u64, 10] { kills.push(Kill { worker_seconds, ..Kill.new("uploading do", .All) }) }
     kills
 }
@@ -102,13 +102,23 @@ priv fn Project.route_is_closed_to_node(p: Project) -> bool needs { std.sys.Fs }
 /// How many [[others]] there are. If one is lost, the suite is not whole.
 priv const OTHERS: u64 = 7
 
+/// How the reason begins of a trial that did not get as far as its kill.
+priv const NOT_YET: str = "before the kill: "
+
 /// What went wrong, if anything did.
 pub fn Kill.act_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } {
-    k.try_out(m, at, first, second) catch { std.sys.IoError { kind, path } => .Some("the trial itself broke: $path: $kind") }
+    // Steps have three seconds here, because some kills are only over when that time is. A slow machine may need more
+    // before anything is killed. Then nothing was tried, and it begins again.
+    let why: Option<str> = .None
+    for turn in 0u64..5 {
+        why = k.try_out(m, at + turn * 1000, first, second) catch { std.sys.IoError { kind, path } => .Some("the trial itself broke: $path: $kind") }
+        if !(why is .Some(w) && w.starts_with(NOT_YET)) { break }
+    }
+    why
 }
 
 pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
-    let p = Project.make(m, "k$at", first, true, "\"step_wait_seconds\":{\"upload\":8,\"migrate\":8,\"rollback\":8}", "")?
+    let p = Project.make(m, "k$at", first, true, "\"step_timeout_seconds\":3,\"step_wait_seconds\":{\"upload\":8,\"migrate\":8,\"rollback\":8}", "")?
     let health = if k.ends == "rolledBack" { "failed" } else { "ok" }
     p.controls("{}")?
     let words: Vec<str> = [k.command.clone()]
@@ -117,7 +127,7 @@ pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<s
     let ships: u64 = (if k.again { 1 } else { 0 }) + (if k.command == "verify" { 1 } else { 0 })
     for i in 0..ships {
         let live = p.run(["ship"], Map.new())
-        if live.code != 0 { return .Some("an earlier ship did not go live: ${live.line}") }
+        if live.code != 0 { return .Some("${NOT_YET}an earlier ship did not go live: ${live.line}") }
         let id = text_of(live.line, "release")
         if i + 1 == ships && k.command == "verify" { words = ["verify", id] } else { before_it = id }
     }
@@ -133,7 +143,7 @@ pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<s
     }
     if step == 0 {
         std.sys.IoChild.abort(move running)
-        return .Some("never reached ${k.at}")
+        return .Some("${NOT_YET}never reached ${k.at}")
     }
     let keeper = parent_of(step)
     let release = running.pid().to_u64()
@@ -161,7 +171,7 @@ pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<s
     std.sys.Clock.sleep(std.time.millis(700))
     let beside = orphan_alive && p.lines("writes.log").len() > before
     let went: Result<(), std.sys.IoError> = if hangs { .Ok(()) } else { try std.sys.write_text("${p.dir}/go", "") }
-    let ended = carrying.wait_within(60_000_000_000) catch { std.sys.IoError { .. } => .None }
+    let ended = carrying.wait_within(600_000_000_000) catch { std.sys.IoError { .. } => .None }
     if ended is .None {
         std.sys.IoChild.abort(move carrying)
         return .Some("the command never came back")
@@ -250,7 +260,7 @@ pub fn leave_files_open(m: Machine) needs { std.sys.Fs, std.os.Libc } fails { st
 /// An old release has gone live, but its killed upload hangs and will write once more. The next
 /// release must not write before that.
 priv fn overtaken(m: Machine, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
-    let p = Project.make(m, "overtaken", first, true, "\"step_wait_seconds\":{\"upload\":8,\"migrate\":8}", "")?
+    let p = Project.make(m, "overtaken", first, true, "\"step_timeout_seconds\":3,\"step_wait_seconds\":{\"upload\":8,\"migrate\":8}", "")?
     p.controls("{\"pause\":\"uploading did\",\"again\":true}")?
     let running = p.start(first, ["ship"])?
     let step: u64 = 0
@@ -266,6 +276,7 @@ priv fn overtaken(m: Machine, first: Vec<str>, second: Vec<str>) -> Option<str> 
     changed?
     let old = p.ids()[0].clone()
     let resumed = p.run_with(second, ["resume", old.clone()], Map.new())
+    for _ in 0..24 { if text_of(resumed.line, "state") == "live" { break }; resumed = p.run_with(second, ["resume", old.clone()], Map.new()) }
     if text_of(resumed.line, "state") != "live" { return .Some("the old release did not go live: ${resumed.line}") }
     let _ = p.commit()
     let shipping = p.start(second, ["ship"])?

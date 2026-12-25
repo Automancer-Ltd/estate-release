@@ -199,7 +199,7 @@ priv fn for_blood(env: Vec<str>, remembers: bool) -> Vec<str> {
     // Blood remembers which tests have passed for exactly the code that they reach. Before a release nobody asks it.
     if !remembers { all.push("BLOOD_NO_VERDICT_CACHE=1") }
     // The models are slow on a small or busy machine. The usual limit is for tests that hang.
-    if !env.any({ v => v.starts_with("BLOOD_TEST_TIMEOUT_MS=") }) { all.push("BLOOD_TEST_TIMEOUT_MS=240000") }
+    if !env.any({ v => v.starts_with("BLOOD_TEST_TIMEOUT_MS=") }) { all.push("BLOOD_TEST_TIMEOUT_MS=1800000") }
     all
 }
 

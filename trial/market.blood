@@ -186,8 +186,9 @@ priv fn Market.contradicts(m: Market, state: str, x: Mix, before_going: Market) 
     ""
 }
 
-priv fn Mix.play(x: Mix, m: Machine, at: u64, program: Vec<str>) -> Outcome needs { Outside } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let p = Project.make(m, "b$at", program, true, "\"write_settle_ms\":1,\"retry_delay_ms\":10,\"step_wait_seconds\":{\"upload\":3,\"promoting\":3,\"rollback\":3}", "")?
+/// Each phase may take `seconds`.
+priv fn Mix.play(x: Mix, m: Machine, at: u64, program: Vec<str>, seconds: u64) -> Outcome needs { Outside } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let p = Project.make(m, "b$at", program, true, "\"write_settle_ms\":1,\"retry_delay_ms\":10,\"step_wait_seconds\":{\"upload\":$seconds,\"promoting\":$seconds,\"rollback\":$seconds}", "")?
     let me = std.sys.Process.self_path()?
     for step in STEPS { std.sys.write_text("${p.dir}/$step", "#!/bin/sh\nexec '$me' market $step \"$$1\"\n")? }
     // No migrations here: they change nothing of what is live.
@@ -238,14 +239,14 @@ priv struct Beside {
     @std.Json(omit_empty: true) why: str = ""
 }
 
-priv fn Mix.played(x: Mix, m: Machine, at: u64, program: Vec<str>) -> Outcome needs { Outside } {
-    let done: Option<Outcome> = try { x.play(m, at, program)? }
+priv fn Mix.played(x: Mix, m: Machine, at: u64, program: Vec<str>, seconds: u64) -> Outcome needs { Outside } {
+    let done: Option<Outcome> = try { x.play(m, at, program, seconds)? }
     done ?? Outcome { answer: "it broke", against: "", late: true }
 }
 
 /// Plays every mixture. What comes back is in the order of [[mixes]].
 priv fn play_beside(program: Vec<str>, m: Machine, picked: Vec<(str, Mix)>) -> Vec<Outcome> needs { Outside, std.tasks.Tasks } {
-    in_order(std.tasks.run_workers(64, { w => [picked[i].1.played(m, i, program) for i in 0..picked.len() if i % 64 == w] }))
+    in_order(std.tasks.run_workers(64, { w => [picked[i].1.played(m, i, program, 3) for i in 0..picked.len() if i % 64 == w] }))
 }
 
 pub fn beside(program: Vec<str>, m: Machine, cases: Cases) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -264,11 +265,11 @@ pub fn beside(program: Vec<str>, m: Machine, cases: Cases) -> u8 needs { Outside
         let expected = if ours && !want.new.is_empty() { want.new.clone() } else { want.old.clone() }
         let unexplained = !want.new.is_empty() && !whys.contains(want.why)
         let got = answers[i].clone()
-        // What ran out of time while 64 of them were playing is played again, alone, up to three times. Any other answer stands.
+        // What ran out of time while 64 of them were playing is played again, alone and with 20, 40 and 60 seconds for each phase. Any other answer stands.
         for turn in 1..4 {
             if !got.late || got.answer == expected { break }
             again += 1
-            got = picked[i].1.played(m, turn * all.len() + i, program)
+            got = picked[i].1.played(m, turn * all.len() + i, program, turn * 20)
         }
         if got.answer == expected && !unexplained && (!ours || got.against.is_empty()) { continue }
         wrong += 1

@@ -43,7 +43,7 @@ pub fn Project.make(m: Machine, name: str, program: Vec<str>, github: bool, rele
     make_executable("$dir/broken-detach")?
     let place = if github { "github-actions" } else { "fleet" }
     let extra = if release.is_empty() { "" } else { ",$release" }
-    let block = "\"machine\":\"v1\",\"route\":\"acme/web:test\",\"runs_in\":\"$place\",\"verify_minutes\":1,\"step_timeout_seconds\":3,\"retry_delay_ms\":25,\"write_settle_ms\":300$extra"
+    let block = "\"machine\":\"v1\",\"route\":\"acme/web:test\",\"runs_in\":\"$place\",\"verify_minutes\":1,\"step_timeout_seconds\":15,\"retry_delay_ms\":25,\"write_settle_ms\":300$extra"
     let steps = "\"steps\":{\"identify\":\"identify\",\"plan\":\"plan\",\"migrate\":\"migrate\",\"upload\":\"upload\",\"read_live\":\"read_live\",\"verify\":\"verify\",\"rollback\":\"rollback\"}"
     let deploy = if whole.is_empty() { "{\"project\":\"acme/web\",\"environment\":\"test\",\"release\":{$block,$steps}}" } else { whole.replace("BLOCK", "$block,$steps") }
     std.sys.write_text("$dir/deploy.json", deploy)?
@@ -98,7 +98,8 @@ pub fn Project.run(p: Project, args: Vec<str>, env: Map<str, str>) -> Ran needs 
 
 pub fn Project.run_with(p: Project, program: Vec<str>, args: Vec<str>, env: Map<str, str>) -> Ran needs { Outside } {
     let command = p.command(program, args, env)
-    std.sys.timeout(mut command, 60_000_000_000)
+    // Only for what hangs. No trial counts on it.
+    std.sys.timeout(mut command, 600_000_000_000)
     let out = std.sys.run_bytes(command, 1_000_000) catch { std.sys.IoError { .. } => return Ran { code: 255, line: "did not start" } }
     let _: Option<()> = try { std.sys.write_text("${p.dir}/stderr.log", "${std.sys.Fs.read_text("${p.dir}/stderr.log") ?? ""}${std.text.from_utf8_lossy(out.stderr)}")? }
     let code: u8 = match out.status { .Code { code } => code, _ => 254 }

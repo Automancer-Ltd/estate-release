@@ -7,13 +7,37 @@ priv struct Way { name: str, starts: str, last: bool = false }
 /// The first words come in two pieces, and the second line is a `Basic` login in Base64.
 priv const FIRST_WORDS: str = "#!/bin/sh\nprintf 'starts with MADEUP' >&2; sleep 0.1; printf 'key7Zq81xWv\\n' >&2\necho \"Basic `printf 'u:%s' \"$$ACME_KEY\" | base64`\"\n"
 
+/// Starts the child, and waits until it is at work, however long this machine takes for that.
+priv const AND_WAITS: str = "rm -f begun; \"$$@\" &\nuntil [ -s begun ]; do sleep 0.05; done"
+
+/// How long a ship takes whose hook ends with `code` and starts nothing.
+priv fn takes_with(m: Machine, at: str, program: Vec<str>, code: u64) -> u64 needs { Outside } fails { std.sys.IoError } {
+    let p = Project.make(m, at, program, false, "\"detach\":\"hook\"", "")?
+    std.sys.write_text("${p.dir}/hook", "#!/bin/sh\nexit $code\n")?
+    make_executable("${p.dir}/hook")?
+    let from = std.sys.Clock.now()
+    let _ = p.run(["ship"], Map.new())
+    std.sys.Clock.now() - from
+}
+
+/// One that ends well may have handed the child to a system service, which gets five seconds. A failure does not.
+/// No fixed time says so on every machine, so the two are compared, one right after the other. A machine that is
+/// busy can hide the difference in one pair, but not in ten. Where failures are waited for as well, no pair has it.
+priv fn failure_is_waited_for(m: Machine, at: str, program: Vec<str>) -> bool needs { Outside } fails { std.sys.IoError } {
+    for i in 0u64..10 {
+        let fails = takes_with(m, "$at-fails-$i", program, 3)?
+        if fails + 2_500_000_000 < takes_with(m, "$at-ends-$i", program, 0)? { return false }
+    }
+    true
+}
+
 /// The hook writes what `set -x` would show, on both outputs, before and after it starts the child, and ends
 /// or stays. The log has its words without the credential, and the child's own.
 pub fn chatty_hook(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
     let ways: Vec<Way> = [
-        Way { name: "exec", starts: "exec \"$$@\"" }, Way { name: "behind", starts: "\"$$@\" &\nsleep 0.3; echo behind $$ACME_KEY", last: true }
+        Way { name: "exec", starts: "exec \"$$@\"" }, Way { name: "behind", starts: "$AND_WAITS; echo behind $$ACME_KEY", last: true }
         // Some fleets end all that a command started, once it has returned.
-        Way { name: "alone", starts: "\"$$@\" &\nsleep 0.5; kill -9 $$PPID" }
+        Way { name: "alone", starts: "$AND_WAITS; kill -9 $$PPID" }
         Way { name: "beside", starts: "\"$$@\"\necho beside $$ACME_KEY >&2", last: true }, Way { name: "fails", starts: "exit 3" }
     ]
     let env: Map<str, str> = Map.new()
@@ -24,26 +48,12 @@ pub fn chatty_hook(m: Machine, at: str, program: Vec<str>) -> Option<str> needs 
         std.sys.write_text("${p.dir}/hook", "$FIRST_WORDS${way.starts}\n")?
         make_executable("${p.dir}/hook")?
         // The child is still at work when whatever listens to the hook is ended.
-        if way.name == "alone" { std.sys.write_text("${p.dir}/verify", (std.sys.Fs.read_text("${p.dir}/verify") ?? "").replace("exec ", "sleep 1.5; echo still at work >&2\nexec "))? }
-        let from = std.sys.Clock.now()
+        std.sys.write_text("${p.dir}/verify", (std.sys.Fs.read_text("${p.dir}/verify") ?? "").replace("exec ", "echo > begun\n${if way.name == "alone" { "sleep 1.5; echo still at work >&2\n" } else { "" }}exec "))?
         let live = p.run(["ship"], env)
-        // One that ends well may have handed the child to a system service, which gets five seconds. A failure does
-        // not. A busy machine may be as slow by itself, so the quickest of three counts.
-        let quickest = std.sys.Clock.now() - from
-        for i in 0u64..2 {
-            if way.name != "fails" || quickest < 4_500_000_000 { break }
-            let again = Project.make(m, "$at-fails-$i", program, false, "\"detach\":\"hook\",\"pass_env\":[\"ACME_KEY\"]", "")?
-            std.sys.write_text("${again.dir}/hook", "$FIRST_WORDS${way.starts}\n")?
-            make_executable("${again.dir}/hook")?
-            let since = std.sys.Clock.now()
-            let _ = again.run(["ship"], env)
-            quickest = std.num.min(quickest, std.sys.Clock.now() - since)
-        }
-        if way.name == "fails" && quickest >= 4_500_000_000 { return .Some("a hook that fails was waited for like one that ends well") }
         let id = text_of(live.line, "release")
         if live.code != 0 || text_of(live.line, "state") != "live" { return .Some("${way.name}: exit ${live.code}: ${live.line}") }
         let log = "${p.dir}/.release-records/$id.verify.log"
-        for _ in 0u64..200 {
+        for _ in 0u64..2000 {
             let has_ended = text_of(p.run(["status", id.clone()], env).line, "state") == "verified"
             if has_ended && (!way.last || (std.sys.Fs.read_text(log) ?? "").contains("${way.name} ")) { break }
             std.sys.Clock.sleep(std.time.millis(100))
@@ -56,7 +66,7 @@ pub fn chatty_hook(m: Machine, at: str, program: Vec<str>) -> Option<str> needs 
         // Whichever way it was started, the child says its result there, and once.
         if std.text.count(text, "\"state\":\"verified\"") != 1 { return .Some("${way.name}: the child's result is not there once: $text") }
     }
-    .None
+    if failure_is_waited_for(m, at, program)? { .Some("a hook that fails was waited for like one that ends well") } else { .None }
 }
 
 /// Reading a named pipe waits for a writer, and none would ever come.

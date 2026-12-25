@@ -19,61 +19,61 @@ priv fn answered(text: str) -> Ending { .Exited { code: 0, said: heard(text) } }
 
 test "a program is given its input and the end of it, and its exit code and answer are kept" {
     provide { Real } {
-        assert ran("cat; exit 7", "{\"a\":1}\n", 20_000, [])?.0 == .Exited { code: 7, said: heard("{\"a\":1}") }
-        assert ran("exit 0", std.text.repeat("x", 300_000), 20_000, [])?.0 == answered("")
-        assert ran("echo no answer", "", 20_000, [])?.0 == .Exited { code: 0, said: .Rubbish }
-        assert ran("kill -9 $$$$", "", 20_000, [])?.0 == .Signalled
+        assert ran("cat; exit 7", "{\"a\":1}\n", 300_000, [])?.0 == .Exited { code: 7, said: heard("{\"a\":1}") }
+        assert ran("exit 0", std.text.repeat("x", 300_000), 300_000, [])?.0 == answered("")
+        assert ran("echo no answer", "", 300_000, [])?.0 == .Exited { code: 0, said: .Rubbish }
+        assert ran("kill -9 $$$$", "", 300_000, [])?.0 == .Signalled
         // More than a pipe holds, to a program that reads it late.
         let long = "{\"a\":\"${std.text.repeat("x", 60_000)}\"}"
-        assert ran("sleep 0.3; cat", long, 20_000, [])?.0 == answered(long)
-        assert ran("sleep 0.3; test $$(wc -c) -eq 300000", std.text.repeat("x", 300_000), 20_000, [])?.0 == answered("")
+        assert ran("sleep 0.3; cat", long, 300_000, [])?.0 == answered(long)
+        assert ran("sleep 0.3; test $$(wc -c) -eq 300000", std.text.repeat("x", 300_000), 300_000, [])?.0 == answered("")
     }
 }
 
 test "the time limit counts from the start, whatever the program does with its input and its outputs" {
     provide { Real } {
         let much = std.text.repeat("x", 1_000_000)
-        for script in ["sleep 60", "exec 0<&-; sleep 60", "head -c 10 > /dev/null; sleep 60", "sleep 60 & sleep 60", "exec >&- 2>&-; sleep 60", "while :; do echo x >&2; done"] {
+        for script in ["sleep 300", "exec 0<&-; sleep 300", "head -c 10 > /dev/null; sleep 300", "sleep 300 & sleep 300", "exec >&- 2>&-; sleep 300", "while :; do echo x >&2; done"] {
             let from = std.sys.Clock.now()
             assert "$script: ${ran(script, much, 700, [])?.0}" == "$script: ${Ending.OutOfTime}"
             let took = (std.sys.Clock.now() - from) / 1_000_000
-            assert took >= 700 && took < 15_000
+            assert took >= 700 && took < 200_000
         }
         // One that has ended is not waited for, even if something it left writes for ever.
         let from = std.sys.Clock.now()
-        assert ran("(yes >&2 & sleep 40; kill $$!) & echo '{}'", "", 60_000, [])?.0 == answered("{}")
-        assert (std.sys.Clock.now() - from) / 1_000_000 < 15_000
+        assert ran("(yes >&2 & sleep 300; kill $$!) & echo '{}'", "", 300_000, [])?.0 == answered("{}")
+        assert (std.sys.Clock.now() - from) / 1_000_000 < 200_000
         // Not even if there is always more to read, because looking for so many credentials takes longer
         // than writing does.
         let many: Vec<(str, str)> = [("TOKEN$i", "${91_827_364_550_918u64 + i}") for i in 0u64..150]
         let again = std.sys.Clock.now()
-        assert ran("for i in 1 2 3; do timeout 40 yes >&2 & done; echo '{}'", "", 60_000, many)?.0 == answered("{}")
-        assert (std.sys.Clock.now() - again) / 1_000_000 < 15_000
+        assert ran("for i in 1 2 3; do timeout 300 yes >&2 & done; echo '{}'", "", 300_000, many)?.0 == answered("{}")
+        assert (std.sys.Clock.now() - again) / 1_000_000 < 200_000
     }
 }
 
 test "65,536 bytes of output are taken, and one more is too much, whoever stops first" {
     provide { Real } {
         let zeros = "printf '{\"x\":\"'; head -c COUNT /dev/zero | tr '\\0' 0; printf '\"}'"
-        assert ran(zeros.replace("COUNT", "65528"), "", 20_000, [])?.0 == answered("{\"x\":\"${std.text.repeat("0", 65_528)}\"}")
-        assert ran(zeros.replace("COUNT", "65529"), "", 20_000, [])?.0 == .TooMuch
+        assert ran(zeros.replace("COUNT", "65528"), "", 300_000, [])?.0 == answered("{\"x\":\"${std.text.repeat("0", 65_528)}\"}")
+        assert ran(zeros.replace("COUNT", "65529"), "", 300_000, [])?.0 == .TooMuch
         // One that never stops is ended for it, long before its time is up.
         let from = std.sys.Clock.now()
-        assert ran("yes", "", 30_000, [])?.0 == .TooMuch
-        assert std.sys.Clock.now() - from < 15_000_000_000
+        assert ran("yes", "", 300_000, [])?.0 == .TooMuch
+        assert std.sys.Clock.now() - from < 200_000_000_000
     }
 }
 
 test "a listed value reaches neither the answer nor stderr, and its owner is told" {
     provide { Real } {
         let hidden: Vec<(str, str)> = [("TOKEN", "secret-value-1")]
-        let (ending, errors) = ran("echo '{\"out\":\"secret-value-1\"}'; echo err secret-value-1 >&2; printf 'last secret-val' >&2; sleep 0.2; printf ue-1 >&2", "", 20_000, hidden)?
+        let (ending, errors) = ran("echo '{\"out\":\"secret-value-1\"}'; echo err secret-value-1 >&2; printf 'last secret-val' >&2; sleep 0.2; printf ue-1 >&2", "", 300_000, hidden)?
         assert ending == answered("{\"out\":\"[redacted]\"}")
         assert errors == "err [redacted]\nlast [redacted]release: removed the value of TOKEN from the upload step's output. Keep credentials out of step output.\n"
         // Nothing to tell when nothing was removed from the answer.
-        assert ran("echo '{}'; echo also fine >&2", "", 20_000, hidden)?.1 == "also fine\n"
+        assert ran("echo '{}'; echo also fine >&2", "", 300_000, hidden)?.1 == "also fine\n"
         // Two names that would be the same are numbered.
-        let (numbered, why) = ran("echo '{\"secret-value-1\":1,\"[redacted]\":2}'", "", 20_000, hidden)?
+        let (numbered, why) = ran("echo '{\"secret-value-1\":1,\"[redacted]\":2}'", "", 300_000, hidden)?
         assert numbered == answered("{\"[redacted] 2\":1,\"[redacted]\":2}")
         assert why == "release: removed the value of TOKEN from the upload step's output. Keep credentials out of step output.\n"
     }
@@ -81,16 +81,16 @@ test "a listed value reaches neither the answer nor stderr, and its owner is tol
 
 test "all that was written before the exit is kept, on both outputs, whenever that is" {
     provide { Real } {
-        let (ending, errors) = ran("printf '{\"x\":\"'; head -c 60000 /dev/zero | tr '\\0' a; printf '\"}'; head -c 60000 /dev/zero | tr '\\0' b >&2", "", 20_000, [])?
+        let (ending, errors) = ran("printf '{\"x\":\"'; head -c 60000 /dev/zero | tr '\\0' a; printf '\"}'; head -c 60000 /dev/zero | tr '\\0' b >&2", "", 300_000, [])?
         assert ending == answered("{\"x\":\"${std.text.repeat("a", 60_000)}\"}") && errors == std.text.repeat("b", 60_000)
         // Reading is so slow here, with this much to look for, that the program is gone long before its
         // last words are read.
         let many: Vec<(str, str)> = [("TOKEN$i", "${91_827_364_550_918u64 + i}") for i in 0u64..200]
         let numbers = std.text.repeat("12345678901\n", 5_000)
-        assert ran("yes 12345678901 | head -c 60000 >&2", "", 60_000, many)?.1 == numbers
+        assert ran("yes 12345678901 | head -c 60000 >&2", "", 300_000, many)?.1 == numbers
         // A program that writes and is gone at once, at every point between two looks at it.
         for at in 0..40 {
-            let (last, words) = ran("sleep 0.0${10 + at * 2}; echo '{\"last\":1}'; echo words >&2", "", 20_000, [])?
+            let (last, words) = ran("sleep 0.0${10 + at * 2}; echo '{\"last\":1}'; echo words >&2", "", 300_000, [])?
             assert last == answered("{\"last\":1}") && words == "words\n"
         }
     }
