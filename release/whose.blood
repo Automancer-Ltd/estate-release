@@ -11,8 +11,8 @@ namespace release
 pub struct Ours {
     /// The deployment that the upload's answer names.
     pub named: Option<str> = .None
-    /// The upload went out and gave no answer. Then a new deployment of the released commit is taken to be its
-    /// own. That is a conclusion and not an answer.
+    /// An upload went out and gave no answer, or it was made more than once and only the last one is known. Then
+    /// a new deployment of the released commit is taken to be its own. That is a conclusion and not an answer.
     pub unsaid: bool = false
 }
 
@@ -21,6 +21,8 @@ pub struct Compared {
     pub commit: str
     pub before: Option<Service>
     pub ours: Ours
+    /// Whether this release has seen itself live there.
+    pub seen: bool
     pub going: Option<Service>
     pub now: Option<Service>
 }
@@ -37,7 +39,7 @@ pub enum Whose {
     /// Another deployment of the commit from before.
     Again
     Ours
-    /// The released commit, after an upload that gave no answer.
+    /// The released commit, where an upload gave no answer that names it.
     Concluded
     Somebody
 }
@@ -68,7 +70,8 @@ pub enum Left {
     Unclear
     /// What had to go is still live.
     Still
-    /// What was there before is gone.
+    /// What was there before is gone. Or this release was live there, and was no longer listed when its
+    /// rollback was about to write, so nobody saw it go.
     Missing
     /// Somebody else has deployed where this release had, in place of what was there before.
     Replaced
@@ -81,7 +84,7 @@ pub fn left_of(f: Compared) -> Left {
     let w = whose(f)
     if f.now is .Some(now) && now.is(f.going) && !(w is .Before | .BeforeAndOurs) { return .Still }
     match w {
-        .Nobody => if f.before is .Some(_) { .Missing } else { .Nothing },
+        .Nobody => if f.before is .Some(_) || (f.seen && f.going is .None) { .Missing } else { .Nothing },
         .Before => .Nothing,
         .BeforeAndOurs => .Unclear,
         .Ours => .Still,
@@ -97,15 +100,15 @@ pub fn left_of(f: Compared) -> Left {
 // Reading the four off a release
 
 /// What the upload of this release put there, by its own answer: the one that `check` confirmed, or the one
-/// that its last `do` gave. An answer that names deployments names all of them.
+/// that its last `do` gave. An answer that names deployments names all of them. Only the last call's is kept, so
+/// where there were more, an earlier one may have made another deployment, and it may go live at any time.
 pub fn Record.ours(r: Record, name: str) -> Ours {
-    if r.context.upload is .Some(up) { return Ours { named: up.deployments.lookup(name) } }
-    let .Some(issue) = r.issue(.Upload) else { return Ours {} }
+    let last = r.issue(.Upload)
+    let unsaid = last is .Some(i) && i.count > 1
+    if r.context.upload is .Some(up) { return Ours { named: up.deployments.lookup(name), unsaid } }
+    let .Some(issue) = last else { return Ours {} }
     let said: Option<Deployments> = Reply { done: true, pending: .None, evidence: issue.evidence.clone() }.deployments()
-    if said is .Some(up) && up.deployments.len() > 0 {
-        // An earlier call may have made another one.
-        Ours { named: up.deployments.lookup(name), unsaid: issue.count > 1 && !up.deployments.contains(name) }
-    } else { Ours { unsaid: true } }
+    if said is .Some(up) && up.deployments.len() > 0 { Ours { named: up.deployments.lookup(name), unsaid } } else { Ours { unsaid: true } }
 }
 
 /// What is known of a service when `live` is live.
@@ -113,6 +116,7 @@ pub fn Record.facts_of(r: Record, name: str, live: Live) -> Compared {
     Compared {
         commit: r.commit.clone(), ours: r.ours(name), now: live.services.lookup(name)
         before: if r.context.rollback_point is .Some(point) { point.services.lookup(name) } else { .None }
+        seen: r.context.live is .Some(then) && then.services.contains(name)
         going: if r.context.taking_away is .Some(going) { going.services.lookup(name) } else { .None }
     }
 }
@@ -121,7 +125,7 @@ pub fn Record.facts_of(r: Record, name: str, live: Live) -> Compared {
 pub fn Record.all_services(r: Record, live: Live) -> Vec<str> {
     let names: Set<str> = Set.new()
     for name in live.services.keys_view() { let _ = names.insert(name.clone()) }
-    for known in [r.context.rollback_point.clone(), r.context.taking_away.clone()] {
+    for known in [r.context.rollback_point.clone(), r.context.taking_away.clone(), r.context.live.clone()] {
         if known is .Some(l) { for name in l.services.keys_view() { let _ = names.insert(name.clone()) } }
     }
     let all = [n.clone() for n in names.items_view()]

@@ -805,7 +805,7 @@
 {"name": "may go: old commit at once", "file": "release/whose.blood", "was": ".Somebody => false, .Again => began", "now": ".Somebody => false, .Again => true"}
 {"name": "may go: old commit never", "file": "release/whose.blood", "was": ".Somebody => false, .Again => began", "now": ".Somebody => false, .Again => false"}
 {"name": "left: what was going is not compared", "file": "release/whose.blood", "was": "    if f.now is .Some(now) && now.is(f.going) && !(w is .Before | .BeforeAndOurs) { return .Still }\n", "now": ""}
-{"name": "left: a missing one is nothing", "file": "release/whose.blood", "was": "{ .Missing } else { .Nothing }", "now": "{ .Nothing } else { .Nothing }"}
+{"name": "left: a missing one is nothing", "file": "release/whose.blood", "was": "(f.seen && f.going is .None) { .Missing } else", "now": "(f.seen && f.going is .None) { .Nothing } else"}
 {"name": "left: ours is no harm", "file": "release/whose.blood", "was": "        .Ours => .Still,", "now": "        .Ours => .Nothing,"}
 {"name": "left: unclear is not said", "file": "release/whose.blood", "was": "        .BeforeAndOurs => .Unclear,", "now": "        .BeforeAndOurs => .Nothing,"}
 {"name": "left: concluded is redeployed", "file": "release/whose.blood", "was": "old.commit == f.commit && f.going is .Some(_) { .Redeployed } else { .Still }", "now": "true { .Redeployed } else { .Still }"}
@@ -815,9 +815,8 @@
 {"name": "left: theirs is a replacement", "file": "release/whose.blood", "was": "{ .Replaced } else { .Theirs }", "now": "{ .Replaced } else { .Replaced }"}
 {"name": "ours: any answer names nothing", "file": "release/whose.blood", "was": "if said is .Some(up) && up.deployments.len() > 0 {", "now": "if said is .Some(up) && false {"}
 {"name": "ours: an empty answer names all", "file": "release/whose.blood", "was": "if said is .Some(up) && up.deployments.len() > 0 {", "now": "if said is .Some(up) {"}
-{"name": "ours: a second call is not thought of", "file": "release/whose.blood", "was": "unsaid: issue.count > 1 && !up.deployments.contains(name)", "now": "unsaid: false"}
-{"name": "ours: a named one has others", "file": "release/whose.blood", "was": "unsaid: issue.count > 1 && !up.deployments.contains(name)", "now": "unsaid: issue.count > 1"}
-{"name": "ours: nothing sent is still ours", "file": "release/whose.blood", "was": "let .Some(issue) = r.issue(.Upload) else { return Ours {} }", "now": "let .Some(issue) = r.issue(.Upload) else { return Ours { unsaid: true } }"}
+{"name": "ours: a second call is not thought of", "file": "release/whose.blood", "was": "let unsaid = last is .Some(i) && i.count > 1", "now": "let unsaid = false"}
+{"name": "ours: nothing sent is still ours", "file": "release/whose.blood", "was": "let .Some(issue) = last else { return Ours {} }", "now": "let .Some(issue) = last else { return Ours { unsaid: true } }"}
 {"name": "foreign: never began", "file": "release/whose.blood", "was": "whose(r.facts_of(name, live)), r.has_issued(.Rollback)) { foreign", "now": "whose(r.facts_of(name, live)), false) { foreign"}
 {"name": "to take: forgets the first", "file": "release/whose.blood", "was": "let going: Live = r.context.taking_away.clone() ?? Live { services: Map.new() }", "now": "let going: Live = Live { services: Map.new() }"}
 {"name": "to take: its own way back", "file": "release/whose.blood", "was": ".Again => r.has_issued(.Rollback), _ => false }", "now": ".Again => false, _ => false }"}

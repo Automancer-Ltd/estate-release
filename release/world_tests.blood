@@ -2289,6 +2289,38 @@ test "what is found too late to refuse is saved as a stop, and the next command 
     }
 }
 
+test "where a release had to upload twice, the deployment of the first upload is its own as well" {
+    for lands in ["before the rollback", "after it"] {
+        provide { World } {
+            set_up()?
+            allow("\"rollback\":9")?
+            let id = command(["ship"]).output.release ?? ""
+            // The reply to the first one was lost, and `check` has confirmed the second.
+            let _ = rewrite({ mut r => if r.issue(.Upload) is .Some(i) { r.set_issue(.Upload, Issue { count: 2, ..i }) } })?
+            Acme.set("says live ${services(commit_named(1), "the first upload")}")
+            if lands == "after it" { Acme.set("lies") }
+            let a = command(["rollback", id.clone()])
+            assert Acme.look().writes == ["migrate", "upload", "rollback"]
+            if lands == "after it" { assert a.code == 4 && a.output.state == "rollbackFailed" && a.output.reason == .Some("still-live-after-rollback: web=${commit_named(1)} (the first upload)") } else { assert a.code == 0 && a.output.state == "rolledBack" }
+        }
+    }
+}
+
+test "a service that a release brought in is gone only if it was seen to go" {
+    let r = over_two("-", "old a0", "{\"web\":\"n1\"}", "")?
+    r.context.live = .Some(live_of([("web", "new n1"), ("api", "old a0")]))
+    let empty = live_of([("api", "old a0")])
+    // The list no longer has it before the rollback writes. That is not known, and never gone.
+    r.context.taking_away = .Some(r.to_take(empty))
+    assert read_off(r, empty) == "not: web=missing"
+    r.context.taking_away = .Some(r.to_take(live_of([("web", "new n1"), ("api", "old a0")])))
+    assert read_off(r, empty) == "back"
+    // One that never went live has nothing to go from.
+    r.context.live = .None
+    r.context.taking_away = .None
+    assert read_off(r, empty) == "back"
+}
+
 test "each version of somebody else has to be named" {
     provide { World } {
         set_up()?
@@ -2335,8 +2367,8 @@ priv fn at_service(text: str) -> Option<Service> {
 test "whose a version is: every combination of what is known of one service" {
     let deployments: Vec<str> = ["-", "old w0", "old n1", "old x", "new w0", "new n1", "new x", "third w0", "third n1", "third x"]
     let tried: u64 = 0
-    for before in ["-", "old w0", "new w0", "new n1"] { for named in ["-", "n1"] { for unsaid in [false, true] { for going in deployments { for now in deployments {
-        let f = Compared { commit: commit_named(1), before: at_service(before), ours: Ours { named: if named == "-" { .None } else { .Some(named.clone()) }, unsaid }, going: at_service(going), now: at_service(now) }
+    for before in ["-", "old w0", "new w0", "new n1"] { for named in ["-", "n1"] { for unsaid in [false, true] { for seen in [false, true] { for going in deployments { for now in deployments {
+        let f = Compared { seen, commit: commit_named(1), before: at_service(before), ours: Ours { named: if named == "-" { .None } else { .Some(named.clone()) }, unsaid }, going: at_service(going), now: at_service(now) }
         let w = whose(f)
         let left = left_of(f)
         tried += 1
@@ -2353,7 +2385,8 @@ test "whose a version is: every combination of what is known of one service" {
         // A rollback that left the very thing it was to take away has not succeeded, nor has one that left our own.
         if now != "-" && !as_before && (now == going || its_own) { assert left is .Still }
         if as_before { assert left is .Nothing | .Unclear }
-        if now == "-" { assert (left is .Missing) == (before != "-") }
+        // What was live is gone only if it was seen to go.
+        if now == "-" { assert (left is .Missing) == (before != "-" || seen && going == "-") }
         // Somebody else's version is never our failed rollback.
         if w is .Somebody && now != going { assert !(left is .Still) }
         // Where this release never was, its rollback has nothing to answer for.
@@ -2362,13 +2395,13 @@ test "whose a version is: every combination of what is known of one service" {
         // And the whole of it, one answer for each: was it ever there, and is what is live the old one, ours or a third?
         let ever_there = named != "-" || unsaid || going != "-"
         let old_again = now.split(" ")[0] == before.split(" ")[0]
-        let expected: Left = if now == "-" { if before == "-" { .Nothing } else { .Missing } } else if as_before { if its_own { .Unclear } else { .Nothing } } else if now == going || its_own { .Still } else if is_new && unsaid {
+        let expected: Left = if now == "-" { if before == "-" && !(seen && going == "-") { .Nothing } else { .Missing } } else if as_before { if its_own { .Unclear } else { .Nothing } } else if now == going || its_own { .Still } else if is_new && unsaid {
             // Of a settings release, once what had to go is known and gone, a new one may be the old settings.
             if old_again && going != "-" { .Redeployed } else { .Still }
         } else if !ever_there { .Nothing } else if old_again { .Redeployed } else if before == "-" { .Theirs } else { .Replaced }
         assert left == expected
-    } } } } }
-    assert tried == 1600
+    } } } } } }
+    assert tried == 3200
 }
 
 /// A release over two services: what was live before, and what its upload answered.
@@ -2406,7 +2439,7 @@ test "several services: each answers for itself, and one that is not taken back 
             let expected: Vec<str> = []
             let left: Set<str> = Set.new()
             for one in [("api", api.clone()), ("web", web.clone())] {
-                let f = Compared { commit: r.commit.clone(), before: at_service("old w0"), ours: r.ours(one.0), going: .None, now: at_service(one.1) }
+                let f = Compared { seen: false, commit: r.commit.clone(), before: at_service("old w0"), ours: r.ours(one.0), going: .None, now: at_service(one.1) }
                 if !may_go(whose(f), false) { expected.push(one.0.clone()) }
                 let _ = left.insert("${left_of(f)}")
             }
@@ -2429,10 +2462,13 @@ test "several services: each answers for itself, and one that is not taken back 
     let none = over_two("old w0", "old w0", "", "")?
     none.context.do_issued = .None
     assert none.foreign_in(live_of([("web", "new n1")])).len() == 1
-    // A second call may have made another deployment than the one that is named, but only where none is named.
+    // After a second call the named deployment is only the last one, also once `check` has confirmed it.
     let twice = over_two("old w0", "old w0", "", "{\"deployments\":{\"web\":\"n1\"}}")?
     if twice.issue(.Upload) is .Some(i) { twice.set_issue(.Upload, Issue { count: 2, ..i }) }
-    assert twice.foreign_in(live_of([("web", "new x"), ("api", "new x")])).len() == 1
+    for confirmed in [false, true] {
+        if confirmed { twice.context.upload = .Some(std.json.decode<Deployments>("{\"deployments\":{\"web\":\"n1\"}}")?) }
+        assert twice.foreign_in(live_of([("web", "new x"), ("api", "new x")])).is_empty() && twice.foreign_in(live_of([("web", "third x"), ("api", "old x")])).len() == 2
+    }
 }
 
 test "a release is taken back only if read_live says so, by commit and by deployment" {
@@ -2600,7 +2636,7 @@ test "a change of settings only is released and taken back by its deployment" {
         assert third.code == 1
         provide { std.sys.Stdio.Capture } {
             assert command(["rollback", third.output.release ?? ""]).output.state == "rolledBack"
-            assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("Its upload gave no answer that names a deployment, so this one is taken to be its own: that is a conclusion, and not an answer.")
+            assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("No answer of its upload that is known names it, so it is taken to be its own: that is a conclusion, and not an answer.")
         }
     }
     // It deploys again to go back: nobody can know from outside that these are the old settings.

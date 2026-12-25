@@ -590,7 +590,7 @@ had, a warning or a line that is missing makes the proof fail. Both commands end
 | `trial front`, 36 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | | Yes | Yes |
 | `trial kill`, 81 kills | P1, P5 with real processes | | Yes | Yes |
 | Mixed with v1.3.14, 56 and 52 kills | Going back and forth | | `--old` | |
-| 945 planted mistakes | That the proofs would notice | | `--mistakes` | |
+| 944 planted mistakes | That the proofs would notice | | `--mistakes` | |
 | `trial secrets` | Nothing private in a public repository | Yes | Yes | |
 | The action: ship, then verify and resume in another job from the uploaded journals | W2, W3 | | No, only GitHub can | Yes, Linux x86-64 |
 | `published=REF` | The published file, how it is fetched and checked, and `v1` | | `release --fetch v1`, then `trial check` with that file | After publishing |

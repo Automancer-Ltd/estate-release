@@ -93,18 +93,19 @@ once more before they write.
 
 A rollback undoes what this release did, and nothing else. For each service it knows four things: what was live before,
 what this release deployed, what is live now, and what it does not know. What this release deployed is what the answer of its
-`upload` names. Only if that answer never came, a deployment of its commit that appeared since is taken to be its own, and
-stderr says that this is a conclusion. When the `rollback` step says that it is done, `read_live` is asked, again and again until
+`upload` names. Only if that answer never came, or the upload had to be made more than once, a deployment of its commit that
+appeared since is taken to be its own, and stderr says that this is a conclusion. When the `rollback` step says that it is done, `read_live` is asked, again and again until
 the wait for the phase is over. A commit does not say which deployment is live, so the deployment is compared as well:
 
 | `read_live` shows | The release ends as |
 | --- | --- |
-| The deployment that was live before, or none where there was none | `rolledBack` |
+| The deployment that was live before, or none where there was none and what this release brought in was seen right before the write | `rolledBack` |
 | Another deployment of the old commit, because the provider deploys again to go back | `rolledBack`, and stderr names what is live |
 | The same, but the release had that very commit too | `rolledBack`, and stderr says that nobody can tell from this whether the old settings are back |
 | Somebody else's version, where nothing was before this release | `rolledBack`, and stderr names what is live |
 | Somebody else's version in place of the old one, and nothing of this release anywhere | `held`, exit 3, reason `live-version-changed-elsewhere: SERVICE=COMMIT (DEPLOYMENT)`. The next `release ship` goes over it |
 | What this release deployed, at any service, or an old service missing | `rollbackFailed`, exit 4, reason `still-live-after-rollback: SERVICE=COMMIT (DEPLOYMENT)` |
+| A service that this release brought in was live, and is missing already before the rollback writes | The same, with `SERVICE=missing`: nobody saw it go, so nobody knows |
 | Nothing: the step fails or never answers | `rollbackFailed`, exit 75, reason `live-state-unreadable`. Nobody knows what is live |
 
 A service that this release never touched may change as it likes: it is neither named nor judged.

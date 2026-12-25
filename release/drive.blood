@@ -463,7 +463,7 @@ priv fn Site.look_outside(s: Site, mut r: Record, by: u64) -> Result<(), Stop> n
     }
     for now in live.services.entries() {
         if whose(r.facts_of(now.0, live)) is .Concluded {
-            complain("release: ${now.0} runs ${now.1.deployment}, of the commit of this release. Its upload gave no answer that names a deployment, so this one is taken to be its own: that is a conclusion, and not an answer.\n")
+            complain("release: ${now.0} runs ${now.1.deployment}, of the commit of this release. No answer of its upload that is known names it, so it is taken to be its own: that is a conclusion, and not an answer.\n")
         }
     }
     let foreign = r.foreign_in(live)
