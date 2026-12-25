@@ -139,17 +139,15 @@ priv fn Site.probe(s: Site, r: Record, step: Step) -> Result<Probed, Stop> needs
     let tries = s.tries(s.reading_ms())
     let question: Question = if step is .Verify { .Read } else { .Check }
     loop {
-        let outcome = interpret_rehearsal(step, Steps.ask(s.program(step), question, r.input(step, tries.attempt, .None, true), s.call_ms(), s.environment))
-        if outcome is .Ok(reply) {
-            if !(step is .Verify) { return .Ok(if reply.done { .Done } else if reply.pending == .Some(true) { .Pending } else { .NotDone }) }
-            if reply.done { return if reply.checks() is .Some(_) { .Ok(.Done) } else { .Err(.Crashed { reason: .Some("verify-invalid-response") }) } }
-            outcome = .Err(not_ready(step, false))
+        let stop: Stop = match interpret_rehearsal(step, Steps.ask(s.program(step), question, r.input(step, tries.attempt, .None, true), s.call_ms(), s.environment)) {
+            .Ok(reply) => {
+                if !(step is .Verify) { return .Ok(if reply.done { .Done } else if reply.pending == .Some(true) { .Pending } else { .NotDone }) }
+                if reply.done { return if reply.checks() is .Some(_) { .Ok(.Done) } else { .Err(.Crashed { reason: .Some("verify-invalid-response") }) } }
+                not_ready(step, false)
+            },
+            .Err(why) => why.clone(),
         }
-        match outcome {
-            .Err(.Temporary { reason, next, pending }) => if !tries.again(pending, 0) { return .Err(.Temporary { reason: reason.clone(), next: next.clone(), pending }) },
-            .Err(stop) => return .Err(stop.clone()),
-            .Ok(_) => (),
-        }
+        if !(stop is .Temporary { pending, .. } && tries.again(pending, 0)) { return .Err(stop) }
     }
 }
 
@@ -307,7 +305,7 @@ priv fn Site.write(s: Site, route: permit.Route, mut right: permit.Right, mut r:
                 }
                 // It may have gone right after its check, and then nothing can be started.
                 if step is .Rollback && s.is_away(step.step()) {
-                    if !s.look_for(step, mut away_until, mut tries) { return .Err(.Crashed { reason: .None }) }
+                    let _ = s.look_for(step, mut away_until, mut tries)
                     continue
                 }
                 let left = tries.left_ms()
@@ -713,7 +711,6 @@ pub fn Site.may_go_on(s: Site, r: Record) needs { std.sys.Fs, std.sys.Clock, kee
     let _ = s.place(r)?
     let writes = !r.settled() && !(r.context.goal is .Rehearse) && !(r.state is .Uploaded | .Doing { phase: .Promoting | .Verifying })
     if !writes { return }
-    for call in [c.clone() for c in r.calls()] { let _ = s.fate_of(call)? }
     for call in s.others(r, .None)? { let _ = s.fate_of(call)? }
 }
 
@@ -842,6 +839,9 @@ test "pauses double up to 15 seconds, the last is what is left, and waiting spen
             let from = std.sys.Clock.now()
             assert tries.again(true, 2500) && std.sys.Clock.now() - from == expected * 1_000_000
         }
+        // Waiting needs no attempt, also when none is left.
+        let spent = site_for_tests(1000).tries(60_000)
+        assert spent.again(false, 0) && spent.again(false, 0) && !spent.again(false, 0) && spent.again(true, 0)
         // What fails for the time being is tried three times in all.
         assert pauses(60_000, 1000, false, 0) == ([1000, 2000], 3)
         assert pauses(2500, 1000, false, 0) == ([1000, 1500], 3)

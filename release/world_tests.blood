@@ -58,6 +58,7 @@ struct Acme.State {
     check_ms: i64 = 0
     hook_fails: bool = false
     crashes: bool = false
+    uploaded: bool = false
     /// The file of the rollback is there again from then on, after somebody took it away.
     saved_again_at: i64 = 0
     /// This step fails whatever it is asked, but for a `do`.
@@ -141,6 +142,7 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "deployed elsewhere" => a.elsewhere = true,
                 "cleared up" => { a.cleared += 1; a.orphan = false },
                 "hangs" => a.hangs = true,
+                "is uploaded already" => a.uploaded = true,
                 "its rollback crashes" => a.crashes = true,
                 "is hanging" => { a.hangs = false; a.orphan = true },
                 "leaves an orphan" => a.orphan = true,
@@ -232,7 +234,7 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
         "identify" => say_done(true, "{\"commit\":\"${if a.wrong_artifact { BEFORE } else { commit_named(a.commit) }}\",\"digest\":\"sha256:1\",\"location\":\"./artifact\"}"),
         "plan" => say_done(true, "{\"hash\":\"${a.plan}\",\"change\":\"${a.change}\",\"schema\":\"${a.schema}\"}"),
         "migrate" => say_done(a.migrated, "{\"migrations\":[\"one\"]}"),
-        "upload" => say_done(a.live == release && !release.is_empty(), "{\"deployments\":{\"web\":\"${if a.named.is_empty() { release.clone() } else { a.named.clone() }}\"}}"),
+        "upload" => say_done(a.uploaded || a.live == release && !release.is_empty(), "{\"deployments\":{\"web\":\"${if a.named.is_empty() { release.clone() } else { a.named.clone() }}\"}}"),
         "read_live" if a.mute && a.rolled_back => .Exited { code: 75, said: heard("") },
         "read_live" if a.rolled_back && now < a.landed_at + a.back_lag_ms => say_done(true, services(a.live_commit, a.was_live)),
         "read_live" => say_done(true, if !a.says_live.is_empty() { a.says_live.clone() } else if a.nothing_live { "{\"services\":{}}" } else if a.live.is_empty() { services(a.before, "first") } else { services(if a.mixed_up { BEFORE } else if a.live_commit.is_empty() { commit_named(a.commit) } else { a.live_commit.clone() }, if a.elsewhere { "elsewhere" } else { a.live.clone() }) }),
@@ -350,7 +352,8 @@ layer Dice.Acme: std.sys.Random needs { Acme } {
 layer Checkout.Acme: Checkout needs { Acme } {
     fn commit() -> Option<str> { .Some(commit_named(Acme.look().commit)) }
     fn origin() -> Option<str> { .None }
-    fn contains(later: str, earlier: str) -> bool { later != earlier }
+    // The ninth commit is on another branch.
+    fn contains(later: str, earlier: str) -> bool { later != earlier && later != commit_named(9) }
 }
 
 bundle World = {
@@ -2223,6 +2226,9 @@ test "a release is taken back only if read_live says so, by commit and by deploy
     assert read_off(r, live_of([("web", "new w9"), ("api", "old a0")])).starts_with("back: web runs w9")
     // A second look, after a first write, adds nothing that this rollback may have deployed itself.
     r.set_issue(.Rollback, Issue { count: 1, at: Moment { ms: 0 }, on: .None, until: .None, ended: .None })
+    // And it forgets nothing of the first, though that is gone by then.
+    r.context.taking_away = .Some(r.to_take(live_of([("web", "new w0"), ("api", "old a0")])))
+    assert read_off(r, live_of([("web", "new w0"), ("api", "third y")])) == "not: api=${commit_named(3)} (y)"
     let later = over_two("old w0", "old a0", "{\"web\":\"n1\"}", "")?
     later.context.taking_away = .Some(live_of([("web", "new n1")]))
     later.set_issue(.Rollback, Issue { count: 1, at: Moment { ms: 0 }, on: .None, until: .None, ended: .None })
@@ -2290,6 +2296,10 @@ test "a change of settings only is released and taken back by its deployment" {
         assert command(["rollback", second.clone()]).code == 4
         let same = command(["supersede", second.clone()])
         assert same.code == 10 && saved(second)?.state.name() == "rollbackFailed"
+        // A commit of another branch mends nothing.
+        for _ in 0..8 { Acme.set("new commit") }
+        assert command(["supersede", second.clone()]).output.reason == .Some("live-not-a-descendant") && saved(second)?.context.superseded_by is .None
+        Acme.set("the first commit again")
         Acme.set("new commit")
         assert command(["supersede", second.clone()]).code == 0 && saved(second.clone())?.context.superseded_by is .Some(_)
         let next = command(["ship"])
@@ -2336,6 +2346,17 @@ test "a change of settings only is released and taken back by its deployment" {
         provide { std.sys.Stdio.Capture } {
             assert command(["ship"]).output.state == "live"
             assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("release: read_live names the-only-name for web, as before the upload. So nobody can tell from it whether the new version is live.")
+        }
+    }
+    // Where nothing was uploaded, there is nothing to tell apart.
+    provide { World } {
+        set_up()?
+        Acme.set("says live ${services(commit_named(1), "the-only-name")}")
+        Acme.set("uploads as the-only-name")
+        Acme.set("is uploaded already")
+        provide { std.sys.Stdio.Capture } {
+            assert command(["ship"]).output.state == "live" && Acme.look().writes == ["migrate"]
+            assert !std.sys.Stdio.CaptureControl.stderr_text()?.contains("nobody can tell from it")
         }
     }
     // An upload that nobody confirmed may have put there what is live now, or somebody else did.

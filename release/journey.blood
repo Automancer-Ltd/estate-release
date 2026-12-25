@@ -90,7 +90,7 @@ priv fn Phase.rehearses(p: Phase) -> bool { p.kind() is .Rehearsal(_) }
 priv fn Record.last_phase(r: Record) -> Option<Phase> {
     if r.state is .Doing { phase } { return .Some(phase) }
     if r.context.failure is .Some(f) { return .Some(f.at) }
-    if r.state is .Crashed { phase } && !phase.is_probe() { .Some(phase) } else { .None }
+    if r.state is .Crashed { phase } { .Some(phase) } else { .None }
 }
 
 /// The phase that `asked` begins with, or nothing when the release is not at one for it.

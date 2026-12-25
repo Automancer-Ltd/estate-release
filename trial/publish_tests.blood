@@ -415,6 +415,15 @@ test "a reading that fails twice after a push is tried again" {
     }
 }
 
+test "asking again ends when the time for it is up" {
+    provide { Rehearsal } {
+        let p = Publication { commit: NEW, repo: "", tag: "", merged: "", folder: "", until: std.sys.Clock.now() + 10_000_000_000 }
+        let paused: Vec<bool> = []
+        for _ in 0..2 { paused.push((try p.pause("it", "")) is .Ok(_)) }
+        assert paused == [true, false]
+    }
+}
+
 test "v1 is moved only from where it was when the publication was checked" {
     provide { Rehearsal } {
         started()
