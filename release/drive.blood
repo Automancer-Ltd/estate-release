@@ -260,8 +260,9 @@ priv fn Site.write(s: Site, route: permit.Route, mut right: permit.Right, mut r:
                     if !tries.again(false, 0) { return .Err(.Temporary { reason: reason.clone(), next: next.clone(), pending }) }
                 },
                 .Err(stop) => {
-                    // An editor that saves the file takes it away for a moment, or empties it.
-                    if !(stop is .Crashed { .. }) || !(step is .Rollback) || !(s.is_away(step.step()) || s.steps_now() != steps_seen) { return .Err(stop.clone()) }
+                    // An editor that saves the file takes it away for a moment, or empties it. And what an
+                    // older file said does not count.
+                    if !(step is .Rollback) || !(s.is_away(step.step()) || s.steps_now() != steps_seen) { return .Err(stop.clone()) }
                     if !s.look_for(step, mut away_until, mut tries) { return .Err(stop.clone()) }
                 },
             },
@@ -626,7 +627,6 @@ priv fn Site.go_back(s: Site, route: permit.Route, mut r: Record) -> Result<(), 
     if !matches_point(d, point) { return .Err(.Failed { reason: "rollback-readback-mismatch", next: .None }) }
     s.see_it_back(r, until)?
     r.context.rollback = .Some(d)
-    r.context.taking_away = .None
     .Ok(())
 }
 

@@ -57,6 +57,7 @@ struct Acme.State {
     /// How long a `check` takes to give its answer, which holds for when it began.
     check_ms: i64 = 0
     hook_fails: bool = false
+    crashes: bool = false
     /// The file of the rollback is there again from then on, after somebody took it away.
     saved_again_at: i64 = 0
     /// This step fails whatever it is asked, but for a `do`.
@@ -140,6 +141,7 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "deployed elsewhere" => a.elsewhere = true,
                 "cleared up" => { a.cleared += 1; a.orphan = false },
                 "hangs" => a.hangs = true,
+                "its rollback crashes" => a.crashes = true,
                 "is hanging" => { a.hangs = false; a.orphan = true },
                 "leaves an orphan" => a.orphan = true,
                 "wrong artifact" => a.wrong_artifact = true,
@@ -213,6 +215,7 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
         if step == "upload" && a.upload_code != 0 { return .Exited { code: a.upload_code, said: heard("{\"reason\":\"provider-error\",\"fix\":\"release resume\"}\n") } }
         return say_done(true, "{\"operation\":\"${a.writes.len()}\"}")
     }
+    if step == "rollback" && a.crashes { return .Signalled }
     if step == a.broken { return .Exited { code: 1, said: heard("{\"reason\":\"it-is-broken\",\"fix\":\"mend it\"}\n") } }
     if step == "plan" && a.plans_left > 0 {
         let answer = say_done(true, "{\"hash\":\"same\",\"change\":\"update\",\"schema\":\"additive\"}")
@@ -1627,6 +1630,49 @@ test "a rollback whose file is gone for a moment is looked for again, and one th
     } }
 }
 
+test "a rollback that crashes while nobody changes its file is asked once" {
+    provide { World } {
+        set_up()?
+        let id = command(["ship"]).output.release ?? ""
+        Acme.set("its rollback crashes")
+        let from = Moment.now().ms
+        let asked = count_calls("rollback check")
+        assert command(["rollback", id]).output.state == "rollbackCrashed"
+        assert count_calls("rollback check") == asked + 1 && Moment.now().ms == from
+    }
+}
+
+test "trying a changed step takes nothing from the time of the write" {
+    provide { World } {
+        set_up()?
+        allow("\"upload\":100")?
+        Acme.set("swaps upload migrate check 3")
+        assert command(["ship"]).output.reason == .Some("step-changed") && Acme.look().writes == ["migrate"]
+        // Two trials and three checks of half a minute each. Only the checks are the write's.
+        Acme.set("slow to check")
+        assert command(["resume", saved_id() ?? ""]).output.state == "live" && Acme.look().writes == ["migrate", "upload"]
+    }
+}
+
+test "only a confirmed write of a version that waits for all of it is known to have ended" {
+    let r = a_record("rel_00000000-0000-4000-8000-00000000000d")
+    r.set_issue(.Upload, Issue { count: 1, at: Moment { ms: 0 }, on: .None, until: .None, ended: .None })
+    for c in [("1.3.14", true, true), ("1.3.14", false, false), ("1.3.8", true, true), ("1.3.7", true, false)] {
+        r.machine_version = c.0.clone()
+        r.context.upload = if c.1 { .Some(Deployments { deployments: Map.new() }) } else { .None }
+        assert r.last_call(.Upload) is .Some(call) && call.made.vouched == c.2
+    }
+}
+
+test "a release is flagged only when it took longer than the ceiling" {
+    for c in [(LIVE_CEILING_MS, false), (LIVE_CEILING_MS + 1, true)] {
+        let r = a_record("rel_00000000-0000-4000-8000-00000000000d")
+        r.context.instruction_at = .Some("1970-01-01T00:00:00.000Z")
+        r.complete(.Promoting, Moment { ms: c.0.to_i64() })
+        assert r.state is .Live && r.to_live_ms == .Some(c.0) && r.over_ceiling == c.1
+    }
+}
+
 test "a rollback whose file goes right after its check is looked for again before it is started" {
     for back_after in [3000i64, 0] {
         provide { World } {
@@ -2182,6 +2228,9 @@ test "a release is taken back only if read_live says so, by commit and by deploy
     later.set_issue(.Rollback, Issue { count: 1, at: Moment { ms: 0 }, on: .None, until: .None, ended: .None })
     later.context.taking_away = .Some(later.to_take(live_of([("web", "old w9"), ("api", "old a0")])))
     assert read_off(later, live_of([("web", "old w9"), ("api", "old a0")])).starts_with("back: web is back")
+    // What a rollback deployed itself may go again. Before its first write, the same is somebody else's.
+    let again = live_of([("web", "old w9"), ("api", "old a0")])
+    assert later.foreign_in(again).is_empty() && name_all(over_two("old w0", "old a0", "{\"web\":\"n1\"}", "")?.foreign_in(again)) == "web=$BEFORE (w9)"
     // Nothing of another service is spoken of.
     assert read_off(over_two("old w0", "old a0", "{\"web\":\"n1\"}", "")?, live_of([("web", "old w0"), ("api", "third y")])) == "back"
 }

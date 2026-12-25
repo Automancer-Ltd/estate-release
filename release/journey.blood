@@ -199,7 +199,7 @@ priv fn Record.enter(mut r: Record, to: State, now: Moment) {
 /// find a write that was made just now, and wait for it again.
 pub fn Record.touch(mut r: Record, now: Moment) {
     for step in [WritingStep.Migrate, .Upload, .Rollback] {
-        if r.context.do_issued is .Some(all) && all.of(step) is .Some(.Count { .. }) && r.issue(step) is .Some(issue) { r.set_issue(step, issue) }
+        if r.issue(step) is .Some(issue) { r.set_issue(step, issue) }
     }
     r.seq += 1
     r.updated_at = now
