@@ -198,7 +198,7 @@ fn services(commit: str, deployment: str) -> str {
 
 fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now: i64) -> Ending {
     // Without this, a command that asks for ever would only run out of time, and no test would say why.
-    assert a.calls.len() < 5000
+    assert a.calls.len() < 1000
     a.calls.push("$step $mode")
     a.called_at.push(now)
     if step == "notify" { return say_done(true, "{}") }
@@ -1761,6 +1761,14 @@ test "only a confirmed write of a version that waits for all of it is known to h
     r.context.upload = .Some(Deployments { deployments: Map.new() })
     r.set_issue(.Upload, Issue { count: 1, at: Moment { ms: 0 }, on: .None, until: .Some(Moment { ms: 9 }), ended: .None })
     assert r.last_call(.Upload) is .Some(call) && !call.made.vouched
+}
+
+test "each state is given its own time, from when it began" {
+    let r = a_record("rel_00000000-0000-4000-8000-00000000000d")
+    r.complete(.Uploading, Moment { ms: 100 })
+    assert r.state is .Uploaded && r.state_at == Moment { ms: 100 } && r.advance(Moment { ms: 150 })
+    r.complete(.Promoting, Moment { ms: 157 })
+    assert [r.timings_ms.lookup("uploading"), r.timings_ms.lookup("uploaded"), r.timings_ms.lookup("promoting")] == [Option<u64>.Some(100), .Some(50), .Some(7)]
 }
 
 test "a release is flagged only when it took longer than the ceiling" {
