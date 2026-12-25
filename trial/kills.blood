@@ -52,8 +52,9 @@ priv fn every_kill(first: Version, second: Version) -> Vec<Kill> {
     if first is .Guarded { .. } {
         // Its supervisor waits for a worker of the killed step, and so does whoever carries on.
         kills.push(Kill { worker_seconds: 5, ..Kill.new("uploading do", .ReleaseAndStep) })
-        // Without its supervisor nobody can tell, so nothing may be written or taken up.
-        kills.push(Kill { ends: "uploading", ..Kill.new("uploading do", .ReleaseAndKeeper) })
+        // Without its supervisor nobody can tell, so nothing may be written or taken up. The time limit passes
+        // while the release waits, and then it says so and stops.
+        kills.push(Kill { ends: "failed", ..Kill.new("uploading do", .ReleaseAndKeeper) })
     }
     if !(first is .Blood) || !(second is .Blood) { return kills }
     kills.push(Kill { then: "rollback", ends: "rolledBack", ..Kill.new("uploading do", .ReleaseAndKeeper) })
@@ -174,8 +175,16 @@ pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<s
         let again = p.run_with(second, [k.then.clone(), id.clone()], Map.new())
         if again.code >= 254 { return .Some("${k.then} did not end by itself: ${again.line}") }
     }
-    let state = text_of(std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "", "state")
-    if state != k.ends { return .Some("ended $state after $exit") }
+    let record = std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? ""
+    let state = text_of(record, "state")
+    if k.ends == "failed" {
+        // On a busy machine the limit may have passed before anybody carried on. Then it is refused, and
+        // nothing is saved.
+        let said = p.run_with(second, [k.then.clone(), id.clone()], Map.new())
+        if said.code != 10 || !said.line.contains("previous-write-not-cleared") { return .Some("it is not refused after that: ${said.line}") }
+        if (std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "") != record { return .Some("a refusal was saved") }
+        if !(state == "uploading" || state == "failed" && record.contains("previous-write-not-cleared")) { return .Some("ended $state after $exit") }
+    } else if state != k.ends { return .Some("ended $state after $exit") }
     // Whatever the worker still means to do, it would have done by now.
     if k.worker_seconds > 0 { std.sys.Clock.sleep(std.time.seconds(k.worker_seconds.to_i64())) }
     let writes = p.lines("writes.log")
