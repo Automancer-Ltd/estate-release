@@ -514,6 +514,8 @@ that had stopped in the middle of a write was waited for without end. The time i
 
 ### Not shown
 
+What is known of the program and was left is in [KNOWN.md](KNOWN.md).
+
 - **This very commit on GitHub, on macOS and on Linux arm64.** Commit `04e531b` of this branch passed every proof on GitHub,
   on Linux x86-64, Linux arm64 and macOS on Apple silicon, and the action shipped in one job and went on in the next. What
   came after it was proved on Linux x86-64 only, on machines of our own. On a Mac with Blood 0.0.20, `git` and `jq`, this
