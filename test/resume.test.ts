@@ -684,21 +684,36 @@ for (const path of ["verify", "rollback"] as const) {
     await putThirdLiveLive(app)
     if (path === "verify") await app.control({ verify: "failed" })
     const before = await app.history()
+    // The refusal is asked before anything is saved (t44918): a typed
+    // rollback is refused leaving the record unchanged; a failed verify
+    // holds with what it found instead of stranding in rollingBack.
     const stopped = path === "verify"
-      ? verdict(app.run("verify", live.release), 4, "rollbackFailed")
-      : verdict(app.run("rollback", live.release), 4, "rollbackFailed")
+      ? verdict(app.run("verify", live.release), 3, "held")
+      : verdict(app.run("rollback", live.release), 10, "refused")
     assert.match(stopped.reason ?? "", /live/)
     assert.ok(stopped.reason?.includes(thirdLive.commit) || stopped.reason?.includes("outside"),
       `reason should say which version is live: ${stopped.reason}`)
     assert.equal(stopped.next, `release status ${live.release}`)
     const added = (await app.history()).slice(before.length)
-    assert.ok(added.length > 0)
     assert.ok(added.every(row => row.mode === "read"), JSON.stringify(added))
-    assert.ok(added.some(row => row.step === "read_live" && row.state === "rollingBack"), JSON.stringify(added))
+    if (path === "verify") {
+      assert.ok(added.some(row => row.step === "read_live" && row.state === "verifying"), JSON.stringify(added))
+    } else {
+      // The only ask before the refusal is the read_live that finds the
+      // foreign version; it runs from the saved record, saved nowhere.
+      assert.equal(added.length, 1, JSON.stringify(added))
+      assert.equal(added[0]?.step, "read_live")
+      assert.equal(added[0]?.state, "live")
+    }
     assert.equal((await app.history()).some(row => row.step === "rollback" && row.mode === "do"), false)
     const provider = JSON.parse(await readFile(join(app.cwd, "provider.json"), "utf8"))
     assert.deepEqual(provider.live, thirdLive)
-    assert.equal((await app.store.read(live.release))?.context.failure?.reason, stopped.reason)
+    if (path === "verify") {
+      assert.equal((await app.store.read(live.release))?.context.failure?.reason, stopped.reason)
+    } else {
+      // A refused typed rollback saves nothing, failure included.
+      assert.equal((await app.store.read(live.release))?.context.failure, undefined)
+    }
   })
 }
 
@@ -1457,9 +1472,14 @@ test("resume can confirm a finished upload while its helper remains open", async
   verdict(app.run("resume", saved.id), 0, "live")
   assert.equal((await app.history()).filter(row => row.step === "upload" && row.mode === "do").length, 1)
   process.kill(helper, 0)
-  const blocked = verdict(app.run("rollback", saved.id), 4, "rollbackFailed")
+  // The refusal is asked before the move to rollingBack is saved (t44918),
+  // so the release stays live and blocks nobody.
+  const seqBefore = (await app.store.read(saved.id))?.seq
+  const blocked = verdict(app.run("rollback", saved.id), 10, "refused")
   assert.equal(blocked.reason, "previous-write-not-cleared")
   assert.match(blocked.next ?? "", /helpers.*release resume/)
+  assert.equal((await app.store.read(saved.id))?.seq, seqBefore)
+  assert.equal((await app.store.read(saved.id))?.state, "live")
   assert.ok(!(await app.history()).some(row => row.step === "rollback" && row.mode === "do"))
 })
 
@@ -1802,4 +1822,139 @@ test("consecutive ships assign monotonic writeSeq", async t => {
   assert.ok(second.release)
   assert.equal((await app.store.read(first.release))?.context.writeSeq, 1)
   assert.equal((await app.store.read(second.release))?.context.writeSeq, 2)
+})
+
+// A refusal found before the first save leaves the record byte-for-byte
+// unchanged, and the next release starts. Before the mend, rollback, resume
+// and ship each saved their way into a write phase and then discovered
+// `previous-write-not-cleared` (or a foreign live version) inside the drive,
+// stranding the record at rollingBack/uploading with no other release able
+// to start (t44918). A failed verify holds instead, keeping what it found.
+
+async function journalBytes(app: Awaited<ReturnType<typeof project>>) {
+  const { readdir } = await import("node:fs/promises")
+  const dir = join(app.cwd, ".release-records")
+  const out = new Map<string, string>()
+  for (const name of (await readdir(dir)).sort()) {
+    if (name.endsWith(".json")) out.set(name, await readFile(join(dir, name), "utf8"))
+  }
+  return out
+}
+
+async function leftWithGuard(app: Awaited<ReturnType<typeof project>>) {
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.ok(live.release)
+  const id = live.release
+  // The old write's marker, long after its step answered: nothing is running,
+  // but the file remains, so a write must stop and say so.
+  await writeFile(join(app.cwd, ".release-records", `.${id}.writing`), "upload", { mode: 0o600 })
+  return id
+}
+
+test("a refusal saves nothing: rollback, resume and ship stay live, and the next release starts", async t => {
+  for (const words of [
+    ["rollback"], ["resume"], ["ship"],
+  ] as const) {
+    const app = await project(t)
+    const id = await leftWithGuard(app)
+    if (words[0] === "ship") {
+      const later = await descendant(app)
+      assert.ok(later)
+    }
+    const before = await journalBytes(app)
+    const historyBefore = (await app.history()).length
+    const args = words[0] === "ship" ? ["ship"] : [words[0], id]
+    const refused = verdict(app.run(...args), 10, "refused")
+    assert.equal(refused.reason, "previous-write-not-cleared", words[0])
+    assert.ok(refused.next?.includes(`.${id}.writing`), words[0])
+    // Nothing saved: every record file is byte-for-byte as it was.
+    assert.deepEqual(await journalBytes(app), before, words[0])
+    assert.equal((await app.store.read(id))?.state, "live", words[0])
+    // No step ran, and in particular no rollback write.
+    assert.equal((await app.history()).length, historyBefore, words[0])
+    // The next release starts once the guard is gone.
+    await rm(join(app.cwd, ".release-records", `.${id}.writing`))
+    if (words[0] === "ship") {
+      verdict(app.run("ship"), 0, "live")
+    } else if (words[0] === "rollback") {
+      verdict(app.run("rollback", id), 0, "rolledBack")
+    } else {
+      // resume of a live release retries verification and settles live.
+      verdict(app.run("resume", id), 0, "live")
+    }
+  }
+})
+
+test("a refusal saves nothing: an in-flight upload resume stays put, and the next release starts after", async t => {
+  const app = await project(t)
+  await app.control({ behavior: { uploading: "temporary" } })
+  const failed = verdict(app.run("ship"), 75, "failed")
+  assert.ok(failed.release)
+  const id = failed.release
+  await app.control({})
+  await writeFile(join(app.cwd, ".release-records", `.${id}.writing`), "upload", { mode: 0o600 })
+  const before = await journalBytes(app)
+  const refusedResume = verdict(app.run("resume", id), 10, "refused")
+  assert.equal(refusedResume.reason, "previous-write-not-cleared")
+  assert.deepEqual(await journalBytes(app), before)
+  assert.equal((await app.store.read(id))?.state, "failed")
+  await rm(join(app.cwd, ".release-records", `.${id}.writing`))
+  verdict(app.run("resume", id), 0, "live")
+})
+
+test("a rollback refused for a foreign live version saves nothing, and a later ship goes over it", async t => {
+  const app = await project(t)
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.ok(live.release)
+  await putThirdLiveLive(app)
+  const before = await journalBytes(app)
+  const refused = verdict(app.run("rollback", live.release), 10, "refused")
+  assert.match(refused.reason ?? "", /live-version-changed-elsewhere/)
+  assert.ok(refused.reason?.includes(thirdLive.commit) || refused.reason?.includes("outside"))
+  assert.equal(refused.next, `release status ${live.release}`)
+  assert.deepEqual(await journalBytes(app), before)
+  assert.equal((await app.store.read(live.release))?.state, "live")
+  assert.equal((await app.history()).some(row => row.step === "rollback" && row.mode === "do"), false)
+  const provider = JSON.parse(await readFile(join(app.cwd, "provider.json"), "utf8"))
+  assert.deepEqual(provider.live, thirdLive)
+  // Ours is no longer live, so the next release goes over the foreign version.
+  const later = await descendant(app)
+  assert.ok(later)
+  await app.control({ liveOverride: undefined })
+  verdict(app.run("ship"), 0, "live")
+})
+
+test("a failed verify whose rollback may not begin holds with what it found, and goes back later", async t => {
+  const app = await project(t)
+  const id = await leftWithGuard(app)
+  await app.control({ verify: "failed" })
+  const held = verdict(app.run("verify", id), 3, "held")
+  assert.equal(held.reason, "previous-write-not-cleared")
+  assert.ok(held.next?.includes(`.${id}.writing`))
+  const saved = await app.store.read(id)
+  assert.equal(saved?.state, "held")
+  assert.ok(saved?.context.verify)
+  assert.equal(saved?.context.failure?.kind, "held")
+  assert.equal(saved?.context.failure?.at, "verifying")
+  // Held is not an interrupted write: a newer ship is not blocked by it.
+  assert.equal((await app.history()).some(row => row.step === "rollback" && row.mode === "do"), false)
+  await rm(join(app.cwd, ".release-records", `.${id}.writing`))
+  verdict(app.run("resume", id), 2, "rolledBack")
+})
+
+test("a failed verify over a foreign live version holds with what it found", async t => {
+  const app = await project(t)
+  const live = verdict(app.run("ship"), 0, "live")
+  assert.ok(live.release)
+  await putThirdLiveLive(app)
+  await app.control({ verify: "failed" })
+  const held = verdict(app.run("verify", live.release), 3, "held")
+  assert.match(held.reason ?? "", /live-version-changed-elsewhere/)
+  assert.ok(held.reason?.includes(thirdLive.commit) || held.reason?.includes("outside"))
+  const saved = await app.store.read(live.release)
+  assert.equal(saved?.state, "held")
+  assert.ok(saved?.context.verify)
+  assert.equal((await app.history()).some(row => row.step === "rollback" && row.mode === "do"), false)
+  const provider = JSON.parse(await readFile(join(app.cwd, "provider.json"), "utf8"))
+  assert.deepEqual(provider.live, thirdLive)
 })
