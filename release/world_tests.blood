@@ -1953,6 +1953,33 @@ test "a refusal saves nothing, not one byte, and stands in nobody's way" {
     }
 }
 
+test "a refusal in a worker, and of a rehearsal that cannot be true, saves nothing either" {
+    provide { World } {
+        let _ = left_with_a_guard()?
+        Acme.set("new commit")
+        // A rehearsal writes nothing, so the guard is not in its way.
+        let id = command(["rehearse"]).output.release ?? ""
+        assert saved(id)?.state is .Rehearsed
+        let r = saved(id)?
+        r.context.goal = .Ship
+        note("$JOURNAL/$id.json", std.json.encode(r))?
+        let before = files_in(JOURNAL)?
+        let w = session_for(["ship"])
+        w.worker = .Some(Worker { id: id.clone(), seq: r.seq })
+        let a = w.run()
+        assert a.code == 10 && a.output.reason == .Some("previous-write-not-cleared") && files_in(JOURNAL)? == before
+    }
+    provide { World } {
+        set_up()?
+        let id = command(["rehearse"]).output.release ?? ""
+        let _ = rewrite({ mut r => r.set_issue(.Upload, Issue { count: 1, at: Moment { ms: 1 }, on: .None, until: .None, ended: .None }) })?
+        let before = files_in(JOURNAL)?
+        let a = command(["ship"])
+        assert a.code == 10 && a.output.reason == .Some("release-record-inconsistent") && a.output.next is .Some(n) && n.contains("$id.json")
+        assert files_in(JOURNAL)? == before && Acme.look().writes.is_empty()
+    }
+}
+
 test "a release whose rollback may not begin keeps what its verification found, and goes back later" {
     provide { World } {
         let id = left_with_a_guard()?

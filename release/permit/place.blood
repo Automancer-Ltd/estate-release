@@ -73,7 +73,7 @@ pub fn place_of(r: release.Record) -> Place fails { Inconsistent } {
     if stage < .Uploading && uploading { fail Inconsistent { why: "an upload that was saved too early" } }
     if stage is .Preparing && migrating { fail Inconsistent { why: "a migration that was saved too early" } }
     // The name of the state may be ahead: what counts is whether a write was ever saved.
-    if stage is .Preparing || (stage < .Promoting && !migrating && !uploading) { return .Unwritten }
+    if stage < .Promoting && !migrating && !uploading { return .Unwritten }
     let basis = basis_of(r)?
     if stage is .Migrating { return .Migrating { basis } }
     if stage is .Returning { return .Returning { basis } }
