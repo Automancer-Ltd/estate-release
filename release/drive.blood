@@ -698,7 +698,7 @@ priv fn Site.try_changed(s: Site, mut r: Record, ahead: WritingStep, mut run_now
 
 /// Reads the artifact and the plan, and keeps no record.
 pub fn Site.plan(s: Site, mut r: Record) needs { Steps, std.sys.Clock } {
-    match s.identify(mut r) { .Ok(_) => r.complete(.Identifying, Moment.now()), .Err(stop) => { s.stopped(mut r, .Identifying, stop); return } }
+    if s.identify(mut r) is .Err(stop) { s.stopped(mut r, .Identifying, stop); return }
     match s.rehearse(mut r, .Plan) { .Ok(_) => r.complete(.Planning, Moment.now()), .Err(stop) => s.stopped(mut r, .Planning, stop) }
 }
 
@@ -758,7 +758,6 @@ pub fn Site.drive(s: Site, route: permit.Route, mut r: Record, goal: Until)
             began_again = true
             r.begin(.ReadingRehearsalLive, now)
             s.journal.save(r)?
-            run_now.clear()
             continue
         }
         let preflight: Option<Preflight> = if goal is .Live && (r.state is .Doing { phase: .ReadingRehearsalLive } || probing is .Some(_)) { .Some(.Ran) }

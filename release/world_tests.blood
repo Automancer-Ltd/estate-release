@@ -197,6 +197,8 @@ fn services(commit: str, deployment: str) -> str {
 }
 
 fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now: i64) -> Ending {
+    // Without this, a command that asks for ever would only run out of time, and no test would say why.
+    assert a.calls.len() < 5000
     a.calls.push("$step $mode")
     a.called_at.push(now)
     if step == "notify" { return say_done(true, "{}") }
@@ -1694,6 +1696,46 @@ test "a rollback says where its way back is not known to be the one that was reh
     }
 }
 
+test "a migration that is done is not tried again, whatever becomes of its file" {
+    provide { World } {
+        set_up()?
+        Acme.set("swaps upload migrate check 3")
+        assert command(["ship"]).output.reason == .Some("step-changed") && Acme.look().writes == ["migrate"]
+        std.sys.write_text("$FOLDER/migrate", "another program")?
+        let tried = count_calls("migrate check")
+        assert command(["resume", saved_id() ?? ""]).output.state == "live" && count_calls("migrate check") == tried
+    }
+}
+
+test "a rehearsal from the future counts for nothing" {
+    provide { World } {
+        set_up()?
+        let id = command(["rehearse"]).output.release ?? ""
+        let _ = rewrite({ mut r => if r.context.rehearsal_probes is .Some(all) {
+            if all.verify is .Some(v) { all.verify = .Some(Probe { checked_at: .Some(Moment { ms: Moment.now().ms + 60_000 }), ..v }) }
+            r.context.rehearsal_probes = .Some(all)
+        } })?
+        assert command(["ship"]).output.release == .Some(id) && count_calls("verify read") == 2
+    }
+}
+
+test "a rollback that has written and is stopped then has failed, and nobody ships over it by accident" {
+    provide { World } {
+        set_up()?
+        allow("\"rollback\":9")?
+        let id = command(["ship"]).output.release ?? ""
+        Acme.set("loses its rollback")
+        assert command(["rollback", id.clone()]).code == 75 && Acme.look().writes == ["migrate", "upload", "rollback"]
+        // It may still go on by itself, so nothing is conclusive yet.
+        assert saved(id)?.state is .RollbackFailed && command(["supersede", id.clone()]).output.reason == .Some("not-a-conclusive-write-failure")
+        std.sys.Clock.TestControl.advance(std.time.seconds(200))
+        Acme.set("says live ${web_and_api((commit_named(1), id.clone()), (commit_named(3), "theirs"))}")
+        let a = command(["rollback", id.clone()])
+        assert "${a.code} ${a.output.state} ${a.output.reason ?? ""}" == "4 rollbackFailed live-version-changed-elsewhere: api=${commit_named(3)} (theirs)"
+        assert saved(id)?.interrupted()
+    }
+}
+
 test "trying a changed step takes nothing from the time of the write" {
     provide { World } {
         set_up()?
@@ -1951,6 +1993,19 @@ test "a rollback that is written again looks again, and holds nobody up where no
         std.sys.Clock.TestControl.advance(std.time.seconds(300))
         let a = command(["resume", id.clone()])
         assert "${a.code} ${a.output.state} ${a.output.reason ?? ""}" == "3 held live-version-changed-elsewhere: web=${commit_named(3)} (theirs)" && Acme.look().writes == ["migrate", "upload", "rollback"]
+    }
+}
+
+test "where the step finds nothing to take back, somebody else's version is told at once" {
+    provide { World } {
+        set_up()?
+        let id = command(["ship"]).output.release ?? ""
+        Acme.set("deployed by ")
+        Acme.set("says live ${services(commit_named(3), "theirs")}")
+        let from = Moment.now().ms
+        let a = command(["rollback", id])
+        assert a.code == 3 && a.output.reason == .Some("live-version-changed-elsewhere: web=${commit_named(3)} (theirs)")
+        assert Acme.look().writes == ["migrate", "upload"] && Moment.now().ms == from
     }
 }
 

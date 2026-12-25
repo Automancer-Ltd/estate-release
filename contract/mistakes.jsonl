@@ -911,7 +911,7 @@
 {"name": "left: an upload that said nothing", "file": "release/whose.blood", "was": "f.ours.unsaid || ", "now": ""}
 {"name": "left: what was going", "file": "release/whose.blood", "was": " || f.going is .Some(_)", "now": ""}
 {"name": "left: any old commit", "file": "release/whose.blood", "was": "old.commit == f.commit && ", "now": ""}
-{"name": "refusal: not asked", "file": "release/drive.blood", "was": "    if !writes { return }\n", "now": "    return\n"}
+{"name": "refusal: not asked", "file": "release/drive.blood", "was": "if !writes { return }", "now": "if true { return }"}
 {"name": "refusal: a record that cannot be true", "file": "release/drive.blood", "was": "    let _ = s.place(r)?\n    let writes", "now": "    let writes"}
 {"name": "refusal: calls not looked at", "file": "release/drive.blood", "was": "    for call in s.others(r, .None)? { let _ = s.fate_of(call)? }\n", "now": ""}
 {"name": "refusal: of a rehearsal", "file": "release/drive.blood", "was": "!r.settled() && !(r.context.goal is .Rehearse)", "now": "!r.settled()"}
@@ -926,3 +926,19 @@
 {"name": "no answer is success", "file": "release/drive.blood", "was": "        if last is .Temporary { .. } { complain(", "now": "        if last is .Temporary { .. } { return .Ok(()) }\n        if last is .Temporary { .. } { complain("}
 {"name": "supersede: live need not descend", "file": "release/session.blood", "was": "if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {", "now": "if false {"}
 {"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}
+{"name": "no checks are healthy", "file": "release/drive.blood", "was": "health.is_empty() || ", "now": ""}
+{"name": "what goes is not noted", "file": "release/drive.blood", "was": "        r.context.taking_away = .Some(r.to_take(live))\n", "now": ""}
+{"name": "migration never tried again", "file": "release/drive.blood", "was": "(step is .Migrate && !(ahead is .Migrate))", "now": "step is .Migrate"}
+{"name": "trial before a write not told", "file": "release/drive.blood", "was": "        complain(\"release: ${step.name()} is not known to be the step that was rehearsed, so it is tried before the next write.\\n\")\n", "now": ""}
+{"name": "plan never planned", "file": "release/drive.blood", "was": "r.complete(.Planning, Moment.now())", "now": "()"}
+{"name": "plan does not say why", "file": "release/drive.blood", "was": ".Err(stop) => s.stopped(mut r, .Planning, stop) }", "now": ".Err(_) => () }"}
+{"name": "drives a verification", "file": "release/drive.blood", "was": "arrived || r.state is .Doing { phase: .Verifying }", "now": "arrived"}
+{"name": "preflight saved each time", "file": "release/drive.blood", "was": " && r.context.preflight != preflight {", "now": " {"}
+{"name": "preflight of a probe not told", "file": "release/drive.blood", "was": "(r.state is .Doing { phase: .ReadingRehearsalLive } || probing is .Some(_))", "now": "r.state is .Doing { phase: .ReadingRehearsalLive }"}
+{"name": "tried in the future", "file": "release/drive.blood", "was": "at <= today && ", "now": ""}
+{"name": "any probe is the last", "file": "release/drive.blood", "was": "            reached += 1\n", "now": ""}
+{"name": "verification that failed is no hold", "file": "release/drive.blood", "was": "phase is .Verifying && how is .Failed", "now": "phase is .Verifying"}
+{"name": "waits where nothing was written", "file": "release/drive.blood", "was": "                    if !r.has_issued(.Rollback) { return .Err(last) }\n", "now": ""}
+{"name": "nothing to promote", "file": "release/drive.blood", "was": "    if expected.deployments.len() == 0 { return .Err(.Failed { reason: \"no-deployments-to-promote\", next: .None }) }\n", "now": ""}
+{"name": "no migrations not kept", "file": "release/drive.blood", "was": "        r.context.migrate = .Some(Migrations { migrations: [] })\n", "now": ""}
+{"name": "warns of what is the same", "file": "release/drive.blood", "was": "is .Some(then) && then != s.here {", "now": "is .Some(then) {"}
