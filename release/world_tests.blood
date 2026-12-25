@@ -1839,6 +1839,31 @@ test "only a confirmed write of a version that waits for all of it is known to h
     assert r.last_call(.Upload) is .Some(call) && !call.made.vouched
 }
 
+test "the history of a route keeps nothing of what the steps had answered" {
+    provide { World } {
+        set_up()?
+        let id = command(["ship"]).output.release ?? ""
+        let answer = std.text.repeat("x", 60_000)
+        let _ = rewrite({ mut r => for step in [WritingStep.Migrate, .Upload] {
+            if r.issue(step) is .Some(i) { r.set_issue(step, Issue { evidence: "{\"a\":\"$answer\"}", ..i }) }
+        } })?
+        assert std.sys.Fs.read_text("$JOURNAL/$id.json")?.len() > 120_000
+        // Every field is named here, so that a new one has to be thought of.
+        let kept: u64 = 0
+        for p in (Journal { dir: JOURNAL, github: true }).route(ROUTE)? {
+            let Past { id: a, commit, env, created_at: _, began, calls } = p
+            kept += a.len() + commit.len() + env.len() + (if began is .Some(b) { b.id.len() } else { 0 })
+            assert calls.len() == 2
+            for c in calls {
+                let Earlier { name, step: _, count: _, made, confirmed: _ } = c
+                let Made { at: _, on, until: _, ended: _, vouched: _ } = made
+                kept += name.len() + (on ?? "").len()
+            }
+        }
+        assert kept > 0 && kept < 1000
+    }
+}
+
 test "each state is given its own time, from when it began" {
     let r = a_record("rel_00000000-0000-4000-8000-00000000000d")
     r.complete(.Uploading, Moment { ms: 100 })
