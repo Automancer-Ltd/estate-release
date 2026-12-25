@@ -32,6 +32,29 @@ export async function waitForWrite(path: string, deadline: number) {
   }
 }
 
+// Read-only probe for the pre-save gate: does a write marker remain, and does
+// it still look live (not an answered write leaving only a helper)? Never
+// creates, removes or rewrites anything.
+export async function writeMarkerState(path: string) {
+  try {
+    const data = await readFile(path, "utf8")
+    return data.endsWith(" answered") ? "answered" as const : "live" as const
+  } catch (error) {
+    if (missing(error)) return "clear" as const
+    throw error
+  }
+}
+
+export async function waitForWriteClear(path: string) {
+  const until = performance.now() + 5000
+  for (;;) {
+    const state = await writeMarkerState(path)
+    if (state === "clear") return state
+    if (performance.now() >= until) return state
+    await delay(50)
+  }
+}
+
 // Node doesn't expose prctl or waitpid. This small Linux supervisor needs only
 // the system Python standard library. A session, environment variable or open
 // file descriptor alone cannot track a detached worker that closes its fds.

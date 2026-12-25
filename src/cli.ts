@@ -17,6 +17,7 @@ import { driveRelease, hasIssuedWrite, moveRelease, runReleaseStep } from "./mac
 import { listedSecretValues, notifyRelease, readLiveNow, Refusal } from "./steps.ts"
 import { lineRedactor, secretsFrom } from "./redact.ts"
 import { Busy, fileStore, Stale, withLocalLock, type ReleaseStore } from "./store.ts"
+import { marker, waitForWriteClear, writeMarkerState } from "./watch.ts"
 
 const Commands = Schema.Literals(["plan", "rehearse", "ship", "status", "resume", "rollback", "verify", "supersede"])
 const Arguments = Schema.Struct({
@@ -524,6 +525,15 @@ async function lockedRelease(s: Session, target: Target) {
     s.latest = writer
     refuse("resume-interrupted-release", `release resume ${writer.id}`)
   }
+  // A new ship must not write over a live marker of the latest writer: its
+  // first write would refuse only after the new candidate was saved, and
+  // that candidate would then block the route. Refuse before any save.
+  // A staged pre-write record of the same commit takes this path in
+  // startRelease; a fresh ship is refused here instead.
+  if (command === "ship" && writer && writer.id !== saved?.id) {
+    const staged = await findStaged(s.store, config, project)
+    if (!staged) await assertWriteGuardClear(s, writer, project, true)
+  }
   if (command === "supersede") return supersedeRelease(s, saved, project, writer)
   if (command === "ship" || command === "rehearse") return startRelease(s, command, args, saved, project, nextWriteSeq)
   return continueRelease(s, command, args, id, project, writer, nextWriteSeq)
@@ -565,6 +575,79 @@ async function supersedeRelease(
   await saveRecord(s, superseded)
 }
 
+// Ask everything that can refuse before the first save, so a refused command
+// leaves the saved record exactly as it was and blocks no later release.
+// `previous-write-not-cleared` is the refusal that used to be discovered
+// inside the step write, after the record had already been moved to a write
+// phase (rollingBack, uploading, ...) that then read as an interrupted write.
+// A marker that is not answered still guards a write that may be running;
+// an answered marker only guards a helper, so readback may proceed but no
+// new write may start.
+async function assertWriteGuardClear(
+  s: Session, record: ReleaseRecord, project: ProjectAt, needWrite: boolean,
+) {
+  const path = marker(s.directory, record.id)
+  const state = await writeMarkerState(path)
+  if (state === "clear") return
+  if (state === "answered" && !needWrite) return
+  const waited = await waitForWriteClear(path)
+  if (waited === "clear") return
+  if (waited === "answered" && !needWrite) return
+  refuse("previous-write-not-cleared",
+    `Wait for or stop the previous step, workers and helpers. Only if all have exited and the guard remains, remove ${path}. Then run release resume ${record.id}`)
+}
+
+// Whether this command will issue a new write (as opposed to only reading
+// back a write already issued). Mirrors steps.ts write(): a check that is
+// already done, or an issued write still settling / pending, needs no write.
+function willIssueWrite(record: ReleaseRecord, config: Config) {
+  if (!config.steps.migrate && record.state === "migrating") return false
+  void config
+  return !hasIssuedWrite(record)
+}
+
+async function assertForeignLiveLeftAlone(
+  s: Session, record: ReleaseRecord, config: Config,
+) {
+  // The rollback phase refuses, before any write, when live holds a version
+  // this release did not make live and not the rollback point. Ask the same
+  // question here, read-only, so the refusal lands before the move to
+  // rollingBack is saved. An already-issued rollback is never re-judged.
+  const prior = record.context.rollbackPoint
+  if (!prior) return
+  const alreadyIssued = !!(record.context.doIssued?.rollback && Object.values(record.context.doIssued.rollback).some(issue => issue !== undefined))
+  if (alreadyIssued) return
+  const nowLive = await readLiveNow(s.cwd, config, record)
+  if (!nowLive) return
+  const thisRelease = (service: string) => {
+    const deployment = record.context.upload?.deployments?.[service]
+      ?? record.context.live?.services[service]?.deployment
+    return deployment !== undefined && { commit: record.commit, deployment }
+  }
+  const ownOrPrior = (service: string) => {
+    const liveService = nowLive.services[service]
+    if (!liveService) return false
+    const matches = (version: { commit: string; deployment: string } | false) =>
+      version !== false && liveService.commit === version.commit && liveService.deployment === version.deployment
+    return matches(thisRelease(service)) || matches(prior.services[service] ?? false)
+  }
+  const services = new Set([
+    ...Object.keys(prior.services), ...Object.keys(nowLive.services),
+    ...Object.keys(record.context.upload?.deployments ?? {}),
+  ])
+  const foreign = [...services].filter(service => !ownOrPrior(service))
+  if (foreign.length > 0) {
+    const describe = foreign.map(service => {
+      const liveService = nowLive.services[service]
+      return liveService
+        ? `${service}=${liveService.commit} (${liveService.deployment})`
+        : `${service}=missing`
+    }).join(", ")
+    s.latest = record
+    refuse(`live-version-changed-elsewhere: ${describe}`, `release status ${record.id}`)
+  }
+}
+
 async function startRelease(
   s: Session, command: "ship" | "rehearse", args: Arguments, saved: ReleaseRecord | undefined, project: ProjectAt,
   nextWriteSeq: number,
@@ -574,11 +657,19 @@ async function startRelease(
   if (s.worker && saved) {
     assertBinding(saved, project)
     record = saved
+    // A detached worker re-checks the write guard before its first save:
+    // the parent asked, but the world may have moved, and this worker must
+    // not save its way into a write phase and then discover the refusal.
+    if (command === "ship") {
+      await assertWriteGuardClear(s, record, project, true)
+      // Resume path from a staged pre-write record: still foreign-live safe.
+    }
   } else {
     const staged = command === "ship" ? await findStaged(s.store, config, project) : undefined
     const fresh = candidate(project, args, s.invokedAt)
     if (staged) {
       assertBinding(staged, project)
+      if (command === "ship") await assertWriteGuardClear(s, staged, project, true)
       record = {
         ...staged,
         seq: staged.seq + 1,
@@ -613,6 +704,19 @@ async function continueRelease(
   if (!record) return refuse("release-not-found", "release status")
   s.latest = record
   assertContinuable(record, project, writer)
+  // Ask before the first save. A refused command must leave the record
+  // unchanged and block no later release, so the write-marker and
+  // foreign-live questions are settled here, not inside the drive.
+  // verify asks nothing: it only reads, and its failed-verification
+  // rollback re-asks under the route lock in verifyRelease.
+  // An interrupted write is not asked here: resume and rollback settle it
+  // first (read back / wait, never a second write), exactly as before.
+  if (command !== "verify" && !(record.context.writeStartedAt && interruptedWrites.has(record.state))) {
+    const needWrite = command === "rollback" ? !Object.values(record.context.doIssued?.rollback ?? {}).some(issue => issue !== undefined)
+      : willIssueWrite(record, config)
+    await assertWriteGuardClear(s, record, project, needWrite)
+    if (command === "rollback") await assertForeignLiveLeftAlone(s, record, config)
+  }
   const moved = moveForCommand(record, command, config)
   s.latest = moved
   if (args.detach) {
@@ -707,6 +811,78 @@ async function verifyRelease(
             patch: {
               verify: event.patch.verify,
               failure: { kind: "held", at: "verifying", reason: "release-superseded", next: "release status" },
+            },
+          }))
+          return
+        }
+        // The verification's measured failure is kept even when its rollback
+        // may not begin: ask before the move to rollingBack is saved, and
+        // hold (exit 3) rather than strand the release in rollingBack.
+        let refused: { reason: string; next: string } | undefined
+        try {
+          const path = marker(s.directory, verifying.id)
+          const state = await writeMarkerState(path)
+          const needWrite = !Object.values(verifying.context.doIssued?.rollback ?? {}).some(issue => issue !== undefined)
+          if (state !== "clear" && !(state === "answered" && !needWrite)) {
+            const waited = await waitForWriteClear(path)
+            if (!(waited === "clear" || (waited === "answered" && !needWrite))) {
+              refused = {
+                reason: "previous-write-not-cleared",
+                next: `Wait for or stop the previous step, workers and helpers. Only if all have exited and the guard remains, remove ${path}. Then run release resume ${verifying.id}`,
+              }
+            }
+          }
+          if (!refused) {
+            const prior = verifying.context.rollbackPoint
+            // A write this release already issued means its own version may
+            // legitimately be live by now; only a not-yet-written rollback
+            // is judged against foreign live versions.
+            const alreadyIssued = !!(verifying.context.doIssued?.rollback && Object.values(verifying.context.doIssued.rollback).some(issue => issue !== undefined))
+            if (prior && !alreadyIssued) {
+              const nowLive = await readLiveNow(s.cwd, config, verifying)
+              if (nowLive) {
+                const thisRelease = (service: string) => {
+                  const deployment = verifying.context.upload?.deployments?.[service]
+                    ?? verifying.context.live?.services[service]?.deployment
+                  return deployment !== undefined && { commit: verifying.commit, deployment }
+                }
+                const ownOrPrior = (service: string) => {
+                  const liveService = nowLive.services[service]
+                  if (!liveService) return false
+                  const matches = (version: { commit: string; deployment: string } | false) =>
+                    version !== false && liveService.commit === version.commit && liveService.deployment === version.deployment
+                  return matches(thisRelease(service)) || matches(prior.services[service] ?? false)
+                }
+                const services = new Set([
+                  ...Object.keys(prior.services), ...Object.keys(nowLive.services),
+                  ...Object.keys(verifying.context.upload?.deployments ?? {}),
+                ])
+                const foreign = [...services].filter(service => !ownOrPrior(service))
+                if (foreign.length > 0) {
+                  const describe = foreign.map(service => {
+                    const liveService = nowLive.services[service]
+                    return liveService
+                      ? `${service}=${liveService.commit} (${liveService.deployment})`
+                      : `${service}=missing`
+                  }).join(", ")
+                  refused = {
+                    reason: `live-version-changed-elsewhere: ${describe}`,
+                    next: `release status ${verifying.id}`,
+                  }
+                }
+              }
+            }
+          }
+        } catch {
+          refused = undefined
+        }
+        if (refused) {
+          await saveRecord(s, moveRelease(verifying, {
+            type: "hold",
+            patch: {
+              verify: event.patch.verify,
+              verificationFailed: true,
+              failure: { kind: "held", at: "verifying", reason: refused.reason, next: refused.next },
             },
           }))
           return
