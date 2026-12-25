@@ -215,7 +215,7 @@
 {"name": "first page only", "file": "release/github.blood", "was": "if list.artifacts.len() < 100 { break }", "now": "break"}
 {"name": "old bare name", "file": "release/github.blood", "was": "    if name == \"release-record\" { return true }\n", "now": ""}
 {"name": "id without its end", "file": "release/github.blood", "was": "\"release-record-$id-\"", "now": "\"release-record-$id\""}
-{"name": "same page for ever", "file": "release/github.blood", "was": "per_page=100&page=$page", "now": "per_page=100&page=1"}
+{"name": "a page is left out", "file": "release/github.blood", "was": "per_page=100&page=$page", "now": "per_page=100&page=${page + page / 2}"}
 {"name": "listed variable not passed", "file": "release/steps.blood", "was": "if is_plain || is_listed { out.entries", "now": "if is_plain { out.entries"}
 {"name": "everything passed", "file": "release/steps.blood", "was": "if is_plain || is_listed { out.entries", "now": "if true { out.entries"}
 {"name": "listed value not hidden", "file": "release/steps.blood", "was": "        if is_listed && !is_plain { out.hidden.push(v.0.clone()) }\n", "now": ""}
@@ -256,9 +256,9 @@
 {"name": "point not saved with the intent", "file": "release/permit/permit.blood", "was": "    r.context.rollback_point = .Some(p.basis.point.clone())\n", "now": ""}
 {"name": "intent not saved", "file": "release/permit/permit.blood", "was": "    j.save(r)?\n", "now": ""}
 {"name": "lock not made first", "file": "release/permit/permit.blood", "was": "    release.prepare_call(j.dir, name)?\n", "now": ""}
-{"name": "state name believed", "file": "release/permit/place.blood", "was": "(stage < .Promoting && !migrating && !uploading)", "now": "false"}
-{"name": "migration counts for nothing", "file": "release/permit/place.blood", "was": "(stage < .Promoting && !migrating && !uploading)", "now": "(stage < .Promoting && !uploading)"}
-{"name": "upload counts for nothing", "file": "release/permit/place.blood", "was": "(stage < .Promoting && !migrating && !uploading)", "now": "(stage < .Promoting && !migrating)"}
+{"name": "state name believed", "file": "release/permit/place.blood", "was": "if stage < .Promoting && !migrating && !uploading {", "now": "if false {"}
+{"name": "migration counts for nothing", "file": "release/permit/place.blood", "was": "if stage < .Promoting && !migrating && !uploading {", "now": "if stage < .Promoting && !uploading {"}
+{"name": "upload counts for nothing", "file": "release/permit/place.blood", "was": "if stage < .Promoting && !migrating && !uploading {", "now": "if stage < .Promoting && !migrating {"}
 {"name": "early rollback", "file": "release/permit/place.blood", "was": "    if stage < .Returning && returning { fail", "now": "    if false { fail"}
 {"name": "early upload", "file": "release/permit/place.blood", "was": "    if stage < .Uploading && uploading { fail", "now": "    if false { fail"}
 {"name": "early migration", "file": "release/permit/place.blood", "was": "    if stage is .Preparing && migrating { fail", "now": "    if false { fail"}
@@ -690,7 +690,7 @@
 {"name": "writes when time is up", "file": "release/drive.blood", "was": "                let left = tries.left_ms()\n                if left == 0 {", "now": "                let left = std.num.max(tries.left_ms(), 1)\n                if left == 0 {"}
 {"name": "waiting spends a try", "file": "release/drive.blood", "was": "    if !waiting { t.attempt += 1 }", "now": "    t.attempt += 1"}
 {"name": "last pause too long", "file": "release/drive.blood", "was": "std.num.min(pause, t.until - now)", "now": "pause"}
-{"name": "bare count moves", "file": "release/journey.blood", "was": "all.of(step) is .Some(.Count { .. }) && r.issue", "now": "all.of(step) is .Some(.Count { .. }) && r.seq == 987654 && r.issue"}
+{"name": "bare count moves", "file": "release/journey.blood", "was": "if r.issue(step) is .Some(issue) { r.set_issue(step, issue) }", "now": "if r.seq == 987654 && r.issue(step) is .Some(issue) { r.set_issue(step, issue) }"}
 {"name": "answer lost", "file": "release/journey.blood", "was": "    if move evidence is .Some(said) { issue.evidence = said }\n", "now": ""}
 {"name": "end lost", "file": "release/journey.blood", "was": "    if ended is .Some(_) { issue.ended = ended }\n", "now": ""}
 {"name": "end not seen", "file": "release/past.blood", "was": "until: issue.until, ended: issue.ended", "now": "until: issue.until, ended: .None"}
@@ -839,7 +839,7 @@
 {"name": "trying takes the time of the phase", "file": "release/drive.blood", "was": ".Ok(true) => { tries.until += std.sys.Clock.now() - from; continue },", "now": ".Ok(true) => continue,"}
 {"name": "a changed step that fails goes on", "file": "release/drive.blood", "was": "        if result is .Err(stop) { return .Err(stop.clone()) }\n        run_now", "now": "        run_now"}
 {"name": "a migration is tried after it is done", "file": "release/drive.blood", "was": "(step is .Migrate && !(ahead is .Migrate)) || ", "now": ""}
-{"name": "a file that is away ends it", "file": "release/drive.blood", "was": "if !(stop is .Crashed { .. }) || !(step is .Rollback) ||", "now": "if true ||"}
+{"name": "a file that is away ends it", "file": "release/drive.blood", "was": "if !(step is .Rollback) ||", "now": "if true ||"}
 {"name": "a file that is away is waited for by all", "file": "release/drive.blood", "was": "!(s.is_away(step.step()) || s.steps_now() != steps_seen)", "now": "false"}
 {"name": "an empty file is there", "file": "release/drive.blood", "was": ".Ok(bytes) => bytes.is_empty()", "now": ".Ok(bytes) => false"}
 {"name": "a file that stays away is waited for to the end", "file": "release/drive.blood", "was": "std.sys.Clock.now() < end && tries.again(true, 1000)", "now": "tries.again(true, 1000)"}
@@ -888,3 +888,42 @@
 {"name": "no answer is success", "file": "release/drive.blood", "was": "        if last is .Temporary { .. } { complain(", "now": "        if last is .Temporary { .. } { return .Ok(()) }\n        if last is .Temporary { .. } { complain("}
 {"name": "supersede: live need not descend", "file": "release/session.blood", "was": "if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {", "now": "if false {"}
 {"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}
+{"name": "waiting needs an attempt", "file": "release/drive.blood", "was": "(!waiting && t.attempt", "now": "(t.attempt"}
+{"name": "verify that is late fails", "file": "release/drive.blood", "was": "step is .Verify || limit < s.call_ms())\n        }", "now": "limit < s.call_ms())\n        }"}
+{"name": "reading that is late fails", "file": "release/drive.blood", "was": "step is .Verify || limit < s.call_ms())\n        }", "now": "step is .Verify)\n        }"}
+{"name": "live without done", "file": "release/drive.blood", "was": "reply is .Ok(said) && said.done { .Some(said", "now": "reply is .Ok(said) { .Some(said"}
+{"name": "every crash is looked for", "file": "release/drive.blood", "was": " || !(s.is_away(step.step()) || s.steps_now() != steps_seen) { return", "now": " { return"}
+{"name": "only a missing file is looked for", "file": "release/drive.blood", "was": "(s.is_away(step.step()) || s.steps_now() != steps_seen)", "now": "s.is_away(step.step())"}
+{"name": "trial takes the time of the write", "file": "release/drive.blood", "was": "{ tries.until += std.sys.Clock.now() - from; continue }", "now": "{ continue }"}
+{"name": "check that is late fails", "file": "release/drive.blood", "was": "r.issue(step), false), limit, s.environment), limit < s.call_ms())", "now": "r.issue(step), false), limit, s.environment), false)"}
+{"name": "verification not kept", "file": "release/drive.blood", "was": "            r.context.verify = .Some(c)\n", "now": ""}
+{"name": "told apart without an upload", "file": "release/drive.blood", "was": "live is .Some(now) && r.has_issued(.Upload)", "now": "live is .Some(now)"}
+{"name": "way back not compared", "file": "release/drive.blood", "was": "    if !matches_point(d, point) { return .Err(.Failed { reason: \"rollback-readback-mismatch\", next: .None }) }\n", "now": ""}
+{"name": "goes on without the plan", "file": "release/journey.blood", "was": "                if !phase.rehearses() { return .Some(.PreparingPlan) }\n", "now": ""}
+{"name": "any place can be verified", "file": "release/journey.blood", "was": "r.state is .Held && place is .Serving", "now": "place is .Serving"}
+{"name": "begins with the old failure", "file": "release/journey.blood", "was": "pub fn Record.begin(mut r: Record, phase: Phase, now: Moment) {\n    r.context.failure = .None\n", "now": "pub fn Record.begin(mut r: Record, phase: Phase, now: Moment) {\n"}
+{"name": "rehearses on the way back", "file": "release/journey.blood", "was": "    if phase is .RollingBack { r.context.preflight_rollback = .None }\n", "now": ""}
+{"name": "advances with the old failure", "file": "release/journey.blood", "was": "    r.context.failure = .None\n    if to is .Admitted { r.context.admission", "now": "    if to is .Admitted { r.context.admission"}
+{"name": "admission not named", "file": "release/journey.blood", "was": "    if to is .Admitted { r.context.admission = .Some(\"file-only\") }\n", "now": ""}
+{"name": "completes with the old failure", "file": "release/journey.blood", "was": "    r.context.failure = .None\n    r.enter(after(phase), now)", "now": "    r.enter(after(phase), now)"}
+{"name": "times not kept", "file": "release/journey.blood", "was": "    r.timings_ms.insert(r.state.name(), std.num.min(spent, MOST) + now.after(r.state_at))\n", "now": ""}
+{"name": "notifies once in all", "file": "release/journey.blood", "was": "    r.context.notifications = .None\n", "now": ""}
+{"name": "admitted at no time", "file": "release/journey.blood", "was": "    if to is .Admitted { r.context.admitted_at = .Some(now) }\n", "now": ""}
+{"name": "every state counts as live", "file": "release/journey.blood", "was": "if to is .Live && r.context.instruction_at", "now": "if r.context.instruction_at"}
+{"name": "ceiling is over the ceiling", "file": "release/journey.blood", "was": "(r.to_live_ms ?? 0) > LIVE", "now": "(r.to_live_ms ?? 0) >= LIVE"}
+{"name": "state has no time", "file": "release/journey.blood", "was": "    r.state_at = now\n", "now": ""}
+{"name": "held without live", "file": "release/permit/place.blood", "was": "|| r.context.live is .None ", "now": ""}
+{"name": "left: an upload that said nothing", "file": "release/whose.blood", "was": "f.ours.unsaid || ", "now": ""}
+{"name": "left: what was going", "file": "release/whose.blood", "was": " || f.going is .Some(_)", "now": ""}
+{"name": "left: any old commit", "file": "release/whose.blood", "was": "old.commit == f.commit && ", "now": ""}
+{"name": "refusal: not asked", "file": "release/drive.blood", "was": "    if !writes { return }\n", "now": "    return\n"}
+{"name": "refusal: a record that cannot be true", "file": "release/drive.blood", "was": "    let _ = s.place(r)?\n    let writes", "now": "    let writes"}
+{"name": "refusal: calls not looked at", "file": "release/drive.blood", "was": "    for call in s.others(r, .None)? { let _ = s.fate_of(call)? }\n", "now": ""}
+{"name": "refusal: of a rehearsal", "file": "release/drive.blood", "was": "!r.settled() && !(r.context.goal is .Rehearse)", "now": "!r.settled()"}
+{"name": "refusal: after the last write", "file": "release/drive.blood", "was": "!(r.state is .Uploaded | .Doing { phase: .Promoting | .Verifying })", "now": "!(r.state is .Doing { phase: .Verifying })"}
+{"name": "refusal: not in a worker", "file": "release/session.blood", "was": "        site.may_go_on(mine)?\n", "now": ""}
+{"name": "refusal: not for a new release", "file": "release/session.blood", "was": "    s.site(p, \"\").may_go_on(ahead)?\n", "now": ""}
+{"name": "refusal: not for a saved release", "file": "release/session.blood", "was": "    s.site(p, \"\").may_go_on(moved)?\n", "now": ""}
+{"name": "refusal: asked of the state before", "file": "release/session.blood", "was": "may_go_on(moved)?", "now": "may_go_on(r)?"}
+{"name": "refusal: a verification goes on", "file": "release/session.blood", "was": "Refusal { reason, next } => .Some((reason, next)), _ => ? }", "now": "Refusal { .. } => .None, _ => ? }"}
+{"name": "refusal: on the way without a next", "file": "release/drive.blood", "was": "reason, next: .Some(next), pending: false })),\n            _ => ?", "now": "reason, next: .None, pending: false })),\n            _ => ?"}
