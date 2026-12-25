@@ -760,7 +760,7 @@ pub fn Site.drive(s: Site, route: permit.Route, mut r: Record, goal: Until)
             s.journal.save(r)?
             continue
         }
-        let preflight: Option<Preflight> = if goal is .Live && (r.state is .Doing { phase: .ReadingRehearsalLive } || probing is .Some(_)) { .Some(.Ran) }
+        let preflight: Option<Preflight> = if goal is .Live && r.state is .Doing { phase: .ReadingRehearsalLive } { .Some(.Ran) }
             else if guarded { .Some(if run_now.is_empty() { .Reused } else { .Ran }) } else { .None }
         if preflight is .Some(_) && r.context.preflight != preflight {
             r.context.preflight = preflight

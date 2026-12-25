@@ -930,7 +930,6 @@
 {"name": "plan does not say why", "file": "release/drive.blood", "was": ".Err(stop) => s.stopped(mut r, .Planning, stop) }", "now": ".Err(_) => () }"}
 {"name": "drives a verification", "file": "release/drive.blood", "was": "arrived || r.state is .Doing { phase: .Verifying }", "now": "arrived"}
 {"name": "preflight saved each time", "file": "release/drive.blood", "was": " && r.context.preflight != preflight {", "now": " {"}
-{"name": "preflight of a probe not told", "file": "release/drive.blood", "was": "(r.state is .Doing { phase: .ReadingRehearsalLive } || probing is .Some(_))", "now": "r.state is .Doing { phase: .ReadingRehearsalLive }"}
 {"name": "tried in the future", "file": "release/drive.blood", "was": "at <= today && ", "now": ""}
 {"name": "any probe is the last", "file": "release/drive.blood", "was": "            reached += 1\n", "now": ""}
 {"name": "verification that failed is no hold", "file": "release/drive.blood", "was": "phase is .Verifying && how is .Failed", "now": "phase is .Verifying"}
@@ -938,9 +937,9 @@
 {"name": "nothing to promote", "file": "release/drive.blood", "was": "    if expected.deployments.len() == 0 { return .Err(.Failed { reason: \"no-deployments-to-promote\", next: .None }) }\n", "now": ""}
 {"name": "no migrations not kept", "file": "release/drive.blood", "was": "        r.context.migrate = .Some(Migrations { migrations: [] })\n", "now": ""}
 {"name": "warns of what is the same", "file": "release/drive.blood", "was": "is .Some(then) && then != s.here {", "now": "is .Some(then) {"}
+{"name": "a trial is forgotten", "file": "release/drive.blood", "was": "        run_now.push(step)\n        tried = true", "now": "        tried = true"}
+{"name": "a rehearsal tells of a preflight", "file": "release/drive.blood", "was": "if goal is .Live && r.state is", "now": "if r.state is"}
 {"name": "same name not told", "file": "release/drive.blood", "was": "if whose(r.facts_of(one.0, now)) is .BeforeAndOurs {", "now": "if false {"}
 {"name": "no answer is success", "file": "release/drive.blood", "was": "        if last is .Temporary { .. } { complain(", "now": "        if last is .Temporary { .. } { return .Ok(()) }\n        if last is .Temporary { .. } { complain("}
 {"name": "supersede: live need not descend", "file": "release/session.blood", "was": "if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {", "now": "if false {"}
 {"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}
-{"name": "a trial is forgotten", "file": "release/drive.blood", "was": "        run_now.push(step)\n        tried = true", "now": "        tried = true"}
-{"name": "a rehearsal tells of a preflight", "file": "release/drive.blood", "was": "if goal is .Live && (r.state is", "now": "if (r.state is"}

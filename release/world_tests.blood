@@ -1768,7 +1768,10 @@ test "trying a changed step takes nothing from the time of the write" {
         assert command(["ship"]).output.reason == .Some("step-changed") && Acme.look().writes == ["migrate"]
         // Two trials and three checks of half a minute each. Only the checks are the write's.
         Acme.set("slow to check")
-        assert command(["resume", saved_id() ?? ""]).output.state == "live" && Acme.look().writes == ["migrate", "upload"]
+        provide { std.sys.Stdio.Capture } {
+            assert command(["resume", saved_id() ?? ""]).output.state == "live" && Acme.look().writes == ["migrate", "upload"]
+            assert std.text.count(std.sys.Stdio.CaptureControl.stderr_text()?, "release: upload is not known to be the step that was rehearsed, so it is tried before the next write.") == 1
+        }
     }
 }
 
@@ -2149,6 +2152,16 @@ test "a refusal saves nothing, not one byte, and stands in nobody's way" {
             let b = command([w.replace("ID", id) for w in c.0.split(" ")])
             let wanted = if c.0.starts_with("rollback") || c.2 is .RollbackFailed { "rolledBack" } else { "live" }
             assert b.output.state == wanted
+        }
+    }
+}
+
+test "a guard is in nobody's way after the last write" {
+    for state in [State.Uploaded, .Doing(.Promoting)] {
+        provide { World } {
+            let id = left_with_a_guard()?
+            let _ = rewrite({ mut r => { r.context.live = .None; r.state = state } })?
+            assert command(["resume", id]).output.state == "live" && Acme.look().writes == ["migrate", "upload"]
         }
     }
 }
