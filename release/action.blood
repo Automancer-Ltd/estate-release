@@ -1,0 +1,201 @@
+/// The GitHub action: finds the journal an earlier job left, runs one command, and says what to
+/// keep. `action.yml` only fetches this program and uploads what it names.
+namespace release
+
+/// The inputs of the action, as `action.yml` passes them.
+pub struct Inputs {
+    pub words: Vec<str>
+    pub journal: str
+    pub run: str
+    pub this_run: str
+    pub repository: str
+    /// The release named in the inputs, if that is a release ID at all.
+    pub release: Option<str>
+    pub outputs: str
+}
+
+pub fn Inputs.read(folder: str) -> Inputs needs { std.sys.Env } {
+    let words: Vec<str> = [variable("COMMAND") ?? ""]
+    let named = std.sys.Env.var_non_empty("RELEASE_ID")
+    if named is .Some(id) { words.push(id.clone()) }
+    let release: Option<str> = if named is .Some(id) && is_release_id(id) { .Some(id.clone()) } else { .None }
+    for option in [("--route", "ROUTE"), ("--env", "RELEASE_ENVIRONMENT"), ("--instruction-ref", "INSTRUCTION_REF"), ("--instruction-at", "INSTRUCTION_AT")] {
+        if std.sys.Env.var_non_empty(option.1) is .Some(value) {
+            words.push(option.0.clone())
+            words.push(value)
+        }
+    }
+    let workspace = variable("GITHUB_WORKSPACE") ?? folder.clone()
+    let chosen = std.sys.Env.var_non_empty("RECORD_DIRECTORY") ?? std.path.join(variable("RUNNER_TEMP") ?? workspace.clone(), "estate-release-records")
+    Inputs {
+        words, journal: std.path.normalize(std.path.join(workspace, chosen)), release
+        run: variable("RECORD_RUN_ID") ?? "", this_run: variable("GITHUB_RUN_ID") ?? ""
+        repository: variable("GITHUB_REPOSITORY") ?? "", outputs: variable("GITHUB_OUTPUT") ?? ""
+    }
+}
+
+/// Whether the inputs can be used at all. They come from a workflow, which may pass on what
+/// somebody typed, and they end up in paths, addresses and the file that sets the outputs.
+pub fn Inputs.problem(i: Inputs) -> Option<str> {
+    if i.journal.contains("\n") || i.journal.contains("\r") || i.journal.contains("\0") { return .Some("record-directory is not a path") }
+    for c in std.bytes.of_str(i.run) { if c < '0' || c > '9' { return .Some("record-run-id is not a run ID") } }
+    .None
+}
+
+/// How long the list of artifacts may lag behind an upload that has just finished.
+priv const PAUSES: [i64; 6] = [0, 1, 2, 4, 8, 16]
+/// How long all of it may take, with every page, every download and every pause.
+priv const LONGEST_RESTORE_S: u64 = 300
+
+/// Whether a restored record is one this command can start from. The list can still show an
+/// earlier copy, saved while the release was moving, before the newest appears.
+pub fn is_wanted(command: str, r: Record) -> bool {
+    match command {
+        "verify" => r.state is .Live | .Held | .Verified,
+        "resume" => r.settled() && !(r.state is .Live),
+        "rollback" => r.settled(),
+        _ => true,
+    }
+}
+
+/// Whether a sound record of the release is in this journal already, at a point to start from.
+pub fn Inputs.is_here(i: Inputs) -> bool needs { std.sys.Fs } {
+    let .Some(id) = i.release else { return false }
+    let saved: Option<Option<Record>> = try { Journal.at(i.journal, false).read(id)? }
+    saved is .Some(.Some(r)) && is_wanted(i.words[0], r) && (try permit.place_of(r)) is .Ok(_)
+}
+
+/// What came of looking for the journal that another job left.
+@derive(Eq, Show)
+pub enum Handover {
+    Taken
+    /// The run holds none that fits.
+    Missing { why: str }
+    /// Nobody can say whether it holds one.
+    Failed { why: str }
+    /// What it holds and what is here cannot both be true.
+    Contradicts { why: str }
+}
+
+/// Whether the command can be run after this. A record that is here already will do. Without one, a
+/// command of this very run may be the first, so a journal that is proven missing is no obstacle.
+pub fn Inputs.may_start(i: Inputs, came: Handover) -> bool needs { std.sys.Fs } {
+    came is .Taken || i.is_here() || (came is .Missing { .. } && i.release is .None && i.run == i.this_run)
+}
+
+/// Brings the journal of an earlier run into this one. What cannot change by waiting ends it at once.
+pub fn Inputs.restore(i: Inputs) -> Handover needs { Api, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let token = std.sys.Env.var_non_empty("ESTATE_RELEASE_GH_TOKEN")
+    let last = Handover.Missing { why: "" }
+    let by = std.sys.Clock.now() + LONGEST_RESTORE_S * 1_000_000_000
+    for pause in PAUSES {
+        if std.sys.Clock.now() + pause.to_u64() * 1_000_000_000 >= by { return last }
+        std.sys.Clock.sleep(std.time.seconds(pause))
+        let may_pass = true
+        last = i.find(token, by) catch {
+            u => {
+                may_pass = u.may_pass()
+                .Failed(u.told("the journals of run ${i.run}"))
+            },
+        }
+        match last {
+            .Taken => return .Taken,
+            .Missing { why } | .Failed { why } | .Contradicts { why } => complain("release: $why\n"),
+        }
+        if !may_pass || last is .Contradicts { .. } { return last }
+    }
+    last
+}
+
+/// Looks once: the newest journal in which the release is, if it is one to start from.
+priv fn Inputs.find(i: Inputs, token: Option<str>, by: u64) -> Handover needs { Api, std.sys.Fs, std.sys.Clock } fails { Unfetched } {
+    let all = journals_of(i.repository, i.run, i.release, token, by)?
+    if all.is_empty() { return .Missing("run ${i.run} holds no journal${if i.release is .Some(id) { " of $id" } else { "" }} yet") }
+    for artifact in all {
+        let kept = journal_in(i.repository, artifact, token, by)?
+        let meant = [r.0.clone() for r in kept.records if i.release is .None || i.release == .Some(r.0.id.clone())]
+        // The oldest name says nothing of which release is inside.
+        if meant.is_empty() { continue }
+        // A handover inside one run has only one record it can mean.
+        if i.run != i.this_run && meant.any({ r => !is_wanted(i.words[0], r) }) { return .Missing("the journal of run ${i.run} is not the latest yet") }
+        let j = Journal.at(i.journal, false)
+        let done: Result<(), str> = j.take_in(kept)
+        return if done is .Err(why) { .Contradicts("the journal here and the one of run ${i.run} $why") } else { .Taken }
+    }
+    .Missing("no journal of run ${i.run} holds ${i.release ?? "a release"}")
+}
+
+/// Adds what another job kept to this journal. Nothing here is deleted, and nothing newer replaced:
+/// first everything is compared, then each file is written in one step.
+priv fn Journal.take_in(mut j: Journal, kept: Kept) -> Result<(), str> needs { std.sys.Fs } {
+    let done: Result<Result<(), str>, std.sys.IoError> = try {
+        j.create()?
+        let new: Vec<(Record, str)> = []
+        for r in kept.records {
+            let ours = j.read(r.0.id) catch { Unreadable { path } => return .Err("disagree: $path cannot be read"), _ => ? }
+            if ours is .Some(o) {
+                if o.seq == r.0.seq && std.json.encode(o) != std.json.encode(r.0) { return .Err("hold two different saves of ${o.id}") }
+                if o.seq >= r.0.seq { continue }
+            }
+            new.push(r.clone())
+        }
+        let orders: Vec<Writers> = []
+        for w in kept.writers {
+            let ours = j.writers(w.route) catch { Unreadable { path } => return .Err("disagree: $path cannot be read"), _ => ? }
+            if ours is .Some(o) {
+                if o.goes_on_to(w) { orders.push(w.clone()) } else if !w.goes_on_to(o) { return .Err("disagree about who wrote last on ${w.route}") }
+            } else { orders.push(w.clone()) }
+        }
+        // The order goes first: until its records are here, it only names releases that nobody knows.
+        for w in orders { note(j.writers_path(w.route), "${std.json.encode(w)}\n")? }
+        for r in new {
+            let route = r.0.route.clone()
+            let known = j.writers(route) catch { Unreadable { .. } => .None, _ => ? }
+            if known is .Some(w) && r.0.began() && !w.order.contains(r.0.id) && !w.strangers.contains(r.0.id) {
+                w.strangers.push(r.0.id.clone())
+                note(j.writers_path(route), "${std.json.encode(w)}\n")?
+            }
+            note("${j.dir}/${r.0.id}.json", r.1)?
+        }
+        .Ok(())
+    }
+    match done { .Ok(told) => told, .Err(e) => .Err("could not be put together: ${e.path}: ${e.kind}") }
+}
+
+/// The outputs of the action, one to a line. Nothing here is an input's own text: the command is
+/// one of the eight, the ID is a release ID, and JSON has no line breaks.
+///
+/// The journal is kept under a name of its own, so two uploads of one run never collide. It
+/// carries the release ID, so that a later job can find it.
+pub fn Inputs.outputs_text(i: Inputs, line: str, code: u8, output: Output, unique: str, keeps: bool) -> str {
+    let command = if Wanted.parse(i.words) is .Some(w) { w.command.name() } else { "refused" }
+    let id = output.release.clone() ?? i.release.clone() ?? ""
+    // Without a release there is nothing to keep, and the upload is left out.
+    let name = if !keeps { "" } else if is_release_id(id) { "release-record-$id-$command-$unique" } else { "release-record-$command-$unique" }
+    "json=$line\nexit-code=$code\nartifact=$name\njournal=${i.journal}\n"
+}
+
+/// Whether there is a journal to keep: this command's release is in it, or another one. What cannot be
+/// looked at is to be kept, so that the upload says what is wrong with it.
+priv fn Inputs.has_journal(i: Inputs, output: Output) -> bool needs { std.sys.Fs } {
+    if output.release is .Some(_) { return true }
+    let entries = std.sys.Fs.list(i.journal) catch { std.sys.IoError { kind, .. } => return !(kind is .NotFound) }
+    entries.any({ e => e.name.starts_with("rel_") && e.name.ends_with(".json") })
+}
+
+/// Whether the record of the release that a command answered with is where the upload will look for it.
+pub fn Inputs.has_record(i: Inputs, output: Output) -> bool needs { std.sys.Fs } {
+    let .Some(id) = output.release else { return true }
+    std.sys.Fs.exists("${i.journal}/$id.json") ?? false
+}
+
+/// Tells the workflow the result, and where the journal is and what to keep it under.
+pub fn Inputs.report(i: Inputs, line: str, code: u8, output: Output) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let unique = "${std.sys.Clock.wall().ns}-${std.enc.hex_str(std.sys.Random.bytes(3) ?? [])}"
+    let written: Option<()> = try {
+        let fd = std.sys.Fs.open(i.outputs, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(i.outputs_text(line, code, output, unique, i.has_journal(output))))?
+    }
+    written is .Some(_)
+}

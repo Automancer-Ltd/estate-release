@@ -1,0 +1,212 @@
+/// `deploy.json`, and the environment a command chooses in it.
+namespace release
+
+@derive(std.Json)
+pub struct StepPaths {
+    pub identify: str
+    pub plan: str
+    pub migrate: Option<str>
+    pub upload: str
+    pub read_live: str
+    pub verify: str
+    pub rollback: str
+}
+
+@derive(std.Json, Copy)
+pub struct StepWaits {
+    pub migrate: u64 = 120
+    pub upload: u64 = 300
+    pub promoting: u64 = 300
+    pub rollback: u64 = 120
+}
+
+@derive(std.Json)
+pub struct Config {
+    pub machine: str
+    pub route: str
+    pub runs_in: Place
+    pub verify_minutes: u64
+    pub rehearsal_max_age_seconds: u64 = 900
+    pub notify: Option<str>
+    pub detach: Option<str>
+    pub step_timeout_seconds: u64 = 120
+    pub step_wait_seconds: Option<StepWaits>
+    pub write_settle_ms: u64 = 20_000
+    pub write_attempt_limit: u64 = 3
+    pub retry_delay_ms: u64 = 1000
+    pub pass_env: Vec<str> = []
+    pub pass_env_prefixes: Vec<str> = []
+    pub steps: StepPaths
+}
+
+@derive(std.Json)
+pub struct Deploy {
+    pub project: Option<str>
+    pub environment: Option<str>
+    pub release: Option<Config>
+    pub environments: Option<Map<str, Config>>
+}
+
+/// A command that cannot run, and the one to run instead.
+pub struct Refusal { pub reason: str, pub next: str }
+
+pub fn Refusal.new(reason: str, next: str) -> Refusal { Refusal { reason: reason.clone(), next: next.clone() } }
+
+priv fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+/// `owner/repo`.
+pub fn is_project(text: str) -> bool {
+    let slashes: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '/' {
+            slashes += 1
+            if i == 0 || i + 1 == text.len() { return false }
+        } else if !(is_word(c) || c == '.' || c == '-') { return false }
+    }
+    slashes == 1
+}
+
+priv fn is_variable(text: str) -> bool {
+    if text.is_empty() || (text.byte(0) >= '0' && text.byte(0) <= '9') { return false }
+    for i in 0..text.len() { if !is_word(text.byte(i)) { return false } }
+    true
+}
+
+/// An executable inside the checkout.
+priv fn is_command(path: str) -> bool {
+    !path.is_empty() && !path.starts_with("/") && !path.split("/").contains("..")
+        && !path.contains("\0") && !path.contains("\n") && !path.contains("\r")
+}
+
+priv fn may_be_command(path: Option<str>) -> bool { if path is .Some(p) { is_command(p) } else { true } }
+
+priv fn within(n: u64, low: u64, high: u64) -> bool { n >= low && n <= high }
+
+pub fn Config.waits(c: Config) -> StepWaits { c.step_wait_seconds ?? StepWaits {} }
+
+pub fn Config.patience(c: Config) -> Patience { Patience { settle: c.write_settle_ms.to_i64(), grace: GRACE_MS.to_i64() } }
+
+priv fn Config.is_valid(c: Config) -> bool {
+    let waits = c.waits()
+    for seconds in [waits.migrate, waits.upload, waits.promoting, waits.rollback, c.step_timeout_seconds] {
+        if !within(seconds, 1, 600) { return false }
+    }
+    let s = c.steps
+    if !(is_command(s.identify) && is_command(s.plan) && is_command(s.upload) && is_command(s.read_live)) { return false }
+    if !(is_command(s.verify) && is_command(s.rollback)) { return false }
+    if !(may_be_command(s.migrate) && may_be_command(c.notify) && may_be_command(c.detach)) { return false }
+    for name in c.pass_env { if !is_variable(name) { return false } }
+    for name in c.pass_env_prefixes { if !is_variable(name) { return false } }
+    c.rehearsal_max_age_seconds <= MOST && c.write_attempt_limit <= MOST && !c.machine.is_empty() && !c.route.is_empty()
+        && within(c.verify_minutes, 1, 30) && within(c.write_settle_ms, 1, 600_000)
+        && c.write_attempt_limit >= 1 && within(c.retry_delay_ms, 10, 5000)
+}
+
+/// Decodes JSON written by people and scripts. The Node version let a repeated key's last value
+/// win, so this does too.
+pub fn read_json<T: std.Json>(text: str) -> Option<T> {
+    let strict: Option<T> = try { std.json.decode<T>(text)? }
+    if strict is .Some(_) { return strict }
+    try { std.json.decode<T>(last_wins(std.json.Value.parse(text)?, false))? }
+}
+
+priv fn last_wins(v: std.json.Value, plain: bool) -> str {
+    if v is .Object { keys, values } {
+        let kept: Map<str, str> = Map.new()
+        for i in 0..keys.len() { kept.insert(keys.get(i).clone(), last_wins(values.get(i), plain)) }
+        let fields = ["${std.json.encode(f.0)}:${f.1}" for f in kept.entries()]
+        return "{${std.text.join(fields, ",")}}"
+    }
+    if v is .List { items } {
+        let parts = [last_wins(items.get(i), plain) for i in 0..items.len()]
+        return "[${std.text.join(parts, ",")}]"
+    }
+    if plain && v.is_number() { plain_number(v) } else { v.encode() }
+}
+
+/// The largest whole number that every reader of JSON takes for the same one. It is the most that any
+/// number without a limit of its own may be.
+pub const MOST: u64 = 9_007_199_254_740_991
+
+/// A whole number without a point or a power, because `20`, `20.0` and `2e1` are one number and the Node
+/// version took them all. Anything else stays as it is.
+priv fn plain_number(v: std.json.Value) -> str {
+    let n = v.as_f64() ?? return v.encode()
+    if n > MOST.to_f64() || n != n.to_u64().to_f64() { v.encode() } else { "${n.to_u64()}" }
+}
+
+/// Reads `deploy.json`, or nothing if any part of it is outside the contract.
+pub fn Deploy.parse(text: str) -> Option<Deploy> {
+    let again: Option<Deploy> = try { std.json.decode<Deploy>(last_wins(std.json.Value.parse(text)?, true))? }
+    let d = again?
+    if d.project is .Some(p) && !is_project(p) { return .None }
+    if d.environment is .Some(e) && e.is_empty() { return .None }
+    if d.release is .Some(c) && !c.is_valid() { return .None }
+    if d.environments is .Some(all) {
+        if all.len() == 0 { return .None }
+        for c in all.values_view() { if !c.is_valid() { return .None } }
+    } else if d.release is .None { return .None }
+    .Some(d)
+}
+
+/// The keys of [[Config]], as `deploy.json` has them, and of its two inner objects.
+priv const KEYS: [str; 15] = [
+    "machine", "route", "runs_in", "verify_minutes", "rehearsal_max_age_seconds", "notify", "detach", "step_timeout_seconds", "step_wait_seconds", "write_settle_ms"
+    "write_attempt_limit", "retry_delay_ms", "pass_env", "pass_env_prefixes", "steps"
+]
+priv const WAIT_KEYS: [str; 4] = ["migrate", "upload", "promoting", "rollback"]
+priv const STEP_KEYS: [str; 7] = ["identify", "plan", "migrate", "upload", "read_live", "verify", "rollback"]
+
+/// The settings that mean nothing, each by its way through `deploy.json`. They have never been refused, and
+/// a project that has one today must still be able to release. But a setting that is misspelled does not do
+/// what its author thinks, so somebody has to say it.
+pub fn unknown_settings(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let whole: Option<std.json.Value> = try { std.json.Value.parse(text)? }
+    let .Some(.Object { keys: names, values: blocks }) = whole else { return found }
+    for n in 0..names.len() {
+        if names.get(n) == "release" { unknown_in(blocks.get(n), "release", mut found) }
+        if names.get(n) == "environments" && blocks.get(n) is .Object { keys, values } {
+            for i in 0..keys.len() { unknown_in(values.get(i), "environments.${keys.get(i)}", mut found) }
+        }
+    }
+    found
+}
+
+priv fn unknown_in(block: std.json.Value, at: str, mut found: Vec<str>) {
+    let .Object { keys, values } = block else { return }
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        let inner: Vec<str> = match key { "steps" => [k.clone() for k in STEP_KEYS], "step_wait_seconds" => [k.clone() for k in WAIT_KEYS], _ => [] }
+        if !KEYS.any({ k => k == key }) { found.push("$at.$key"); continue }
+        if values.get(i) is .Object { keys: names, .. } && !inner.is_empty() {
+            for n in 0..names.len() { if !inner.contains(names.get(n)) { found.push("$at.$key.${names.get(n)}") } }
+        }
+    }
+}
+
+pub struct Chosen { pub env: str, pub config: Config }
+
+/// Quotes a word for a shell only when it needs it.
+pub fn shell_word(text: str) -> str {
+    let plain = !text.is_empty()
+    for i in 0..text.len() { if !(is_word(text.byte(i)) || text.byte(i) == '.' || text.byte(i) == '-') { plain = false } }
+    if plain { text.clone() } else { "'${text.replace("'", "'\\''")}'" }
+}
+
+/// The environment `name` chooses for `command`.
+pub fn Deploy.choose(d: Deploy, command: str, name: Option<str>) -> Chosen fails { Refusal } {
+    if d.environments is .Some(all) {
+        let names = all.keys()
+        names.sort()
+        let next = "Choose an environment: ${std.text.join(["release $command --env ${shell_word(n)}" for n in names], " or ")}"
+        let .Some(env) = name else { fail Refusal { reason: "environment-required", next } }
+        let .Some(config) = all.lookup(env) else { fail Refusal { reason: "unknown-environment", next } }
+        return Chosen { env: env.clone(), config }
+    }
+    let env = d.environment.clone() ?? "production"
+    if name is .Some(n) && n != env { fail Refusal { reason: "unknown-environment", next: "release $command --env ${shell_word(env)}" } }
+    let .Some(config) = d.release else { fail Refusal.new("invalid-or-missing-deploy.json", "release plan") }
+    Chosen { env, config: config.clone() }
+}

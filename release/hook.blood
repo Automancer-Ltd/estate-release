@@ -1,0 +1,68 @@
+/// Starts the project's `detach` hook and listens to it. What a hook writes goes into a log, so it is cleaned
+/// like everything that a step writes. This program does that as a process of its own, because the hook may
+/// go on after the command that started it. What the hook starts, this program again, opens the log itself:
+/// see [[write_to_log]].
+namespace release
+
+/// The hidden command.
+pub const LISTEN: str = "--listen"
+
+/// What it is told, on its stdin.
+@derive(std.Json)
+pub struct Hook {
+    pub words: Vec<str>
+    pub log: str
+    /// The variables whose values must not be written anywhere.
+    pub hidden: Vec<str>
+}
+
+/// Runs the hook to its end, and ends as it did.
+pub fn Hook.listen(h: Hook) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let command = std.sys.command(h.words[0])
+    for a in h.words.slice(1, h.words.len()) { std.sys.arg(mut command, a) }
+    let environment = StepEnvironment { entries: ["${v.0}=${v.1}" for v in variables()], hidden: h.hidden.clone() }
+    let redactor = environment.redactor()
+    // Both of its outputs are one, as in a terminal, so that the lines stay in their order.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: false }
+    let hook = std.sys.spawn_io(command, options) catch { std.sys.IoError { kind, .. } => { h.keep("release: ${h.words[0]} could not be started: $kind\n"); return 1 } }
+    let said = Redactor.Stream.new()
+    let piece = std.bytes.Bytes.new()
+    let exited: Option<std.sys.Exit> = .None
+    while exited is .None {
+        piece.clear()
+        let more = hook.read_stdout_within(mut piece, 200_000_000) catch { std.sys.IoError { .. } => 0 }
+        if more > 0 { h.keep(said.push(redactor, piece)) } else { exited = hook.wait_within(200_000_000) catch { std.sys.IoError { .. } => .Some(.Unknown) } }
+    }
+    let last: u64 = 0
+    while last < LAST_WORDS {
+        piece.clear()
+        let more = hook.read_stdout_within(mut piece, 0) catch { std.sys.IoError { .. } => 0 }
+        if more == 0 { break }
+        last += more
+        h.keep(said.push(redactor, piece))
+    }
+    h.keep(said.finish(redactor))
+    let ended = std.sys.IoChild.wait(move hook) catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+    if ended is .Code { code } { code } else { 1 }
+}
+
+/// Adds to the log. If that cannot be done, nobody is left to tell.
+priv fn Hook.keep(h: Hook, text: str) needs { std.sys.Fs } {
+    if text.is_empty() { return }
+    let _: Option<()> = try {
+        let fd = std.sys.Fs.open(h.log, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+    }
+}
+
+/// From now on this process writes into its log and not to whoever started it. Its caller has made the log.
+pub fn write_to_log() needs { std.sys.Env, std.sys.Fs, keep.Keep } {
+    if variable("ESTATE_RELEASE_CHILD_ACK") is .Some(_) && variable("ESTATE_RELEASE_CHILD_LOG") is .Some(log) {
+        let _: Option<()> = try {
+            let fd = std.sys.Fs.open(log, .Append)?
+            defer std.sys.Fs.close_quiet(move fd)
+            keep.Keep.speak_into(fd.borrow().raw_fd())
+        }
+    }
+}

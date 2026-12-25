@@ -1,0 +1,265 @@
+/// Where a release may go from where it is. Nothing here touches the world or permits a write.
+namespace release
+
+/// A release over this is flagged, not failed.
+pub const LIVE_CEILING_MS: u64 = 600_000
+
+@derive(std.Json, Copy, Eq, Show) @std.Json(rename_all: "camelCase")
+pub enum WritingStep { Migrate, Upload, Rollback }
+
+pub fn WritingStep.name(s: WritingStep) -> str { match s { .Migrate => "migrate", .Upload => "upload", .Rollback => "rollback" } }
+
+/// The state that `phase` leads to when it has done its work.
+pub fn after(phase: Phase) -> State {
+    match phase {
+        .Identifying => .Doing(.Planning),
+        .Planning => .Doing(.ReadingRehearsalLive),
+        .ReadingRehearsalLive => .Doing(.CheckingRehearsalMigrate),
+        .CheckingRehearsalMigrate => .Doing(.CheckingRehearsalUpload),
+        .CheckingRehearsalUpload => .Doing(.CheckingRehearsalRollback),
+        .CheckingRehearsalRollback => .Doing(.ReadingRehearsalVerify),
+        .ReadingRehearsalVerify => .Rehearsed,
+        .PreparingPlan => .Doing(.PreparingLive),
+        .PreparingLive => .Prepared,
+        .Migrating => .Migrated,
+        .Uploading => .Uploaded,
+        .Promoting => .Live,
+        .Verifying => .Verified,
+        .RollingBack => .RolledBack,
+    }
+}
+
+/// What a phase of the rehearsal reads or tries.
+@derive(Copy)
+pub enum Rehearsing { Artifact, Plan, Live, Probe(Step) }
+
+/// What must be read again for a first write.
+@derive(Copy)
+pub enum Preparing { Plan, Live }
+
+/// The kinds of phase, by what each needs before it and leaves behind.
+@derive(Copy)
+pub enum Kind {
+    Rehearsal(Rehearsing)
+    Preparation(Preparing)
+    /// Needs the route, and a write that is on the disk already or what this command has seen.
+    Going(permit.Forward)
+    Promotion
+    Verification
+    /// Needs the route and a place to go back to.
+    Return
+}
+
+pub fn Phase.kind(p: Phase) -> Kind {
+    match p {
+        .Identifying => .Rehearsal(.Artifact),
+        .Planning => .Rehearsal(.Plan),
+        .ReadingRehearsalLive => .Rehearsal(.Live),
+        .CheckingRehearsalMigrate => .Rehearsal(.Probe(.Migrate)),
+        .CheckingRehearsalUpload => .Rehearsal(.Probe(.Upload)),
+        .CheckingRehearsalRollback => .Rehearsal(.Probe(.Rollback)),
+        .ReadingRehearsalVerify => .Rehearsal(.Probe(.Verify)),
+        .PreparingPlan => .Preparation(.Plan),
+        .PreparingLive => .Preparation(.Live),
+        .Migrating => .Going(.Migrate),
+        .Uploading => .Going(.Upload),
+        .Promoting => .Promotion,
+        .Verifying => .Verification,
+        .RollingBack => .Return,
+    }
+}
+
+/// How a phase that did not do its work ended.
+@derive(Copy, Eq, Show)
+pub enum Halted { Refused, Failed, Crashed }
+
+/// What a verification found. No other phase can find this.
+@derive(Copy, Eq, Show)
+pub enum Verdict { Healthy, Failing, Unknown }
+
+/// What a command asks of a saved release.
+@derive(Copy, Eq, Show)
+pub enum Asked { Resume, Verify, Rollback }
+
+pub fn Phase.is_probe(p: Phase) -> bool { p.kind() is .Rehearsal(.Probe(_)) }
+
+/// Whether the phase belongs to the rehearsal, so that it can go on where it stopped.
+priv fn Phase.rehearses(p: Phase) -> bool { p.kind() is .Rehearsal(_) }
+
+/// The phase in which a release was, or at which it stopped.
+priv fn Record.last_phase(r: Record) -> Option<Phase> {
+    if r.state is .Doing { phase } { return .Some(phase) }
+    if r.context.failure is .Some(f) { return .Some(f.at) }
+    if r.state is .Crashed { phase } { .Some(phase) } else { .None }
+}
+
+/// The phase that `asked` begins with, or nothing when the release is not at one for it.
+///
+/// Until a write of its own is saved, a release always comes back through [[Phase.PreparingPlan]]:
+/// what was read before it stopped permits nothing.
+pub fn Record.entry(r: Record, place: permit.Place, asked: Asked) -> Option<Phase> {
+    let stopped = r.state is .Failed | .Refused | .Crashed { .. } | .Held | .RollbackFailed
+    match asked {
+        .Resume => match place {
+            .Unwritten => {
+                if r.state is .Candidate | .Rehearsed | .Admitted { return .None }
+                let .Some(phase) = r.last_phase() else { return .Some(.PreparingPlan) }
+                if !phase.rehearses() { return .Some(.PreparingPlan) }
+                if stopped { .Some(phase) } else { .None }
+            },
+            .Returned => .None,
+            .Returning { .. } => if r.state == .Doing(.RollingBack) { .None } else { .Some(.RollingBack) },
+            _ => if stopped { .Some(r.last_phase() ?? Phase.Verifying) } else { .None },
+        },
+        // Where a rollback has begun, what is live is no longer for this release to judge.
+        .Verify => if r.state is .Live || r.state is .Held && place is .Serving { .. } { .Some(.Verifying) } else { .None },
+        .Rollback => match place {
+            // An operator may give up a migration that failed, but not one that broke off.
+            .Migrating { .. } => if r.state is .Failed | .Refused { .Some(.RollingBack) } else { .None },
+            .Uploading { .. } | .Promoting { .. } | .Serving { .. } => .Some(.RollingBack),
+            .Returning { .. } => if stopped { .Some(.RollingBack) } else { .None },
+            .Unwritten | .Returned => .None,
+        },
+    }
+}
+
+/// Goes to a phase, and forgets why the release had stopped.
+pub fn Record.begin(mut r: Record, phase: Phase, now: Moment) {
+    r.context.failure = .None
+    if phase is .RollingBack { r.context.preflight_rollback = .None }
+    if phase is .ReadingRehearsalLive {
+        r.context.rehearsal_probes = .None
+        r.context.rehearsed_on = .None
+    }
+    r.enter(.Doing { phase }, now)
+}
+
+/// Goes on from a rest, or answers false when there is nothing after it.
+pub fn Record.advance(mut r: Record, now: Moment) -> bool {
+    let to: State = match r.state {
+        .Candidate => .Doing(.Identifying),
+        .Rehearsed => .Admitted,
+        .Admitted => .Doing(.PreparingPlan),
+        .Prepared => .Doing(.Migrating),
+        .Migrated => .Doing(.Uploading),
+        .Uploaded => .Doing(.Promoting),
+        _ => return false,
+    }
+    if to is .Admitted { r.context.admission = .Some("file-only") }
+    r.enter(to, now)
+    true
+}
+
+/// Leaves a phase that has done its work.
+pub fn Record.complete(mut r: Record, phase: Phase, now: Moment) {
+    r.context.failure = .None
+    r.enter(after(phase), now)
+}
+
+/// Leaves a phase that has not.
+pub fn Record.halt(mut r: Record, how: Halted, failure: Failure, now: Moment) {
+    let phase = failure.at
+    r.context.failure = .Some(failure.clone())
+    let to: State = match how {
+        .Crashed => .Crashed { phase },
+        _ if phase is .RollingBack => .RollbackFailed,
+        .Refused => .Refused,
+        .Failed => .Failed,
+    }
+    r.enter(to, now)
+}
+
+/// Stops without a verdict, because of `failure`, and holds nobody else up.
+pub fn Record.hold(mut r: Record, failure: Failure, now: Moment) {
+    r.context.failure = .Some(failure.clone())
+    r.enter(.Held, now)
+}
+
+priv fn Record.enter(mut r: Record, to: State, now: Moment) {
+    let spent = r.timings_ms.get(r.state.name()) ?? 0
+    r.timings_ms.insert(r.state.name(), std.num.min(spent, MOST) + now.after(r.state_at))
+    // A notification covers one stop. Once the release moves, the next stop notifies again.
+    r.context.notifications = .None
+    if to is .Admitted { r.context.admitted_at = .Some(now) }
+    if to is .Doing { phase: .Migrating } && r.context.write_started_at is .None { r.context.write_started_at = .Some(now) }
+    if to is .Live && r.context.instruction_at is .Some(asked_at) {
+        r.to_live_ms = .Some(now.after(Moment.parse(asked_at) ?? now))
+        r.over_ceiling = (r.to_live_ms ?? 0) > LIVE_CEILING_MS
+    }
+    r.state = to
+    r.state_at = now
+    r.touch(now)
+}
+
+/// Counts a save that changes the record without moving it.
+///
+/// The oldest records hold a bare count of a step's writes, and the time of the last save stands for when
+/// the last of them was made. That time is written down before it is lost: otherwise each command would
+/// find a write that was made just now, and wait for it again.
+pub fn Record.touch(mut r: Record, now: Moment) {
+    for step in [WritingStep.Migrate, .Upload, .Rollback] {
+        if r.issue(step) is .Some(issue) { r.set_issue(step, issue) }
+    }
+    r.seq += 1
+    r.updated_at = now
+}
+
+/// What is saved of the last `do` of `step`.
+pub fn Issues.of(all: Issues, step: WritingStep) -> view Option<SavedIssue> {
+    match step { .Migrate => all.migrate, .Upload => all.upload, .Rollback => all.rollback }
+}
+
+/// The last `do` of `step` with its answer, as the step's next `check` is told of it.
+pub fn Record.issue(r: Record, step: WritingStep) -> Option<Issue> {
+    let .Some(issues) = r.context.do_issued else { return .None }
+    let saved = issues.of(step)
+    match saved {
+        .None => .None,
+        .Some(.Count { count }) => .Some(Issue { count, at: r.updated_at, on: .None, until: .None, ended: .None }),
+        .Some(.Issue { issue }) => .Some(issue.clone()),
+    }
+}
+
+pub fn Record.set_issue(mut r: Record, step: WritingStep, move issue: Issue) {
+    let all = std.mem.take(mut r.context.do_issued) ?? Issues {}
+    let saved: Option<SavedIssue> = .Some(.Issue(move issue))
+    match step { .Migrate => all.migrate = move saved, .Upload => all.upload = move saved, .Rollback => all.rollback = move saved }
+    r.context.do_issued = .Some(move all)
+}
+
+/// Adds what became of the last `do` of `step`.
+pub fn Record.answer_call(mut r: Record, step: WritingStep, ended: Option<Moment>, move evidence: Option<str>) {
+    let .Some(issue) = r.issue(step) else { return }
+    if ended is .Some(_) { issue.ended = ended }
+    if move evidence is .Some(said) { issue.evidence = said }
+    r.set_issue(step, move issue)
+}
+
+pub fn Record.has_issued(r: Record, step: WritingStep) -> bool { r.context.do_issued is .Some(all) && all.of(step) is .Some(_) }
+
+pub fn Record.has_issued_any(r: Record) -> bool { [WritingStep.Migrate, .Upload, .Rollback].any({ step => r.has_issued(step) }) }
+
+/// Whether `check` has confirmed the step's last write.
+pub fn Record.confirmed(r: Record, step: WritingStep) -> bool {
+    match step { .Migrate => r.context.migrate is .Some(_), .Upload => r.context.upload is .Some(_), .Rollback => r.context.rollback is .Some(_) }
+}
+
+priv fn State.is_mid_write(s: State) -> bool {
+    s is .Migrated | .Uploaded | .Doing { phase: .Migrating | .Uploading | .Promoting | .RollingBack }
+}
+
+/// Whether the release stopped part-way through writing, so that nothing else may write first.
+pub fn Record.interrupted(r: Record) -> bool {
+    if r.context.superseded_by is .Some(_) { return false }
+    if r.state.is_mid_write() { return true }
+    r.context.failure is .Some(f) && State.Doing(f.at).is_mid_write()
+}
+
+/// Whether the release has stopped moving.
+pub fn Record.settled(r: Record) -> bool {
+    match r.state {
+        .Live | .Verified | .Held | .Failed | .Refused | .RolledBack | .RollbackFailed | .Crashed { .. } => true,
+        .Rehearsed => r.context.goal is .Rehearse,
+        _ => false,
+    }
+}

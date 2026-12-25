@@ -1,0 +1,288 @@
+{"how": "python json.dumps", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "python json.dumps, not ascii", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "python json.dumps twice", "value": "plainSecretValue99", "written": "\\\"plainSecretValue99\\\""}
+{"how": "python json.dumps three times", "value": "plainSecretValue99", "written": "\\\"\\\\\\\"plainSecretValue99\\\\\\\"\\\""}
+{"how": "every letter \\u00xx", "value": "plainSecretValue99", "written": "\\u0070\\u006c\\u0061\\u0069\\u006e\\u0053\\u0065\\u0063\\u0072\\u0065\\u0074\\u0056\\u0061\\u006c\\u0075\\u0065\\u0039\\u0039"}
+{"how": "every letter \\u00XX", "value": "plainSecretValue99", "written": "\\u0070\\u006C\\u0061\\u0069\\u006E\\u0053\\u0065\\u0063\\u0072\\u0065\\u0074\\u0056\\u0061\\u006C\\u0075\\u0065\\u0039\\u0039"}
+{"how": "every letter \\u00xx, escaped again", "value": "plainSecretValue99", "written": "\\\\u0070\\\\u006c\\\\u0061\\\\u0069\\\\u006e\\\\u0053\\\\u0065\\\\u0063\\\\u0072\\\\u0065\\\\u0074\\\\u0056\\\\u0061\\\\u006c\\\\u0075\\\\u0065\\\\u0039\\\\u0039"}
+{"how": "python quote", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "python quote, slash too", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "python quote_plus", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "python quote twice", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "python quote of json", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "python json of quote", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "every byte %xx", "value": "plainSecretValue99", "written": "%70%6c%61%69%6e%53%65%63%72%65%74%56%61%6c%75%65%39%39"}
+{"how": "python base64", "value": "plainSecretValue99", "written": "cGxhaW5TZWNyZXRWYWx1ZTk5"}
+{"how": "python urlsafe base64", "value": "plainSecretValue99", "written": "cGxhaW5TZWNyZXRWYWx1ZTk5"}
+{"how": "python base64, no padding", "value": "plainSecretValue99", "written": "cGxhaW5TZWNyZXRWYWx1ZTk5"}
+{"how": "python urlsafe base64, no padding", "value": "plainSecretValue99", "written": "cGxhaW5TZWNyZXRWYWx1ZTk5"}
+{"how": "python quote of base64", "value": "plainSecretValue99", "written": "cGxhaW5TZWNyZXRWYWx1ZTk5"}
+{"how": "python basic, user of 1", "value": "plainSecretValue99", "written": "dTpwbGFpblNlY3JldFZhbHVlOTk="}
+{"how": "python basic, user of 2", "value": "plainSecretValue99", "written": "dXU6cGxhaW5TZWNyZXRWYWx1ZTk5"}
+{"how": "python basic, user of 3", "value": "plainSecretValue99", "written": "dXV1OnBsYWluU2VjcmV0VmFsdWU5OQ=="}
+{"how": "python basic, user of 4", "value": "plainSecretValue99", "written": "dXV1dTpwbGFpblNlY3JldFZhbHVlOTk="}
+{"how": "python basic, quoted", "value": "plainSecretValue99", "written": "bWU6cGxhaW5TZWNyZXRWYWx1ZTk5"}
+{"how": "node JSON.stringify", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "node URLSearchParams", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "node encodeURIComponent", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "node encodeURI of a URL's query", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "node base64url", "value": "plainSecretValue99", "written": "cGxhaW5TZWNyZXRWYWx1ZTk5"}
+{"how": "jq @json", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "jq @uri", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "jq @base64", "value": "plainSecretValue99", "written": "cGxhaW5TZWNyZXRWYWx1ZTk5"}
+{"how": "jq tojson twice", "value": "plainSecretValue99", "written": "\\\"plainSecretValue99\\\""}
+{"how": "perl JSON::PP ascii", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "slash as \\/", "value": "plainSecretValue99", "written": "plainSecretValue99"}
+{"how": "openssl base64", "value": "plainSecretValue99", "written": "cGxhaW5TZWNyZXRWYWx1ZTk5"}
+{"how": "python json.dumps", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p\\u00e4ssw\\u00f6rd-value-1"}
+{"how": "python json.dumps, not ascii", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p\u00e4ssw\u00f6rd-value-1"}
+{"how": "python json.dumps twice", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "\\\"p\\\\u00e4ssw\\\\u00f6rd-value-1\\\""}
+{"how": "python json.dumps three times", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "\\\"\\\\\\\"p\\\\\\\\u00e4ssw\\\\\\\\u00f6rd-value-1\\\\\\\"\\\""}
+{"how": "every letter \\u00xx", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "\\u0070\\u00e4\\u0073\\u0073\\u0077\\u00f6\\u0072\\u0064\\u002d\\u0076\\u0061\\u006c\\u0075\\u0065\\u002d\\u0031"}
+{"how": "every letter \\u00XX", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "\\u0070\\u00E4\\u0073\\u0073\\u0077\\u00F6\\u0072\\u0064\\u002D\\u0076\\u0061\\u006C\\u0075\\u0065\\u002D\\u0031"}
+{"how": "every letter \\u00xx, escaped again", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "\\\\u0070\\\\u00e4\\\\u0073\\\\u0073\\\\u0077\\\\u00f6\\\\u0072\\\\u0064\\\\u002d\\\\u0076\\\\u0061\\\\u006c\\\\u0075\\\\u0065\\\\u002d\\\\u0031"}
+{"how": "python quote", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p%C3%A4ssw%C3%B6rd-value-1"}
+{"how": "python quote, slash too", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p%C3%A4ssw%C3%B6rd-value-1"}
+{"how": "python quote_plus", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p%C3%A4ssw%C3%B6rd-value-1"}
+{"how": "python quote twice", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p%25C3%25A4ssw%25C3%25B6rd-value-1"}
+{"how": "python quote of json", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p%5Cu00e4ssw%5Cu00f6rd-value-1"}
+{"how": "python json of quote", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p%C3%A4ssw%C3%B6rd-value-1"}
+{"how": "every byte %xx", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "%70%c3%a4%73%73%77%c3%b6%72%64%2d%76%61%6c%75%65%2d%31"}
+{"how": "python base64", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "cMOkc3N3w7ZyZC12YWx1ZS0x"}
+{"how": "python urlsafe base64", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "cMOkc3N3w7ZyZC12YWx1ZS0x"}
+{"how": "python base64, no padding", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "cMOkc3N3w7ZyZC12YWx1ZS0x"}
+{"how": "python urlsafe base64, no padding", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "cMOkc3N3w7ZyZC12YWx1ZS0x"}
+{"how": "python quote of base64", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "cMOkc3N3w7ZyZC12YWx1ZS0x"}
+{"how": "python basic, user of 1", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "dTpww6Rzc3fDtnJkLXZhbHVlLTE="}
+{"how": "python basic, user of 2", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "dXU6cMOkc3N3w7ZyZC12YWx1ZS0x"}
+{"how": "python basic, user of 3", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "dXV1OnDDpHNzd8O2cmQtdmFsdWUtMQ=="}
+{"how": "python basic, user of 4", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "dXV1dTpww6Rzc3fDtnJkLXZhbHVlLTE="}
+{"how": "python basic, quoted", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "bWU6cMOkc3N3w7ZyZC12YWx1ZS0x"}
+{"how": "node JSON.stringify", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p\u00e4ssw\u00f6rd-value-1"}
+{"how": "node URLSearchParams", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p%C3%A4ssw%C3%B6rd-value-1"}
+{"how": "node encodeURIComponent", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p%C3%A4ssw%C3%B6rd-value-1"}
+{"how": "node encodeURI of a URL's query", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p%C3%A4ssw%C3%B6rd-value-1"}
+{"how": "node base64url", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "cMOkc3N3w7ZyZC12YWx1ZS0x"}
+{"how": "jq @json", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p\u00e4ssw\u00f6rd-value-1"}
+{"how": "jq @uri", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p%C3%A4ssw%C3%B6rd-value-1"}
+{"how": "jq @base64", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "cMOkc3N3w7ZyZC12YWx1ZS0x"}
+{"how": "jq tojson twice", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "\\\"p\u00e4ssw\u00f6rd-value-1\\\""}
+{"how": "perl JSON::PP ascii", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p\\u00e4ssw\\u00f6rd-value-1"}
+{"how": "slash as \\/", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "p\\u00e4ssw\\u00f6rd-value-1"}
+{"how": "openssl base64", "value": "p\u00e4ssw\u00f6rd-value-1", "written": "cMOkc3N3w7ZyZC12YWx1ZS0x"}
+{"how": "python json.dumps", "value": "a+b/c d\"e!'()*~.-_%", "written": "a+b/c d\\\"e!'()*~.-_%"}
+{"how": "python json.dumps, not ascii", "value": "a+b/c d\"e!'()*~.-_%", "written": "a+b/c d\\\"e!'()*~.-_%"}
+{"how": "python json.dumps twice", "value": "a+b/c d\"e!'()*~.-_%", "written": "\\\"a+b/c d\\\\\\\"e!'()*~.-_%\\\""}
+{"how": "python json.dumps three times", "value": "a+b/c d\"e!'()*~.-_%", "written": "\\\"\\\\\\\"a+b/c d\\\\\\\\\\\\\\\"e!'()*~.-_%\\\\\\\"\\\""}
+{"how": "every letter \\u00xx", "value": "a+b/c d\"e!'()*~.-_%", "written": "\\u0061\\u002b\\u0062\\u002f\\u0063\\u0020\\u0064\\u0022\\u0065\\u0021\\u0027\\u0028\\u0029\\u002a\\u007e\\u002e\\u002d\\u005f\\u0025"}
+{"how": "every letter \\u00XX", "value": "a+b/c d\"e!'()*~.-_%", "written": "\\u0061\\u002B\\u0062\\u002F\\u0063\\u0020\\u0064\\u0022\\u0065\\u0021\\u0027\\u0028\\u0029\\u002A\\u007E\\u002E\\u002D\\u005F\\u0025"}
+{"how": "every letter \\u00xx, escaped again", "value": "a+b/c d\"e!'()*~.-_%", "written": "\\\\u0061\\\\u002b\\\\u0062\\\\u002f\\\\u0063\\\\u0020\\\\u0064\\\\u0022\\\\u0065\\\\u0021\\\\u0027\\\\u0028\\\\u0029\\\\u002a\\\\u007e\\\\u002e\\\\u002d\\\\u005f\\\\u0025"}
+{"how": "python quote", "value": "a+b/c d\"e!'()*~.-_%", "written": "a%2Bb/c%20d%22e%21%27%28%29%2A~.-_%25"}
+{"how": "python quote, slash too", "value": "a+b/c d\"e!'()*~.-_%", "written": "a%2Bb%2Fc%20d%22e%21%27%28%29%2A~.-_%25"}
+{"how": "python quote_plus", "value": "a+b/c d\"e!'()*~.-_%", "written": "a%2Bb%2Fc+d%22e%21%27%28%29%2A~.-_%25"}
+{"how": "python quote twice", "value": "a+b/c d\"e!'()*~.-_%", "written": "a%252Bb%252Fc%2520d%2522e%2521%2527%2528%2529%252A~.-_%2525"}
+{"how": "python quote of json", "value": "a+b/c d\"e!'()*~.-_%", "written": "a%2Bb%2Fc%20d%5C%22e%21%27%28%29%2A~.-_%25"}
+{"how": "python json of quote", "value": "a+b/c d\"e!'()*~.-_%", "written": "a%2Bb%2Fc+d%22e%21%27%28%29%2A~.-_%25"}
+{"how": "every byte %xx", "value": "a+b/c d\"e!'()*~.-_%", "written": "%61%2b%62%2f%63%20%64%22%65%21%27%28%29%2a%7e%2e%2d%5f%25"}
+{"how": "python base64", "value": "a+b/c d\"e!'()*~.-_%", "written": "YStiL2MgZCJlIScoKSp+Li1fJQ=="}
+{"how": "python urlsafe base64", "value": "a+b/c d\"e!'()*~.-_%", "written": "YStiL2MgZCJlIScoKSp-Li1fJQ=="}
+{"how": "python base64, no padding", "value": "a+b/c d\"e!'()*~.-_%", "written": "YStiL2MgZCJlIScoKSp+Li1fJQ"}
+{"how": "python urlsafe base64, no padding", "value": "a+b/c d\"e!'()*~.-_%", "written": "YStiL2MgZCJlIScoKSp-Li1fJQ"}
+{"how": "python quote of base64", "value": "a+b/c d\"e!'()*~.-_%", "written": "YStiL2MgZCJlIScoKSp%2BLi1fJQ%3D%3D"}
+{"how": "python basic, user of 1", "value": "a+b/c d\"e!'()*~.-_%", "written": "dTphK2IvYyBkImUhJygpKn4uLV8l"}
+{"how": "python basic, user of 2", "value": "a+b/c d\"e!'()*~.-_%", "written": "dXU6YStiL2MgZCJlIScoKSp+Li1fJQ=="}
+{"how": "python basic, user of 3", "value": "a+b/c d\"e!'()*~.-_%", "written": "dXV1OmErYi9jIGQiZSEnKCkqfi4tXyU="}
+{"how": "python basic, user of 4", "value": "a+b/c d\"e!'()*~.-_%", "written": "dXV1dTphK2IvYyBkImUhJygpKn4uLV8l"}
+{"how": "python basic, quoted", "value": "a+b/c d\"e!'()*~.-_%", "written": "bWU6YStiL2MgZCJlIScoKSp%2BLi1fJQ%3D%3D"}
+{"how": "node JSON.stringify", "value": "a+b/c d\"e!'()*~.-_%", "written": "a+b/c d\\\"e!'()*~.-_%"}
+{"how": "node URLSearchParams", "value": "a+b/c d\"e!'()*~.-_%", "written": "a%2Bb%2Fc+d%22e%21%27%28%29*%7E.-_%25"}
+{"how": "node encodeURIComponent", "value": "a+b/c d\"e!'()*~.-_%", "written": "a%2Bb%2Fc%20d%22e!'()*~.-_%25"}
+{"how": "node encodeURI of a URL's query", "value": "a+b/c d\"e!'()*~.-_%", "written": "a%2Bb%2Fc+d%22e%21%27%28%29*%7E.-_%25"}
+{"how": "node base64url", "value": "a+b/c d\"e!'()*~.-_%", "written": "YStiL2MgZCJlIScoKSp-Li1fJQ"}
+{"how": "jq @json", "value": "a+b/c d\"e!'()*~.-_%", "written": "a+b/c d\\\"e!'()*~.-_%"}
+{"how": "jq @uri", "value": "a+b/c d\"e!'()*~.-_%", "written": "a%2Bb%2Fc%20d%22e%21%27%28%29%2A~.-_%25"}
+{"how": "jq @base64", "value": "a+b/c d\"e!'()*~.-_%", "written": "YStiL2MgZCJlIScoKSp+Li1fJQ=="}
+{"how": "jq tojson twice", "value": "a+b/c d\"e!'()*~.-_%", "written": "\\\"a+b/c d\\\\\\\"e!'()*~.-_%\\\""}
+{"how": "perl JSON::PP ascii", "value": "a+b/c d\"e!'()*~.-_%", "written": "a+b/c d\\\"e!'()*~.-_%"}
+{"how": "slash as \\/", "value": "a+b/c d\"e!'()*~.-_%", "written": "a+b\\/c d\\\"e!'()*~.-_%"}
+{"how": "openssl base64", "value": "a+b/c d\"e!'()*~.-_%", "written": "YStiL2MgZCJlIScoKSp+Li1fJQ=="}
+{"how": "python json.dumps", "value": "~~~???>>>e", "written": "~~~???>>>e"}
+{"how": "python json.dumps, not ascii", "value": "~~~???>>>e", "written": "~~~???>>>e"}
+{"how": "python json.dumps twice", "value": "~~~???>>>e", "written": "\\\"~~~???>>>e\\\""}
+{"how": "python json.dumps three times", "value": "~~~???>>>e", "written": "\\\"\\\\\\\"~~~???>>>e\\\\\\\"\\\""}
+{"how": "every letter \\u00xx", "value": "~~~???>>>e", "written": "\\u007e\\u007e\\u007e\\u003f\\u003f\\u003f\\u003e\\u003e\\u003e\\u0065"}
+{"how": "every letter \\u00XX", "value": "~~~???>>>e", "written": "\\u007E\\u007E\\u007E\\u003F\\u003F\\u003F\\u003E\\u003E\\u003E\\u0065"}
+{"how": "every letter \\u00xx, escaped again", "value": "~~~???>>>e", "written": "\\\\u007e\\\\u007e\\\\u007e\\\\u003f\\\\u003f\\\\u003f\\\\u003e\\\\u003e\\\\u003e\\\\u0065"}
+{"how": "python quote", "value": "~~~???>>>e", "written": "~~~%3F%3F%3F%3E%3E%3Ee"}
+{"how": "python quote, slash too", "value": "~~~???>>>e", "written": "~~~%3F%3F%3F%3E%3E%3Ee"}
+{"how": "python quote_plus", "value": "~~~???>>>e", "written": "~~~%3F%3F%3F%3E%3E%3Ee"}
+{"how": "python quote twice", "value": "~~~???>>>e", "written": "~~~%253F%253F%253F%253E%253E%253Ee"}
+{"how": "python quote of json", "value": "~~~???>>>e", "written": "~~~%3F%3F%3F%3E%3E%3Ee"}
+{"how": "python json of quote", "value": "~~~???>>>e", "written": "~~~%3F%3F%3F%3E%3E%3Ee"}
+{"how": "every byte %xx", "value": "~~~???>>>e", "written": "%7e%7e%7e%3f%3f%3f%3e%3e%3e%65"}
+{"how": "python base64", "value": "~~~???>>>e", "written": "fn5+Pz8/Pj4+ZQ=="}
+{"how": "python urlsafe base64", "value": "~~~???>>>e", "written": "fn5-Pz8_Pj4-ZQ=="}
+{"how": "python base64, no padding", "value": "~~~???>>>e", "written": "fn5+Pz8/Pj4+ZQ"}
+{"how": "python urlsafe base64, no padding", "value": "~~~???>>>e", "written": "fn5-Pz8_Pj4-ZQ"}
+{"how": "python quote of base64", "value": "~~~???>>>e", "written": "fn5%2BPz8%2FPj4%2BZQ%3D%3D"}
+{"how": "python basic, user of 1", "value": "~~~???>>>e", "written": "dTp+fn4/Pz8+Pj5l"}
+{"how": "python basic, user of 2", "value": "~~~???>>>e", "written": "dXU6fn5+Pz8/Pj4+ZQ=="}
+{"how": "python basic, user of 3", "value": "~~~???>>>e", "written": "dXV1On5+fj8/Pz4+PmU="}
+{"how": "python basic, user of 4", "value": "~~~???>>>e", "written": "dXV1dTp+fn4/Pz8+Pj5l"}
+{"how": "python basic, quoted", "value": "~~~???>>>e", "written": "bWU6fn5%2BPz8%2FPj4%2BZQ%3D%3D"}
+{"how": "node JSON.stringify", "value": "~~~???>>>e", "written": "~~~???>>>e"}
+{"how": "node URLSearchParams", "value": "~~~???>>>e", "written": "%7E%7E%7E%3F%3F%3F%3E%3E%3Ee"}
+{"how": "node encodeURIComponent", "value": "~~~???>>>e", "written": "~~~%3F%3F%3F%3E%3E%3Ee"}
+{"how": "node encodeURI of a URL's query", "value": "~~~???>>>e", "written": "%7E%7E%7E%3F%3F%3F%3E%3E%3Ee"}
+{"how": "node base64url", "value": "~~~???>>>e", "written": "fn5-Pz8_Pj4-ZQ"}
+{"how": "jq @json", "value": "~~~???>>>e", "written": "~~~???>>>e"}
+{"how": "jq @uri", "value": "~~~???>>>e", "written": "~~~%3F%3F%3F%3E%3E%3Ee"}
+{"how": "jq @base64", "value": "~~~???>>>e", "written": "fn5+Pz8/Pj4+ZQ=="}
+{"how": "jq tojson twice", "value": "~~~???>>>e", "written": "\\\"~~~???>>>e\\\""}
+{"how": "perl JSON::PP ascii", "value": "~~~???>>>e", "written": "~~~???>>>e"}
+{"how": "slash as \\/", "value": "~~~???>>>e", "written": "~~~???>>>e"}
+{"how": "openssl base64", "value": "~~~???>>>e", "written": "fn5+Pz8/Pj4+ZQ=="}
+{"how": "python json.dumps", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\\ud83d\\udd11 key/\\u00df\\\\n%41+&="}
+{"how": "python json.dumps, not ascii", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\ud83d\udd11 key/\u00df\\\\n%41+&="}
+{"how": "python json.dumps twice", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\\\"\\\\ud83d\\\\udd11 key/\\\\u00df\\\\\\\\n%41+&=\\\""}
+{"how": "python json.dumps three times", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\\\"\\\\\\\"\\\\\\\\ud83d\\\\\\\\udd11 key/\\\\\\\\u00df\\\\\\\\\\\\\\\\n%41+&=\\\\\\\"\\\""}
+{"how": "every letter \\u00xx", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\\ud83d\\udd11\\u0020\\u006b\\u0065\\u0079\\u002f\\u00df\\u005c\\u006e\\u0025\\u0034\\u0031\\u002b\\u0026\\u003d"}
+{"how": "every letter \\u00XX", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\\uD83D\\uDD11\\u0020\\u006B\\u0065\\u0079\\u002F\\u00DF\\u005C\\u006E\\u0025\\u0034\\u0031\\u002B\\u0026\\u003D"}
+{"how": "every letter \\u00xx, escaped again", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\\\\ud83d\\\\udd11\\\\u0020\\\\u006b\\\\u0065\\\\u0079\\\\u002f\\\\u00df\\\\u005c\\\\u006e\\\\u0025\\\\u0034\\\\u0031\\\\u002b\\\\u0026\\\\u003d"}
+{"how": "python quote", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "%F0%9F%94%91%20key/%C3%9F%5Cn%2541%2B%26%3D"}
+{"how": "python quote, slash too", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "%F0%9F%94%91%20key%2F%C3%9F%5Cn%2541%2B%26%3D"}
+{"how": "python quote_plus", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "%F0%9F%94%91+key%2F%C3%9F%5Cn%2541%2B%26%3D"}
+{"how": "python quote twice", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "%25F0%259F%2594%2591%2520key%252F%25C3%259F%255Cn%252541%252B%2526%253D"}
+{"how": "python quote of json", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "%5Cud83d%5Cudd11%20key%2F%5Cu00df%5C%5Cn%2541%2B%26%3D"}
+{"how": "python json of quote", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "%F0%9F%94%91+key%2F%C3%9F%5Cn%2541%2B%26%3D"}
+{"how": "every byte %xx", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "%f0%9f%94%91%20%6b%65%79%2f%c3%9f%5c%6e%25%34%31%2b%26%3d"}
+{"how": "python base64", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "8J+UkSBrZXkvw59cbiU0MSsmPQ=="}
+{"how": "python urlsafe base64", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "8J-UkSBrZXkvw59cbiU0MSsmPQ=="}
+{"how": "python base64, no padding", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "8J+UkSBrZXkvw59cbiU0MSsmPQ"}
+{"how": "python urlsafe base64, no padding", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "8J-UkSBrZXkvw59cbiU0MSsmPQ"}
+{"how": "python quote of base64", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "8J%2BUkSBrZXkvw59cbiU0MSsmPQ%3D%3D"}
+{"how": "python basic, user of 1", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "dTrwn5SRIGtleS/Dn1xuJTQxKyY9"}
+{"how": "python basic, user of 2", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "dXU68J+UkSBrZXkvw59cbiU0MSsmPQ=="}
+{"how": "python basic, user of 3", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "dXV1OvCflJEga2V5L8OfXG4lNDErJj0="}
+{"how": "python basic, user of 4", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "dXV1dTrwn5SRIGtleS/Dn1xuJTQxKyY9"}
+{"how": "python basic, quoted", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "bWU68J%2BUkSBrZXkvw59cbiU0MSsmPQ%3D%3D"}
+{"how": "node JSON.stringify", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\ud83d\udd11 key/\u00df\\\\n%41+&="}
+{"how": "node URLSearchParams", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "%F0%9F%94%91+key%2F%C3%9F%5Cn%2541%2B%26%3D"}
+{"how": "node encodeURIComponent", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "%F0%9F%94%91%20key%2F%C3%9F%5Cn%2541%2B%26%3D"}
+{"how": "node encodeURI of a URL's query", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "%F0%9F%94%91+key%2F%C3%9F%5Cn%2541%2B%26%3D"}
+{"how": "node base64url", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "8J-UkSBrZXkvw59cbiU0MSsmPQ"}
+{"how": "jq @json", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\ud83d\udd11 key/\u00df\\\\n%41+&="}
+{"how": "jq @uri", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "%F0%9F%94%91%20key%2F%C3%9F%5Cn%2541%2B%26%3D"}
+{"how": "jq @base64", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "8J+UkSBrZXkvw59cbiU0MSsmPQ=="}
+{"how": "jq tojson twice", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\\\"\ud83d\udd11 key/\u00df\\\\\\\\n%41+&=\\\""}
+{"how": "perl JSON::PP ascii", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\\ud83d\\udd11 key/\\u00df\\\\n%41+&="}
+{"how": "slash as \\/", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "\\ud83d\\udd11 key\\/\\u00df\\\\n%41+&="}
+{"how": "openssl base64", "value": "\ud83d\udd11 key/\u00df\\n%41+&=", "written": "8J+UkSBrZXkvw59cbiU0MSsmPQ=="}
+{"how": "python json.dumps", "value": "tab\there\\\"quoted\"", "written": "tab\\there\\\\\\\"quoted\\\""}
+{"how": "python json.dumps, not ascii", "value": "tab\there\\\"quoted\"", "written": "tab\\there\\\\\\\"quoted\\\""}
+{"how": "python json.dumps twice", "value": "tab\there\\\"quoted\"", "written": "\\\"tab\\\\there\\\\\\\\\\\\\\\"quoted\\\\\\\"\\\""}
+{"how": "python json.dumps three times", "value": "tab\there\\\"quoted\"", "written": "\\\"\\\\\\\"tab\\\\\\\\there\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"quoted\\\\\\\\\\\\\\\"\\\\\\\"\\\""}
+{"how": "every letter \\u00xx", "value": "tab\there\\\"quoted\"", "written": "\\u0074\\u0061\\u0062\\u0009\\u0068\\u0065\\u0072\\u0065\\u005c\\u0022\\u0071\\u0075\\u006f\\u0074\\u0065\\u0064\\u0022"}
+{"how": "every letter \\u00XX", "value": "tab\there\\\"quoted\"", "written": "\\u0074\\u0061\\u0062\\u0009\\u0068\\u0065\\u0072\\u0065\\u005C\\u0022\\u0071\\u0075\\u006F\\u0074\\u0065\\u0064\\u0022"}
+{"how": "every letter \\u00xx, escaped again", "value": "tab\there\\\"quoted\"", "written": "\\\\u0074\\\\u0061\\\\u0062\\\\u0009\\\\u0068\\\\u0065\\\\u0072\\\\u0065\\\\u005c\\\\u0022\\\\u0071\\\\u0075\\\\u006f\\\\u0074\\\\u0065\\\\u0064\\\\u0022"}
+{"how": "python quote", "value": "tab\there\\\"quoted\"", "written": "tab%09here%5C%22quoted%22"}
+{"how": "python quote, slash too", "value": "tab\there\\\"quoted\"", "written": "tab%09here%5C%22quoted%22"}
+{"how": "python quote_plus", "value": "tab\there\\\"quoted\"", "written": "tab%09here%5C%22quoted%22"}
+{"how": "python quote twice", "value": "tab\there\\\"quoted\"", "written": "tab%2509here%255C%2522quoted%2522"}
+{"how": "python quote of json", "value": "tab\there\\\"quoted\"", "written": "tab%5Cthere%5C%5C%5C%22quoted%5C%22"}
+{"how": "python json of quote", "value": "tab\there\\\"quoted\"", "written": "tab%09here%5C%22quoted%22"}
+{"how": "every byte %xx", "value": "tab\there\\\"quoted\"", "written": "%74%61%62%09%68%65%72%65%5c%22%71%75%6f%74%65%64%22"}
+{"how": "python base64", "value": "tab\there\\\"quoted\"", "written": "dGFiCWhlcmVcInF1b3RlZCI="}
+{"how": "python urlsafe base64", "value": "tab\there\\\"quoted\"", "written": "dGFiCWhlcmVcInF1b3RlZCI="}
+{"how": "python base64, no padding", "value": "tab\there\\\"quoted\"", "written": "dGFiCWhlcmVcInF1b3RlZCI"}
+{"how": "python urlsafe base64, no padding", "value": "tab\there\\\"quoted\"", "written": "dGFiCWhlcmVcInF1b3RlZCI"}
+{"how": "python quote of base64", "value": "tab\there\\\"quoted\"", "written": "dGFiCWhlcmVcInF1b3RlZCI%3D"}
+{"how": "python basic, user of 1", "value": "tab\there\\\"quoted\"", "written": "dTp0YWIJaGVyZVwicXVvdGVkIg=="}
+{"how": "python basic, user of 2", "value": "tab\there\\\"quoted\"", "written": "dXU6dGFiCWhlcmVcInF1b3RlZCI="}
+{"how": "python basic, user of 3", "value": "tab\there\\\"quoted\"", "written": "dXV1OnRhYgloZXJlXCJxdW90ZWQi"}
+{"how": "python basic, user of 4", "value": "tab\there\\\"quoted\"", "written": "dXV1dTp0YWIJaGVyZVwicXVvdGVkIg=="}
+{"how": "python basic, quoted", "value": "tab\there\\\"quoted\"", "written": "bWU6dGFiCWhlcmVcInF1b3RlZCI%3D"}
+{"how": "node JSON.stringify", "value": "tab\there\\\"quoted\"", "written": "tab\\there\\\\\\\"quoted\\\""}
+{"how": "node URLSearchParams", "value": "tab\there\\\"quoted\"", "written": "tab%09here%5C%22quoted%22"}
+{"how": "node encodeURIComponent", "value": "tab\there\\\"quoted\"", "written": "tab%09here%5C%22quoted%22"}
+{"how": "node encodeURI of a URL's query", "value": "tab\there\\\"quoted\"", "written": "tab%09here%5C%22quoted%22"}
+{"how": "node base64url", "value": "tab\there\\\"quoted\"", "written": "dGFiCWhlcmVcInF1b3RlZCI"}
+{"how": "jq @json", "value": "tab\there\\\"quoted\"", "written": "tab\\there\\\\\\\"quoted\\\""}
+{"how": "jq @uri", "value": "tab\there\\\"quoted\"", "written": "tab%09here%5C%22quoted%22"}
+{"how": "jq @base64", "value": "tab\there\\\"quoted\"", "written": "dGFiCWhlcmVcInF1b3RlZCI="}
+{"how": "jq tojson twice", "value": "tab\there\\\"quoted\"", "written": "\\\"tab\\\\there\\\\\\\\\\\\\\\"quoted\\\\\\\"\\\""}
+{"how": "perl JSON::PP ascii", "value": "tab\there\\\"quoted\"", "written": "tab\\there\\\\\\\"quoted\\\""}
+{"how": "slash as \\/", "value": "tab\there\\\"quoted\"", "written": "tab\\there\\\\\\\"quoted\\\""}
+{"how": "openssl base64", "value": "tab\there\\\"quoted\"", "written": "dGFiCWhlcmVcInF1b3RlZCI="}
+{"how": "python json.dumps", "value": "12345678", "written": "12345678"}
+{"how": "python json.dumps, not ascii", "value": "12345678", "written": "12345678"}
+{"how": "python json.dumps twice", "value": "12345678", "written": "\\\"12345678\\\""}
+{"how": "python json.dumps three times", "value": "12345678", "written": "\\\"\\\\\\\"12345678\\\\\\\"\\\""}
+{"how": "every letter \\u00xx", "value": "12345678", "written": "\\u0031\\u0032\\u0033\\u0034\\u0035\\u0036\\u0037\\u0038"}
+{"how": "every letter \\u00XX", "value": "12345678", "written": "\\u0031\\u0032\\u0033\\u0034\\u0035\\u0036\\u0037\\u0038"}
+{"how": "every letter \\u00xx, escaped again", "value": "12345678", "written": "\\\\u0031\\\\u0032\\\\u0033\\\\u0034\\\\u0035\\\\u0036\\\\u0037\\\\u0038"}
+{"how": "python quote", "value": "12345678", "written": "12345678"}
+{"how": "python quote, slash too", "value": "12345678", "written": "12345678"}
+{"how": "python quote_plus", "value": "12345678", "written": "12345678"}
+{"how": "python quote twice", "value": "12345678", "written": "12345678"}
+{"how": "python quote of json", "value": "12345678", "written": "12345678"}
+{"how": "python json of quote", "value": "12345678", "written": "12345678"}
+{"how": "every byte %xx", "value": "12345678", "written": "%31%32%33%34%35%36%37%38"}
+{"how": "python base64", "value": "12345678", "written": "MTIzNDU2Nzg="}
+{"how": "python urlsafe base64", "value": "12345678", "written": "MTIzNDU2Nzg="}
+{"how": "python base64, no padding", "value": "12345678", "written": "MTIzNDU2Nzg"}
+{"how": "python urlsafe base64, no padding", "value": "12345678", "written": "MTIzNDU2Nzg"}
+{"how": "python quote of base64", "value": "12345678", "written": "MTIzNDU2Nzg%3D"}
+{"how": "python basic, user of 1", "value": "12345678", "written": "dToxMjM0NTY3OA=="}
+{"how": "python basic, user of 2", "value": "12345678", "written": "dXU6MTIzNDU2Nzg="}
+{"how": "python basic, user of 3", "value": "12345678", "written": "dXV1OjEyMzQ1Njc4"}
+{"how": "python basic, user of 4", "value": "12345678", "written": "dXV1dToxMjM0NTY3OA=="}
+{"how": "python basic, quoted", "value": "12345678", "written": "bWU6MTIzNDU2Nzg%3D"}
+{"how": "node JSON.stringify", "value": "12345678", "written": "12345678"}
+{"how": "node URLSearchParams", "value": "12345678", "written": "12345678"}
+{"how": "node encodeURIComponent", "value": "12345678", "written": "12345678"}
+{"how": "node encodeURI of a URL's query", "value": "12345678", "written": "12345678"}
+{"how": "node base64url", "value": "12345678", "written": "MTIzNDU2Nzg"}
+{"how": "jq @json", "value": "12345678", "written": "12345678"}
+{"how": "jq @uri", "value": "12345678", "written": "12345678"}
+{"how": "jq @base64", "value": "12345678", "written": "MTIzNDU2Nzg="}
+{"how": "jq tojson twice", "value": "12345678", "written": "\\\"12345678\\\""}
+{"how": "perl JSON::PP ascii", "value": "12345678", "written": "12345678"}
+{"how": "slash as \\/", "value": "12345678", "written": "12345678"}
+{"how": "openssl base64", "value": "12345678", "written": "MTIzNDU2Nzg="}
+{"how": "python json.dumps", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "{\\\"type\\\":\\\"service\\\",\\\"key\\\":\\\"abc/def\\\"}"}
+{"how": "python json.dumps, not ascii", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "{\\\"type\\\":\\\"service\\\",\\\"key\\\":\\\"abc/def\\\"}"}
+{"how": "python json.dumps twice", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "\\\"{\\\\\\\"type\\\\\\\":\\\\\\\"service\\\\\\\",\\\\\\\"key\\\\\\\":\\\\\\\"abc/def\\\\\\\"}\\\""}
+{"how": "python json.dumps three times", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "\\\"\\\\\\\"{\\\\\\\\\\\\\\\"type\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"service\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\"key\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"abc/def\\\\\\\\\\\\\\\"}\\\\\\\"\\\""}
+{"how": "every letter \\u00xx", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "\\u007b\\u0022\\u0074\\u0079\\u0070\\u0065\\u0022\\u003a\\u0022\\u0073\\u0065\\u0072\\u0076\\u0069\\u0063\\u0065\\u0022\\u002c\\u0022\\u006b\\u0065\\u0079\\u0022\\u003a\\u0022\\u0061\\u0062\\u0063\\u002f\\u0064\\u0065\\u0066\\u0022\\u007d"}
+{"how": "every letter \\u00XX", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "\\u007B\\u0022\\u0074\\u0079\\u0070\\u0065\\u0022\\u003A\\u0022\\u0073\\u0065\\u0072\\u0076\\u0069\\u0063\\u0065\\u0022\\u002C\\u0022\\u006B\\u0065\\u0079\\u0022\\u003A\\u0022\\u0061\\u0062\\u0063\\u002F\\u0064\\u0065\\u0066\\u0022\\u007D"}
+{"how": "every letter \\u00xx, escaped again", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "\\\\u007b\\\\u0022\\\\u0074\\\\u0079\\\\u0070\\\\u0065\\\\u0022\\\\u003a\\\\u0022\\\\u0073\\\\u0065\\\\u0072\\\\u0076\\\\u0069\\\\u0063\\\\u0065\\\\u0022\\\\u002c\\\\u0022\\\\u006b\\\\u0065\\\\u0079\\\\u0022\\\\u003a\\\\u0022\\\\u0061\\\\u0062\\\\u0063\\\\u002f\\\\u0064\\\\u0065\\\\u0066\\\\u0022\\\\u007d"}
+{"how": "python quote", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "%7B%22type%22%3A%22service%22%2C%22key%22%3A%22abc/def%22%7D"}
+{"how": "python quote, slash too", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "%7B%22type%22%3A%22service%22%2C%22key%22%3A%22abc%2Fdef%22%7D"}
+{"how": "python quote_plus", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "%7B%22type%22%3A%22service%22%2C%22key%22%3A%22abc%2Fdef%22%7D"}
+{"how": "python quote twice", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "%257B%2522type%2522%253A%2522service%2522%252C%2522key%2522%253A%2522abc%252Fdef%2522%257D"}
+{"how": "python quote of json", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "%7B%5C%22type%5C%22%3A%5C%22service%5C%22%2C%5C%22key%5C%22%3A%5C%22abc%2Fdef%5C%22%7D"}
+{"how": "python json of quote", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "%7B%22type%22%3A%22service%22%2C%22key%22%3A%22abc%2Fdef%22%7D"}
+{"how": "every byte %xx", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "%7b%22%74%79%70%65%22%3a%22%73%65%72%76%69%63%65%22%2c%22%6b%65%79%22%3a%22%61%62%63%2f%64%65%66%22%7d"}
+{"how": "python base64", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "eyJ0eXBlIjoic2VydmljZSIsImtleSI6ImFiYy9kZWYifQ=="}
+{"how": "python urlsafe base64", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "eyJ0eXBlIjoic2VydmljZSIsImtleSI6ImFiYy9kZWYifQ=="}
+{"how": "python base64, no padding", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "eyJ0eXBlIjoic2VydmljZSIsImtleSI6ImFiYy9kZWYifQ"}
+{"how": "python urlsafe base64, no padding", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "eyJ0eXBlIjoic2VydmljZSIsImtleSI6ImFiYy9kZWYifQ"}
+{"how": "python quote of base64", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "eyJ0eXBlIjoic2VydmljZSIsImtleSI6ImFiYy9kZWYifQ%3D%3D"}
+{"how": "python basic, user of 1", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "dTp7InR5cGUiOiJzZXJ2aWNlIiwia2V5IjoiYWJjL2RlZiJ9"}
+{"how": "python basic, user of 2", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "dXU6eyJ0eXBlIjoic2VydmljZSIsImtleSI6ImFiYy9kZWYifQ=="}
+{"how": "python basic, user of 3", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "dXV1OnsidHlwZSI6InNlcnZpY2UiLCJrZXkiOiJhYmMvZGVmIn0="}
+{"how": "python basic, user of 4", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "dXV1dTp7InR5cGUiOiJzZXJ2aWNlIiwia2V5IjoiYWJjL2RlZiJ9"}
+{"how": "python basic, quoted", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "bWU6eyJ0eXBlIjoic2VydmljZSIsImtleSI6ImFiYy9kZWYifQ%3D%3D"}
+{"how": "node JSON.stringify", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "{\\\"type\\\":\\\"service\\\",\\\"key\\\":\\\"abc/def\\\"}"}
+{"how": "node URLSearchParams", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "%7B%22type%22%3A%22service%22%2C%22key%22%3A%22abc%2Fdef%22%7D"}
+{"how": "node encodeURIComponent", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "%7B%22type%22%3A%22service%22%2C%22key%22%3A%22abc%2Fdef%22%7D"}
+{"how": "node encodeURI of a URL's query", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "%7B%22type%22%3A%22service%22%2C%22key%22%3A%22abc%2Fdef%22%7D"}
+{"how": "node base64url", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "eyJ0eXBlIjoic2VydmljZSIsImtleSI6ImFiYy9kZWYifQ"}
+{"how": "jq @json", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "{\\\"type\\\":\\\"service\\\",\\\"key\\\":\\\"abc/def\\\"}"}
+{"how": "jq @uri", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "%7B%22type%22%3A%22service%22%2C%22key%22%3A%22abc%2Fdef%22%7D"}
+{"how": "jq @base64", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "eyJ0eXBlIjoic2VydmljZSIsImtleSI6ImFiYy9kZWYifQ=="}
+{"how": "jq tojson twice", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "\\\"{\\\\\\\"type\\\\\\\":\\\\\\\"service\\\\\\\",\\\\\\\"key\\\\\\\":\\\\\\\"abc/def\\\\\\\"}\\\""}
+{"how": "perl JSON::PP ascii", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "{\\\"type\\\":\\\"service\\\",\\\"key\\\":\\\"abc/def\\\"}"}
+{"how": "slash as \\/", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "{\\\"type\\\":\\\"service\\\",\\\"key\\\":\\\"abc\\/def\\\"}"}
+{"how": "openssl base64", "value": "{\"type\":\"service\",\"key\":\"abc/def\"}", "written": "eyJ0eXBlIjoic2VydmljZSIsImtleSI6ImFiYy9kZWYifQ=="}

@@ -1,0 +1,147 @@
+/// A listed document with names that nobody thought of. Whatever v1.3.14 hides of it is hidden here too, but
+/// for the names that the README calls harmless.
+namespace trial
+
+/// A text of the document, and the names that lead to it.
+@derive(std.Json, Eq) priv struct Piece { path: str, text: str }
+
+/// The document, with made-up texts. Under `harmless` are the paths of those that have to arrive.
+@derive(std.Json) priv struct Odd { document: str, harmless: Vec<str> }
+
+priv const ODD: str = "contract/odd-names.json"
+
+/// What v1.3.14 left readable of it, written by `trial odd node release.mjs`.
+priv const LEFT_BEFORE: str = "contract/odd-names-v1.3.14.json"
+
+/// Every text in the document, each line of it that could be recognised, and the numbers.
+priv fn pieces_of(v: std.json.Value, path: str) -> Vec<Piece> {
+    match v {
+        .Str { value } => {
+            let all: Vec<Piece> = [Piece { path: path.clone(), text: value.clone() }]
+            for l in value.lines() { if l.trim().len() >= 8 && l.trim() != value { all.push(Piece { path: path.clone(), text: l.trim() }) } }
+            all
+        },
+        .Number { .. } => [Piece { path: path.clone(), text: v.encode() }],
+        .List { items } => {
+            let all: Vec<Piece> = []
+            for i in 0..items.len() { all.append_move(pieces_of(items.get(i), path)) }
+            all
+        },
+        .Object { keys, values } => {
+            let all: Vec<Piece> = []
+            for i in 0..keys.len() { all.append_move(pieces_of(values.get(i), if path.is_empty() { keys.get(i).clone() } else { "$path.${keys.get(i)}" })) }
+            all
+        },
+        _ => [],
+    }
+}
+
+/// The pieces that can still be read after a release whose steps print each alone, on stderr and as
+/// evidence, and give it as the reason of a failure.
+priv fn readable(p: Project, odd: Odd) -> Vec<Piece> needs { Outside } fails { std.sys.IoError, std.json.Bad } {
+    let pieces = pieces_of(std.json.Value.parse(odd.document)?, "")
+    let texts: Vec<str> = []
+    for piece in pieces { texts.push("next:"); texts.push(piece.text.clone()) }
+    std.sys.write_text("${p.dir}/gives.json", std.json.encode(texts))?
+    let env: Map<str, str> = Map.new()
+    env.insert("ACME_KEY", odd.document.clone())
+    p.controls("{\"gives\":\"gives.json\"}")?
+    let first = p.run(["ship"], env)
+    if first.code != 0 { return [Piece { path: "ship", text: first.line }] }
+    p.controls("{\"gives\":\"gives.json\",\"behaviour\":{\"uploading\":\"failed in every spelling\"}}")?
+    let second = p.run(["ship"], env)
+    std.sys.write_text("${p.dir}/answers.log", second.line)?
+    let written: Vec<str> = ["answers.log", "stderr.log", "notices.jsonl"]
+    for id in p.ids() { written.push(".release-records/$id.json") }
+    let all = ""
+    for name in written { all.push(std.sys.Fs.read_text("${p.dir}/$name") ?? ""); all.push("\n") }
+    let left: Vec<Piece> = []
+    for piece in pieces {
+        let quoted = std.json.encode(piece.text)
+        if (all.contains(piece.text) || all.contains(quoted[1..quoted.len() - 1].clone())) && !left.contains(piece) { left.push(piece.clone()) }
+    }
+    left
+}
+
+priv fn odd_names(m: Machine, at: str, program: Vec<str>) -> Vec<Piece> needs { Outside } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let p = Project.make(m, at, program, true, "\"notify\":\"notify\",\"pass_env\":[\"ACME_KEY\"]", "")?
+    readable(p, std.json.decode<Odd>(std.sys.Fs.read_text(ODD)?)?)?
+}
+
+/// Writes down what a program leaves readable.
+pub fn record_odd(program: Vec<str>, m: Machine) -> u8 needs { Outside } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let lines = [std.json.encode(l) for l in odd_names(m, "odd", program)?]
+    std.sys.write_text(LEFT_BEFORE, "[\n${std.text.join(lines, ",\n")}\n]\n")?
+    0
+}
+
+pub fn hides_as_much(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let odd = std.json.decode<Odd>(std.sys.Fs.read_text(ODD)?)?
+    let before = std.json.decode<Vec<Piece>>(std.sys.Fs.read_text(LEFT_BEFORE)?)?
+    let now = odd_names(m, at, program)?
+    for left in now {
+        if !before.contains(left) && !odd.harmless.contains(left.path) { return .Some("readable, and v1.3.14 hides it: ${left.path}: ${left.text}") }
+    }
+    for path in odd.harmless { if !now.any({ l => l.path == path }) { return .Some("harmless, and gone: $path") } }
+    .None
+}
+
+/// Every answer of a release has something of this in it, before the write, after it and in a rollback.
+priv fn pieces() -> Vec<str> {
+    let all: Vec<str> = [
+        "\"location\"", "location", "\"sha256:fixture\"", "\"commit\":", "{\"done\":true", "\"evidence\":{", "evidence", "additive", "\"schema\":\"additive\"", "\"same-plan\"", "deployments", "\"deployments\"", "\"services\":{\"web\"", "deployment"
+        "activatedAt", "2026-02-02T00:00:00.000Z", "2026-02-02", "restored", "\"restored\":{", "migrations", "\"add_example_column\"", "{\"checks\":{\"health\":\"failed\"}}", "{\"web\":\"ok\"}", "aaaaaaaaaaaa", std.text.repeat("a", 40)
+    ]
+    all
+}
+
+/// A release goes live, fails its verification and goes back, whatever is listed.
+pub fn keeps_form(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    for i in 0..pieces().len() {
+        let value = pieces()[i].clone()
+        let p = Project.make(m, "$at-$i", program, true, "\"pass_env\":[\"ACME_KEY\"]", "")?
+        let env: Map<str, str> = Map.new()
+        env.insert("ACME_KEY", value.clone())
+        let live = p.run(["ship"], env)
+        if live.code != 0 || text_of(live.line, "state") != "live" { return .Some("with $value a ship ends with ${live.code}: ${live.line}") }
+        p.controls("{\"health\":\"failed\"}")?
+        let back = p.run(["verify", text_of(live.line, "release")], env)
+        if back.code != 2 || text_of(back.line, "state") != "rolledBack" { return .Some("with $value a rollback ends with ${back.code}: ${back.line}") }
+        if p.lines("writes.log").len() != 3 { return .Some("with $value it wrote ${std.text.join(p.lines("writes.log"), ", ")}") }
+    }
+    .None
+}
+
+/// What people list in one variable, and the secret in it is printed alone.
+priv const SECRET: str = "MADEUPtok3nZq81xWv"
+
+priv fn listings() -> Vec<str> {
+    let all: Vec<str> = [
+        "A=1\nTOKEN=$SECRET\n", "a: 1\ntoken: \"$SECRET\" # made up\n", "machine b.example login u password $SECRET", "Endpoint=sb://b.example/;Key=$SECRET;x=1"
+        "postgres://u:$SECRET@db.example/main", "https://a.example,https://u:$SECRET@b.example", "{\"token_uri\":\"hooks.example/T0/B0/$SECRET\"}", "{\"$SECRET\":true}"
+        "{\"x\":\"$SECRET\",}", "\u{FEFF}{\"x\":\"$SECRET\"}", "{\"x\":\"$SECRET\"}\n{\"x\":\"b\"}", "\"$SECRET\""
+    ]
+    all
+}
+
+pub fn hides_it_alone(m: Machine, at: str, program: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    for i in 0..listings().len() {
+        let listed = listings()[i].clone()
+        let p = Project.make(m, "$at-$i", program, true, "\"notify\":\"notify\",\"pass_env\":[\"ACME_KEY\"]", "")?
+        let texts: Vec<str> = ["wrong: $SECRET.", "a word that stays"]
+        std.sys.write_text("${p.dir}/gives.json", std.json.encode(texts))?
+        let env: Map<str, str> = Map.new()
+        env.insert("ACME_KEY", listed.clone())
+        p.controls("{\"gives\":\"gives.json\",\"behaviour\":{\"uploading\":\"failed in every spelling\"}}")?
+        let failed = p.run(["ship"], env)
+        if failed.code != 1 || !failed.line.contains("a word that stays") { return .Some("with ${std.json.encode(listed)}: exit ${failed.code}: ${failed.line}") }
+        std.sys.write_text("${p.dir}/answers.log", failed.line)?
+        let written: Vec<str> = ["answers.log", "stderr.log", "notices.jsonl"]
+        for id in p.ids() { written.push(".release-records/$id.json") }
+        for name in written {
+            let text = std.sys.Fs.read_text("${p.dir}/$name") ?? return .Some("$name was not written")
+            if text.contains(SECRET) { return .Some("with ${std.json.encode(listed)} it is readable in $name") }
+        }
+    }
+    .None
+}

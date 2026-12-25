@@ -1,0 +1,104 @@
+/// The rules for calling a step's `do`. Everything that keeps a write from happening twice, or
+/// an old one from landing on a new one, is decided in [[next]], from facts alone.
+namespace release
+
+/// What this machine can know of an earlier `do`. Times are wall-clock milliseconds.
+@derive(Copy, Eq, Show)
+pub enum Fate {
+    /// Its keeper saved how it ended, or it is proved never to have started.
+    Ended { at: i64 }
+    /// Its lock is held, or something it started is still there. `until` is its time limit.
+    Running { until: i64 }
+    /// Made elsewhere, by the Node version, or left behind by a killed keeper.
+    Unknown { until: i64 }
+}
+
+/// One earlier `do` on this route. `confirmed` when its step's `check` has since said done.
+@derive(Copy, Eq, Show)
+pub struct Call { pub fate: Fate, pub confirmed: bool }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Answer { Done, Pending, Nothing }
+
+/// What `check` said, and when it was asked.
+@derive(Copy, Eq, Show)
+pub struct Heard { pub answer: Answer, pub at: i64 }
+
+/// How long a sent request may take to show, and how long a keeper gets to clear up.
+@derive(Copy, Eq)
+pub struct Patience { pub settle: i64, pub grace: i64 }
+
+pub struct Known {
+    pub now: i64
+    pub patience: Patience
+    /// The last `do` of every other step on this route, in this release and earlier ones.
+    pub others: Vec<Call>
+    /// The last `do` of this step.
+    pub own: Option<Call>
+    /// How many times this step has called `do`, and how many it may.
+    pub started: u64
+    pub limit: u64
+    pub heard: Option<Heard>
+}
+
+/// Why a write has to wait.
+@derive(Copy, Eq, Show)
+pub enum Wait { StillRunning, Settling { until: i64 }, Pending }
+
+@derive(Copy, Eq, Show)
+pub enum Move {
+    Ask
+    Wait(Wait)
+    /// A call is past its limit and its keeper has not ended it: end what is left.
+    EndOverdue
+    Adopt
+    Write
+    GiveUp
+}
+
+/// When a call that is no longer running can have no more effect.
+priv fn Call.clear_at(c: Call, p: Patience) -> i64 {
+    match c.fate {
+        .Ended { at } => if c.confirmed { at } else { at + p.settle },
+        .Unknown { until } | .Running { until } => until + p.settle,
+    }
+}
+
+/// Holds the move back while `c` could still write.
+priv fn Call.holds(c: Call, k: Known) -> Option<Move> {
+    if c.fate is .Running { until } {
+        return .Some(if k.now > until + k.patience.grace { .EndOverdue } else { .Wait(.StillRunning) })
+    }
+    let clear = c.clear_at(k.patience)
+    if clear > k.now { .Some(.Wait(.Settling(clear))) } else { .None }
+}
+
+/// The next move for one writing step.
+pub fn next(k: Known) -> Move {
+    for c in k.others { if c.holds(k) is .Some(m) { return m } }
+    // `check` is asked only once every other call is clear, and what is clear stays clear.
+    let .Some(heard) = k.heard else { return .Ask }
+    match heard.answer {
+        .Done => .Adopt,
+        // Pending may mean only that this step's own call hangs, so its limit still counts.
+        .Pending => if k.own is .Some(own) && (own.holds(k) is .Some(.EndOverdue)) { .EndOverdue } else { .Wait(.Pending) },
+        .Nothing => {
+            if k.own is .Some(own) {
+                // This very write is what is being asked about, so nothing has confirmed it.
+                let last = Call { confirmed: false, ..own }
+                if last.holds(k) is .Some(m) { return m }
+                // It may have become clear while `check` was still looking.
+                if heard.at < last.clear_at(k.patience) { return .Ask }
+            }
+            if k.started >= k.limit { .GiveUp } else { .Write }
+        },
+    }
+}
+
+/// Whether nothing on the route can still write. `supersede` frees a route only then.
+pub fn all_clear(calls: Vec<Call>, now: i64, patience: Patience) -> bool {
+    for c in calls {
+        if c.fate is .Running { .. } || c.clear_at(patience) > now { return false }
+    }
+    true
+}

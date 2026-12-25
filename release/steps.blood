@@ -1,0 +1,226 @@
+/// Runs one of the project's own programs and says how it ended.
+namespace release
+
+@derive(Copy, Eq, Show)
+pub enum Step { Identify, Plan, Migrate, Upload, ReadLive, Verify, Rollback }
+
+/// What a step may be asked at any time. The word that makes it write is only in [[Steps.write]].
+@derive(Copy, Eq, Show)
+pub enum Question { Read, Check }
+
+pub fn Step.name(s: Step) -> str {
+    match s {
+        .Identify => "identify", .Plan => "plan", .Migrate => "migrate", .Upload => "upload"
+        .ReadLive => "read_live", .Verify => "verify", .Rollback => "rollback"
+    }
+}
+
+pub fn WritingStep.step(s: WritingStep) -> Step { match s { .Migrate => .Migrate, .Upload => .Upload, .Rollback => .Rollback } }
+
+pub fn Question.name(q: Question) -> str { match q { .Read => "read", .Check => "check" } }
+
+/// How a program ended, with what it said on stdout.
+@derive(std.Json, Eq, Show)
+pub enum Ending {
+    Exited { code: u8, said: said.Said }
+    Signalled
+    OutOfTime
+    /// More than [[MOST_OUTPUT]] on stdout.
+    TooMuch
+    NotStarted
+}
+
+pub const MOST_OUTPUT: u64 = 65_536
+
+/// Runs the project's programs.
+pub service Steps {
+    fn ask(program: str, question: Question, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending;
+    /// Tells the project's `notify` hook.
+    fn notify(program: str, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending;
+    /// A step's `do`, which only its keeper calls. The step is given the call's lock as well, so
+    /// that it can be seen if the keeper is killed.
+    fn write(order: Order, limit_ms: u64, environment: StepEnvironment, lock: i32) -> Ending;
+}
+
+/// What a step may see of this program's environment, and which of it must stay hidden.
+pub struct StepEnvironment { pub entries: Vec<str>, pub hidden: Vec<str> }
+
+priv const ALWAYS: [str; 37] = [
+    "PATH", "HOME", "TMPDIR", "LANG", "SYSTEMROOT", "CI"
+    "GITHUB_ACTION", "GITHUB_ACTIONS", "GITHUB_ACTION_PATH", "GITHUB_ACTION_REPOSITORY"
+    "GITHUB_ACTOR", "GITHUB_ACTOR_ID", "GITHUB_API_URL", "GITHUB_BASE_REF", "GITHUB_EVENT_NAME"
+    "GITHUB_EVENT_PATH", "GITHUB_GRAPHQL_URL", "GITHUB_HEAD_REF", "GITHUB_JOB", "GITHUB_REF"
+    "GITHUB_REF_NAME", "GITHUB_REF_PROTECTED", "GITHUB_REF_TYPE", "GITHUB_REPOSITORY"
+    "GITHUB_REPOSITORY_ID", "GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY_OWNER_ID"
+    "GITHUB_RETENTION_DAYS", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER"
+    "GITHUB_SERVER_URL", "GITHUB_SHA", "GITHUB_TRIGGERING_ACTOR", "GITHUB_WORKFLOW"
+    "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA"
+]
+priv const FLEET: [str; 6] = [
+    "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR"
+    "LANE_MACHINE_HOME", "LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS", "LANE_MACHINE_XDG_RUNTIME_DIR"
+]
+
+/// Every variable, as text. One whose value has bytes that are no letter is there as well, with `U+FFFD` for them,
+/// as Node has it and as a step's output is read. `Env.vars` would leave it out: then the step would miss it, and
+/// nobody would hide it.
+pub fn variables() -> Vec<(str, str)> needs { std.sys.Env } {
+    [(std.text.from_utf8_lossy(e.key), std.text.from_utf8_lossy(e.value)) for e in std.sys.Env.vars_bytes()]
+}
+
+/// One variable, in the same way.
+pub fn variable(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_bytes(name) is .Some(value) { .Some(std.text.from_utf8_lossy(value)) } else { .None }
+}
+
+pub fn StepEnvironment.read(c: Config) -> StepEnvironment needs { std.sys.Env } {
+    let plain: Vec<str> = ["GITHUB_WORKSPACE"]
+    for n in ALWAYS { plain.push(n.clone()) }
+    let listed = c.pass_env.clone()
+    let prefixes: Vec<str> = []
+    if c.runs_in is .Fleet {
+        for n in FLEET { plain.push(n.clone()) }
+        // It can name a credential helper, so its value is hidden like a listed one.
+        listed.push("GIT_CONFIG_PARAMETERS")
+        prefixes = c.pass_env_prefixes.clone()
+    }
+    let out = StepEnvironment { entries: [], hidden: [] }
+    for v in variables() {
+        let is_plain = plain.contains(v.0)
+        let is_listed = listed.contains(v.0) || prefixes.any({ p => v.0.starts_with(p) })
+        if is_plain || is_listed { out.entries.push("${v.0}=${v.1}") }
+        if is_listed && !is_plain { out.hidden.push(v.0.clone()) }
+    }
+    out
+}
+
+pub fn StepEnvironment.redactor(e: StepEnvironment) -> Redactor {
+    let listed: Vec<(str, str)> = []
+    for entry in e.entries {
+        let at = std.text.find(entry, "=") ?? 0
+        if e.hidden.contains(entry[0..at].clone()) { listed.push((entry[0..at].clone(), entry[at + 1..entry.len()].clone())) }
+    }
+    Redactor.new(listed)
+}
+
+pub layer Steps.Live(move checkout: str): Steps needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, keep.Keep } {
+    fn ask(program: str, question: Question, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending {
+        run(step_command(checkout, program, question.name(), environment.entries), input, limit_ms, environment, program)
+    }
+    fn notify(program: str, input: str, limit_ms: u64, environment: StepEnvironment) -> Ending {
+        run(step_command(checkout, program, "do", environment.entries), input, limit_ms, environment, program)
+    }
+    fn write(order: Order, limit_ms: u64, environment: StepEnvironment, lock: i32) -> Ending {
+        let entries = environment.entries.clone()
+        entries.push("${keep.MARK}=${order.call}")
+        keep.Keep.share(lock, true)
+        let started = try std.sys.spawn_io(step_command(order.checkout, order.program, "do", entries), std.sys.SpawnOptions.piped())
+        // Whatever this keeper starts next has no business with the lock.
+        keep.Keep.share(lock, false)
+        match move started {
+            .Ok(child) => attend(move child, order.input, limit_ms, environment.redactor(), argument_label(order.program)),
+            .Err(_) => .NotStarted,
+        }
+    }
+}
+
+priv fn run(command: std.sys.Command, input: str, limit_ms: u64, environment: StepEnvironment, program: str) -> Ending
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return .NotStarted }
+    attend(move child, input, limit_ms, environment.redactor(), argument_label(program))
+}
+
+priv fn argument_label(program: str) -> str { std.path.file_name(program) ?? program.clone() }
+
+pub fn step_command(checkout: str, program: str, argument: str, environment: Vec<str>) -> std.sys.Command {
+    let command = std.sys.command(std.path.join(checkout, program))
+    std.sys.arg(mut command, argument)
+    std.sys.in_dir(mut command, checkout)
+    command.env = .Some(environment.clone())
+    command
+}
+
+/// What is still to be written to a program. A program may read slowly, or not at all, so this never
+/// waits for it.
+pub struct Feed { priv bytes: Vec<u8>, priv at: u64 = 0, priv closed: bool = false }
+
+pub fn Feed.of(text: str) -> Feed { Feed { bytes: [b for b in std.bytes.of_str(text)] } }
+
+/// Writes as much as the program takes now, and closes its input after the last of it, or once it has
+/// stopped reading. A program may exit without reading its input.
+pub fn Feed.push(mut f: Feed, mut child: std.sys.IoChild) needs { std.sys.Process } {
+    while !f.closed {
+        if f.at >= f.bytes.len() {
+            child.close_stdin()
+            f.closed = true
+            return
+        }
+        let took = child.write_some(f.bytes.view_of()[f.at..f.bytes.len()]) catch { std.sys.IoError { kind, .. } => {
+            if kind is .WouldBlock { return }
+            f.at = f.bytes.len()
+            0
+        } }
+        f.at += took
+    }
+}
+
+/// How much is still read once a program has ended. Something that it left running may write for ever,
+/// but what it wrote itself comes first, and no pipe holds more than this.
+pub const LAST_WORDS: u64 = 1_048_576
+
+/// Feeds a program its input, passes on what it writes to stderr, and waits until it exits or its
+/// time is up. Then its whole process group is ended, unless it exited by itself. All of it, the input
+/// too, is inside the one time limit.
+pub fn attend(move child: std.sys.IoChild, input: str, limit_ms: u64, redactor: Redactor, label: str) -> Ending
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let until = std.sys.Clock.now() + limit_ms * 1_000_000
+    let feed = Feed.of(input)
+    let answer = std.bytes.Bytes.new()
+    let errors = Redactor.Stream.new()
+    let piece = std.bytes.Bytes.new()
+    let exited: Option<std.sys.Exit> = .None
+    while exited is .None && std.sys.Clock.now() < until && answer.len() <= MOST_OUTPUT {
+        feed.push(mut child)
+        let slice: u64 = if feed.closed { 20_000_000 } else { 1_000_000 }
+        // Each read also drains the other pipe, and both end when the program does, unless
+        // something it started keeps them open.
+        piece.clear()
+        let more = child.read_stderr_within(mut piece, slice) catch { std.sys.IoError { .. } => 0 }
+        if more > 0 { complain(errors.push(redactor, piece)) }
+        let _ = child.read_stdout_within(mut answer, 0) catch { std.sys.IoError { .. } => 0 }
+        exited = child.wait_within(if more > 0 { 0 } else { slice }) catch { std.sys.IoError { .. } => .None }
+    }
+    let last: u64 = 0
+    while last < LAST_WORDS {
+        piece.clear()
+        let more = child.read_stderr_within(mut piece, 0) catch { std.sys.IoError { .. } => 0 }
+        if more == 0 { break }
+        last += more
+        complain(errors.push(redactor, piece))
+    }
+    complain(errors.finish(redactor))
+    while answer.len() <= MOST_OUTPUT && (child.read_stdout_within(mut answer, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+    if exited is .Some(_) {
+        let _ = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+    } else {
+        std.sys.IoChild.abort(move child)
+    }
+    if answer.len() > MOST_OUTPUT { return .TooMuch }
+    match exited {
+        .Some(.Code { code }) => {
+            let heard = said.hear(std.text.from_utf8_lossy(answer), redactor)
+            if !heard.found.is_empty() {
+                complain("release: removed the value of ${std.text.join(heard.found, ", ")} from the $label step's output. Keep credentials out of step output.\n")
+            }
+            if heard.said == .Rubbish { complain("release: the $label step's answer is not one JSON object of at most ${said.DEEPEST} levels.\n") }
+            .Exited { code, said: heard.said }
+        },
+        .Some(_) => .Signalled,
+        .None => .OutOfTime,
+    }
+}
+
+/// Writes to stderr. A reader that has gone away is not this program's concern.
+pub fn complain(text: str) needs { std.sys.Stdio } {
+    if !text.is_empty() { let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) }
+}

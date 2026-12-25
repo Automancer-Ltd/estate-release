@@ -1,0 +1,188 @@
+/// Who wrote last, compared with what really happened, over every short history there can be.
+namespace release
+
+/// What can put a record of a writer into the journal.
+@derive(Copy, Eq, Show)
+enum Origin.Of { Ours, V139, Older, Restored, ByHand }
+
+struct History {
+    file: Option<Writers> = .None
+    began: Vec<Began> = []
+    clock: i64 = 100
+    /// Who really wrote last.
+    truth: Option<str> = .None
+    /// The clock went back between two writers of which one left no number and neither passed through
+    /// the file. Their records then lie, and nothing contradicts them.
+    lied: bool = false
+    told: str = ""
+}
+
+/// The writer that v1.3.9 takes for the last: the time first, and its number only for a tie.
+fn last_for_node(began: Vec<Began>) -> Option<Began> {
+    let last: Option<Began> = .None
+    for b in began {
+        let later = match last {
+            .None => true,
+            .Some(l) => {
+                let x = if b.at is .Some(m) { m.ms } else { 0 }
+                let y = if l.at is .Some(m) { m.ms } else { 0 }
+                if x != y { x > y } else if (b.seq ?? 0) != (l.seq ?? 0) { (b.seq ?? 0) > (l.seq ?? 0) } else { b.id > l.id }
+            },
+        }
+        if later { last = .Some(b.clone()) }
+    }
+    last
+}
+
+fn History.add(h: History, how: Origin.Of, tick: i64) -> History {
+    let n = h.clone()
+    n.clock += tick
+    // Names that sort against the order they are given in, so that no name can decide anything.
+    let id = "rel_${9 - h.began.len()}"
+    n.told = "${h.told} $how($tick)"
+    let at: Option<Moment> = .Some(Moment { ms: n.clock })
+    let highest: u64 = 0
+    for b in h.began { highest = std.num.max(highest, b.seq ?? 0) }
+    match how {
+        .Ours => {
+            let me = Began { id: id.clone(), at, seq: .Some(highest + 1) }
+            n.file = .Some(with_last(h.file, "r", h.began, id))
+            n.began.push(me)
+            n.truth = .Some(id)
+            n.lied = false
+        },
+        .V139 | .Older => {
+            let seq: Option<u64> = if how is .Older { .None } else if last_for_node(h.began) is .Some(l) { .Some((l.seq ?? 0) + 1) } else { .Some(1) }
+            for b in h.began {
+                let outside = !(h.file is .Some(w) && w.order.contains(b.id))
+                if outside && (seq is .None || b.seq is .None) && b.at is .Some(m) && m.ms > n.clock { n.lied = true }
+            }
+            n.began.push(Began { id: id.clone(), at, seq })
+            n.truth = .Some(id)
+        },
+        // It wrote long ago, before everything here, whatever its record says.
+        .Restored => {
+            n.began.push(Began { id: id.clone(), at, seq: .Some(highest + 1) })
+            if h.file is .Some(w) {
+                let marked = w.clone()
+                marked.strangers.push(id)
+                n.file = .Some(marked)
+            } else { n.lied = true }
+        },
+        // Copied from a clock that was right.
+        .ByHand => n.began.push(Began { id, at: .Some(Moment { ms: 1 }), seq: .None }),
+    }
+    n
+}
+
+/// What the product says of this history and of all that go on from it, if anything of it is wrong.
+fn History.wrong(h: History, left: u64, mut seen: u64, mut settled: u64) -> Option<str> {
+    seen += 1
+    match last_of(h.file, h.began) {
+        .Release { id } => if h.truth != .Some(id.clone()) && !h.lied && h.truth is .Some(_) { return .Some("${h.told}: said $id") } else { settled += 1 },
+        .Nobody => if h.truth is .Some(_) { return .Some("${h.told}: said nobody") },
+        .Unclear => if h.told.ends_with(")") && h.told.split(" ")[h.told.split(" ").len() - 1].contains("Ours") { return .Some("${h.told}: did not know its own") },
+    }
+    if left == 0 { return .None }
+    for how in [Origin.Of.Ours, .V139, .Older, .Restored, .ByHand] {
+        for tick in [-1i64, 0, 1] { if h.add(how, tick).wrong(left - 1, mut seen, mut settled) is .Some(why) { return .Some(why) } }
+    }
+    .None
+}
+
+test "the last writer is the real one or unknown, never another, whatever the clock does" {
+    let seen: u64 = 0
+    let settled: u64 = 0
+    let wrong = History {}.wrong(4, mut seen, mut settled)
+    dbg("$seen histories, $settled with a last writer: ${wrong ?? "none wrong"}")
+    assert wrong is .None && seen > 50_000
+}
+
+test "releases of this version are told apart by a clock that stands still or goes back" {
+    for tick in [0i64, -1] {
+        let h = History {}
+        for _ in 0..5 { h = h.add(.Ours, tick) }
+        assert last_of(h.file, h.began) is .Release { id } && h.truth == .Some(id)
+    }
+}
+
+test "without a file the records say who wrote last, in whatever order they are read" {
+    let all: Vec<Began> = [Began { id: "b", at: .Some(Moment { ms: 2 }), seq: .Some(2) }, Began { id: "a", at: .Some(Moment { ms: 1 }), seq: .Some(1) }, Began { id: "c", at: .Some(Moment { ms: 1 }), seq: .Some(3) }]
+    for turn in [[0u64, 1, 2], [2, 0, 1], [1, 2, 0], [2, 1, 0], [0, 2, 1], [1, 0, 2]] { assert last_of(.None, [all[i].clone() for i in turn]) is .Release { id } && id == "c" }
+    // Two that say the same leave it open, wherever the third stands.
+    all.push(Began { id: "d", at: .Some(Moment { ms: 9 }), seq: .Some(3) })
+    for turn in [[0u64, 1, 2, 3], [2, 3, 0, 1], [3, 0, 1, 2]] { assert last_of(.None, [all[i].clone() for i in turn]) is .Unclear }
+}
+
+test "a release that prepares a second time is in the order once, and last" {
+    let w = with_last(.Some(Writers { route: "r", order: ["x", "y"] }), "r", [Began { id: "x", at: .None, seq: .None }, Began { id: "y", at: .None, seq: .None }], "x")
+    assert w.order == ["y", "x"]
+}
+
+test "every step's write is remembered of an old release" {
+    let r = a_record("rel_00000000-0000-4000-8000-000000000001")
+    for step in [WritingStep.Migrate, .Upload, .Rollback] { r.set_issue(step, Issue { count: 2, at: Moment { ms: 5 }, on: .None, until: .None, ended: .None }) }
+    assert ["${c.name[41..c.name.len()].clone()} ${c.confirmed}" for c in Past.of(r).calls] == ["migrate.2 true", "upload.2 false", "rollback.2 false"]
+    // Each part of when and where counts for itself.
+    r.set_issue(.Upload, Issue { count: 3, at: Moment { ms: 5 }, on: .Some("here"), until: .Some(Moment { ms: 6 }), ended: .Some(Moment { ms: 7 }), evidence: "{}" })
+    assert r.last_call(.Upload) is .Some(c) && c.count == 3 && c.made.at.ms == 5 && c.made.on == .Some("here") && c.made.until == .Some(Moment { ms: 6 }) && c.made.ended == .Some(Moment { ms: 7 })
+    // A bare count is as old as the last save, also after the next one.
+    r.updated_at = Moment { ms: 40 }
+    r.context.do_issued = .Some(Issues { rollback: .Some(.Count { count: 2 }) })
+    r.touch(Moment { ms: 90 })
+    assert r.updated_at.ms == 90 && r.last_call(.Rollback) is .Some(c) && c.count == 2 && c.made.at.ms == 40
+}
+
+test "an old record that is put into the journal later does not own the route" {
+    let h = History {}.add(.Ours, 1).add(.Ours, 1)
+    for how in [Origin.Of.Restored, .ByHand] { assert last_of(h.add(how, 5).file, h.add(how, 5).began) is .Unclear }
+    // The next release settles it, and the stranger is then an earlier one.
+    let after = h.add(.Restored, 5).add(.Ours, 0)
+    assert last_of(after.file, after.began) is .Release { id } && after.truth == .Some(id)
+    assert after.file is .Some(w) && w.strangers.is_empty() && w.order.len() == 4
+}
+
+test "the order is kept under any route's name, holds the route, and forgets records that have gone" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all("/journal")?
+        let j = Journal { dir: "/journal", github: false }
+        for route in ["acme/web:production", "../../etc/passwd", "a b\nc", "é", std.text.repeat("x", 5000)] {
+            note(j.writers_path(route), std.json.encode(Writers { route: route.clone(), order: ["rel_1"] }))?
+            assert j.writers(route)? is .Some(w) && w.order == ["rel_1"] && j.writers("$route.")? is .None
+        }
+        for entry in std.sys.Fs.list("/journal")? { assert entry.name.len() == 45 && entry.name.starts_with("writers-") }
+        // One that holds another route, or cannot be read, stops the command instead of being passed over.
+        for bad in [std.json.encode(Writers { route: "another", order: [] }), "{", ""] {
+            note(j.writers_path("r"), bad)?
+            let told = ""
+            let _ = j.writers("r") catch { Unreadable { path } => { told = path; .None }, _ => ? }
+            assert told == j.writers_path("r")
+        }
+    }
+    assert with_last(.Some(Writers { route: "r", order: ["gone", "here"] }), "r", [Began { id: "here", at: .None, seq: .None }], "new").order == ["here", "new"]
+}
+
+/// What this program allocates while it reads a route of 50 releases whose steps answered with `letters`.
+priv fn kept_of(letters: u64) -> (u64, u64) fails { std.sys.IoError, Unreadable } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/j")?
+        for n in 10..60 {
+            let r = a_record("rel_00000000-0000-4000-8000-0000000000$n")
+            for step in [WritingStep.Migrate, .Upload, .Rollback] { r.set_issue(step, Issue { count: 1, at: Moment { ms: 5 }, on: .Some("boot/space"), until: .None, ended: .None, evidence: "{\"data\":\"${std.text.repeat("x", letters)}\"}" }) }
+            std.sys.write_text("/j/${r.id}.json", std.json.encode(r))?
+        }
+        let route = Journal { dir: "/j", github: true }.route(a_record("rel_00000000-0000-4000-8000-000000000001").route)?
+        let from = (std.perf.heap_allocs(), std.perf.heap_bytes())
+        // A copy of all that is kept in mind shows how much that is.
+        let copy = [p.clone() for p in route]
+        let to = (std.perf.heap_allocs(), std.perf.heap_bytes())
+        if copy.len() != 50 || copy[0].calls.len() != 3 { return (0, 0) }
+        (to.0 - from.0, to.1 - from.1)
+    }
+}
+
+test "what is kept in mind of a route does not grow with what its steps once answered" {
+    let short = kept_of(8)?
+    dbg("50 releases, 150 calls: ${short.0} allocations, ${short.1} bytes")
+    assert kept_of(20_000)? == short && short.1 > 0
+}

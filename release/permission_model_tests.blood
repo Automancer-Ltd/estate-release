@@ -1,0 +1,235 @@
+/// When a release may write, said once more and without the product's code.
+///
+/// The model knows only a world that changes, a program that dies, and what each has seen. The
+/// product's own [[permit.place_of]], [[permit.Checked]], [[permit.Seen]], [[permit.Permit]] and
+/// [[Site.is_fresh]] are then taken through every step of it. They have to do each step that it
+/// allows, end where it ends, and refuse every step that it forbids.
+namespace release
+
+/// The plan as it is now. The rehearsal saw the first.
+@derive(Copy, Eq, Hash, Show)
+enum PlanNow { Same, OtherHash, OtherChange, OtherSchema, Unapproved }
+
+/// How far the writes are, by what is on the disk.
+@derive(Copy, Eq, Hash, Show)
+enum Written { Nothing, MigrateSent, Migrated, UploadSent, Uploaded, BackSent }
+
+@derive(Copy, Eq, Hash, Show)
+struct Scene {
+    plan: PlanNow = .Same
+    live: u8 = 0
+    system: u8 = 0
+    up: bool = false
+    /// Where the rehearsal that is on the disk was made.
+    rehearsed: Option<u8> = .None
+    /// What the running program has read since it started.
+    checked: bool = false
+    seen: Option<u8> = .None
+    written: Written = .Nothing
+    /// The way back that is on the disk with the first write.
+    point: Option<u8> = .None
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum Happening {
+    PlanBecomes { plan: PlanNow }
+    SomebodyDeploys
+    MovesElsewhere
+    Starts
+    Dies
+    Rehearses
+    ReadsPlan
+    ReadsLive
+    Migrates
+    Uploads
+    /// `check` says that the last write is there.
+    Confirms
+    GoesBack
+}
+
+@derive(Copy)
+struct Promise {}
+
+impl verify.Model<Scene, Happening> for Promise {
+    fn init(_m: Self, mut out: Vec<Scene>) { out.push(Scene {}) }
+
+    fn actions(_m: Self, _s: Scene, mut out: Vec<Happening>) {
+        for plan in [PlanNow.Same, .OtherHash, .OtherChange, .OtherSchema, .Unapproved] { out.push(.PlanBecomes(plan)) }
+        for h in [Happening.SomebodyDeploys, .MovesElsewhere, .Starts, .Dies, .Rehearses, .ReadsPlan, .ReadsLive, .Migrates, .Uploads, .Confirms, .GoesBack] { out.push(h) }
+    }
+
+    fn step(_m: Self, s: Scene, h: Happening) -> Option<Scene> {
+        let fresh = s.up && s.written is .Nothing && s.seen is .Some(_) && s.rehearsed == .Some(s.system)
+        match h {
+            .PlanBecomes { plan } => if s.plan == plan { .None } else { .Some(Scene { plan, ..s }) },
+            .SomebodyDeploys => .Some(Scene { live: 1 - s.live, ..s }),
+            .MovesElsewhere => if s.up { .None } else { .Some(Scene { system: 1 - s.system, ..s }) },
+            .Starts => if s.up { .None } else { .Some(Scene { up: true, ..s }) },
+            // Whatever it had read dies with it.
+            .Dies => if s.up { .Some(Scene { up: false, checked: false, seen: .None, ..s }) } else { .None },
+            .Rehearses => if s.up && s.written is .Nothing { .Some(Scene { rehearsed: .Some(s.system), ..s }) } else { .None },
+            .ReadsPlan => if s.up && s.written is .Nothing && s.plan is .Same { .Some(Scene { checked: true, ..s }) } else { .None },
+            .ReadsLive => if s.up && s.written is .Nothing && s.checked { .Some(Scene { seen: .Some(s.live), ..s }) } else { .None },
+            // The approval is read at the very moment of the write.
+            .Migrates => if fresh && s.plan is .Same { .Some(Scene { written: .MigrateSent, point: s.seen, ..s }) } else if s.up && s.written is .MigrateSent { .Some(s) } else { .None },
+            .Uploads => if s.up && s.written is .Migrated { .Some(Scene { written: .UploadSent, ..s }) } else if s.up && s.written is .UploadSent { .Some(s) } else { .None },
+            .Confirms => match s.written {
+                .MigrateSent if s.up => .Some(Scene { written: .Migrated, ..s }),
+                .UploadSent if s.up => .Some(Scene { written: .Uploaded, ..s }),
+                _ => .None,
+            },
+            .GoesBack => if s.up && s.written is .Migrated | .UploadSent | .Uploaded | .BackSent { .Some(Scene { written: .BackSent, ..s }) } else { .None },
+        }
+    }
+
+    fn check(_m: Self, _s: Scene, mut _broken: Vec<verify.FailureId>) {}
+}
+
+impl verify.Named<Happening> for Promise { fn action_name(_m: Self, h: Happening) -> str { "$h" } }
+
+fn PlanNow.as_plan(p: PlanNow) -> Plan {
+    Plan { hash: if p is .OtherHash { "other" } else { "same" }, change: if p is .Unapproved { .NeedsApproval } else if p is .OtherChange { .NoOp } else { .Update }, schema: if p is .OtherSchema { .Breaking } else { .Additive } }
+}
+
+/// The product, with the world that the model gives it.
+struct Product {
+    world: Scene
+    record: Record
+    checked: Option<permit.Checked> = .None
+    seen: Option<permit.Seen> = .None
+}
+
+/// A machine with nothing else on it, where an address is always free.
+layer keep.Keep.Alone: keep.Keep {
+    fn here() -> str { "boot/space" }
+    fn adopt_orphans() -> bool { true }
+    fn share(_fd: i32, _with_children: bool) {}
+    fn survivors(_call: str, _lock: str) -> Vec<u32> fails { keep.Unseen } { [] }
+    fn end_all(_call: str, _lock: str) -> keep.Cleared { .All }
+    fn node_lock(_key: str) -> Option<std.os.Fd> { .Some(std.os.from_raw(1000)) }
+    fn become(_path: str, _args: Vec<str>, _env: Vec<str>) {}
+}
+
+bundle Bench = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Stdio.Null, keep.Keep.Alone }
+
+/// As [[here_of]] writes it, with the same steps everywhere.
+fn place_named(system: u8) -> str { "system $system:1:2:3:4:5:6:7" }
+
+fn live_now(n: u8) -> Live {
+    let services: Map<str, Service> = Map.new()
+    services.insert("web", Service { commit: commit_named(n.to_u64() + 5), deployment: "$n", activated_at: "2026-01-01T00:00:00Z" })
+    Live { services }
+}
+
+fn rehearsed_release() -> Record {
+    let r = a_record("rel_00000000-0000-4000-8000-00000000000c")
+    r.state = .Admitted
+    r.context.rollback_point = .None
+    r.context.migrate = .None
+    r
+}
+
+fn Product.site(x: Product) -> Site fails { NotFound } {
+    let deploy = Deploy.parse(DEPLOY)
+    if deploy is .Some(Deploy { release: .Some(config), .. }) {
+        return Site { config: config.clone(), journal: Journal { dir: "/journal", github: false }, checkout: FOLDER, environment: StepEnvironment { entries: [], hidden: [] }, here: place_named(x.world.system), next: "" }
+    }
+    fail NotFound {}
+}
+
+/// Whether the product would let the program save an intent for `step` now. If so, it is saved.
+fn Product.write(mut x: Product, step: WritingStep) -> bool {
+    provide { Bench } {
+        let done: Option<bool> = try {
+            let site = x.site()?
+            std.sys.Fs.make_dir_all("/journal")?
+            let r = x.record.clone()
+            let phase: Phase = match step { .Migrate => .Migrating, .Upload => .Uploading, .Rollback => .RollingBack }
+            // A release comes to a phase by the product's own moves, or is already there.
+            if r.state != .Doing(phase) {
+                if step is .Rollback { r.begin(phase, Moment { ms: 0 }) } else if permit.place_of(r)? is .Unwritten { r.state = .Doing(phase) } else if !r.advance(Moment { ms: 0 }) || r.state != .Doing(phase) { return false }
+            }
+            r.seq = 0
+            note("/journal/${r.id}.json", std.json.encode(r))?
+            let route = permit.Route.take(site.journal, ROUTE)? ?? return false
+            defer permit.Route.release(move route)
+            let going = match step { .Migrate => permit.Right.continued(route, r, .Migrate)?, .Upload => permit.Right.continued(route, r, .Upload)?, .Rollback => permit.Right.back(route, r)? }
+            let rehearsed = true
+            let tried: Vec<Step> = []
+            for row in PROBES { if !site.is_fresh(r, row.1, tried, .Some(Moment.now())) { rehearsed = false } }
+            let first: Option<permit.Right> = if rehearsed && x.seen is .Some(now) && step is .Migrate { .Some(permit.Right.first(route, now, .Migrate)) } else { .None }
+            let p = match going ?? first ?? return false { .Going { permit: old } => old, .First { proposal } => proposal.approved(permit.Checked.of(r, x.world.plan.as_plan())?) }
+            let count = if r.issue(step) is .Some(i) { i.count + 1 } else { 1 }
+            let intent = p.intend(route, site.journal, mut r, permit.Call { count, limit_ms: 1000, checkout: FOLDER, program: "p", digest: "", input: "", hidden: [] })?
+            let order = permit.Intent.spend(move intent)
+            // What is on the disk is what counts from here on.
+            x.record = site.journal.read(r.id)? ?? return false
+            order.is_intended()
+        }
+        done ?? false
+    }
+}
+
+impl verify.Sut<Scene, Happening> for Product {
+    fn reset(mut x: Self) { x = Product { world: Scene {}, record: rehearsed_release() } }
+
+    fn apply(mut x: Self, h: Happening) fails { verify.Refused } {
+        let no = verify.Refused {}
+        let place = permit.place_of(x.record) catch { permit.Inconsistent { .. } => fail no }
+        let nothing = place is .Unwritten
+        match h {
+            .PlanBecomes { plan } => { if x.world.plan == plan { fail no }; x.world.plan = plan },
+            .SomebodyDeploys => x.world.live = 1 - x.world.live,
+            .MovesElsewhere => { if x.world.up { fail no }; x.world.system = 1 - x.world.system },
+            .Starts => { if x.world.up { fail no }; x.world.up = true },
+            .Dies => { if !x.world.up { fail no }; x.world.up = false; x.checked = .None; x.seen = .None },
+            _ if !x.world.up => fail no,
+            .Rehearses => {
+                if !nothing { fail no }
+                let p: Option<Probe> = .Some(Probe { duration_ms: 1, checked_at: .Some(Moment { ms: 0 }), outcome: .Done })
+                x.record.context.rehearsal_probes = .Some(Probes { migrate: p, upload: p, rollback: p, verify: p })
+                x.record.context.rehearsed_on = .Some(place_named(x.world.system))
+            },
+            .ReadsPlan => {
+                if !nothing { fail no }
+                x.checked = .Some(permit.Checked.of(x.record, x.world.plan.as_plan()) catch { _ => fail no })
+            },
+            .ReadsLive => {
+                if !nothing { fail no }
+                let .Some(c) = x.checked.clone() else { fail no }
+                x.seen = .Some(permit.Seen.of(x.record, c, live_now(x.world.live), 0) catch { _ => fail no })
+            },
+            .Migrates => if !x.write(.Migrate) { fail no },
+            .Uploads => if !x.write(.Upload) { fail no },
+            .Confirms => {
+                let .Doing { phase } = x.record.state else { fail no }
+                if phase is .Migrating { x.record.context.migrate = .Some(Migrations { migrations: [] }) } else if phase is .Uploading { x.record.context.upload = .Some(Deployments { deployments: Map.new() }) } else { fail no }
+                x.record.complete(phase, Moment { ms: 0 })
+            },
+            .GoesBack => if x.record.entry(place, .Rollback) is .None && x.record.state != .Doing(.RollingBack) || !x.write(.Rollback) { fail no },
+        }
+    }
+
+    fn observe(x: Self) -> Scene {
+        let r = x.record
+        let point: Option<u8> = if r.context.rollback_point is .Some(p) && r.has_issued_any() && p.services.lookup("web") is .Some(w) { .Some(if w.deployment == "0" { 0 } else { 1 }) } else { .None }
+        Scene {
+            checked: x.checked is .Some(_), point
+            rehearsed: if r.context.rehearsed_on is .Some(on) { .Some(if on == place_named(0) { 0 } else { 1 }) } else { .None }
+            seen: if x.seen is .Some(f) { if f.point().services.lookup("web") is .Some(w) { .Some(if w.deployment == "0" { 0 } else { 1 }) } else { .None } } else { .None }
+            written: if r.has_issued(.Rollback) { .BackSent } else if r.context.upload is .Some(_) { .Uploaded } else if r.has_issued(.Upload) { .UploadSent } else if r.context.migrate is .Some(_) { .Migrated } else if r.has_issued(.Migrate) { .MigrateSent } else { .Nothing }
+            ..x.world
+        }
+    }
+}
+
+test "the product permits exactly the writes that the promise permits, in any order of events" {
+    let spec = verify.spec<Promise, Scene, Happening>(Promise {})
+    let all = spec.try_explore(.{ name: "permission", deadlock: false })
+    all.verdict.assert_proved()
+    if all.verdict is .Proved { stats: .Graph { states, edges, depth, .. } } { dbg("$states states, $edges moves, depth $depth") }
+    let real = Product { world: Scene {}, record: rehearsed_release() }
+    let same = spec.try_conform(all.space, mut real, .{ name: "permission" })
+    if same is .Violated { id, witness: .Trace { steps, .. }, .. } { dbg("${id.kind}: ${std.text.join(["$s" for s in steps], " > ")}") }
+    same.assert_proved()
+}

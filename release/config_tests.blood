@@ -1,0 +1,130 @@
+/// `deploy.json`: every key, each limit from both sides, and every refusal.
+namespace release
+
+/// Every key there is, each number at its lowest.
+priv const LOWEST: str = "{\"project\":\"acme/web\",\"environment\":\"test\",\"release\":{\"machine\":\"v1\",\"route\":\"r\",\"runs_in\":\"fleet\",\"verify_minutes\":1,\"rehearsal_max_age_seconds\":0,\"notify\":\"n\",\"detach\":\"h\",\"step_timeout_seconds\":1,\"step_wait_seconds\":{\"migrate\":1,\"upload\":1,\"promoting\":1,\"rollback\":1},\"write_settle_ms\":1,\"write_attempt_limit\":1,\"retry_delay_ms\":10,\"pass_env\":[\"A1_b\"],\"pass_env_prefixes\":[\"P_\"],\"steps\":{\"identify\":\"a\",\"plan\":\"b\",\"migrate\":\"c\",\"upload\":\"d\",\"read_live\":\"e\",\"verify\":\"f\",\"rollback\":\"g\"}}}"
+
+/// Whether the same file is taken with one part of it changed.
+priv fn taken(part: str, instead: str) -> bool needs { std.test.Asserts } {
+    assert std.text.count(LOWEST, part) == 1
+    Deploy.parse(LOWEST.replace(part, instead)) is .Some(_)
+}
+
+test "each number is taken at both its limits, and refused just outside them" {
+    assert Deploy.parse(LOWEST) is .Some(_)
+    for n in [("verify_minutes", "1", "30"), ("step_timeout_seconds", "1", "600"), ("migrate", "1", "600"), ("upload", "1", "600"), ("promoting", "1", "600"), ("rollback", "1", "600"), ("write_settle_ms", "1", "600000"), ("retry_delay_ms", "10", "5000")] {
+        let part = "\"${n.0}\":${n.1}"
+        assert taken(part, "\"${n.0}\":${n.2}")
+        assert !taken(part, "\"${n.0}\":${(std.num.parse_u64(n.1) ?? 0) - 1}")
+        assert !taken(part, "\"${n.0}\":${(std.num.parse_u64(n.2) ?? 0) + 1}")
+        assert !taken(part, "\"${n.0}\":-1") && !taken(part, "\"${n.0}\":1.5") && !taken(part, "\"${n.0}\":\"5\"")
+    }
+    assert !taken("\"write_attempt_limit\":1", "\"write_attempt_limit\":0") && taken("\"write_attempt_limit\":1", "\"write_attempt_limit\":1000")
+}
+
+test "a whole number may be written with a point or a power, and none is too large to be refused" {
+    for key in ["verify_minutes", "rehearsal_max_age_seconds", "step_timeout_seconds", "migrate", "upload", "promoting", "rollback", "write_settle_ms", "write_attempt_limit", "retry_delay_ms"] {
+        let part = "\"$key\":${if key == "retry_delay_ms" { "10" } else if key == "rehearsal_max_age_seconds" { "0" } else { "1" }}"
+        for good in ["10", "10.0", "1e1", "1.0E+1", "100e-1"] { assert "$key $good ${taken(part, "\"$key\":$good")}" == "$key $good true" }
+        for bad in ["10.5", "-10", "-10.0", "1e-1", "1e400", "-1e400", "1e99999999999", "99999999999999999999", "18446744073709551616", "18446744073709551615", "9223372036854775808", "9007199254740992", "null", "\"10\"", "true", "[10]", "{}", "010", "+10", "10."] {
+            assert "$key $bad ${taken(part, "\"$key\":$bad")}" == "$key $bad false"
+        }
+        // What has no limit of its own.
+        assert taken(part, "\"$key\":9007199254740991") == (key == "rehearsal_max_age_seconds" || key == "write_attempt_limit")
+        assert taken(part, "\"$key\":-0") == (key == "rehearsal_max_age_seconds")
+    }
+}
+
+test "every program is inside the checkout, and only the optional ones may be missing" {
+    for key in [("identify", "a"), ("plan", "b"), ("migrate", "c"), ("upload", "d"), ("read_live", "e"), ("verify", "f"), ("rollback", "g"), ("notify", "n"), ("detach", "h")] {
+        let part = "\"${key.0}\":\"${key.1}\""
+        for bad in ["", "/bin/true", "../x", "a/../b", "a/..", "a\\u0000b", "a\\nb", "a\\rb"] { assert !taken(part, "\"${key.0}\":\"$bad\"") }
+        for good in ["x", "./x", "a/b", "a..b", "..a/b", "with space"] { assert taken(part, "\"${key.0}\":\"$good\"") }
+        assert taken(part, "\"other\":1") == (key.0 == "migrate" || key.0 == "notify" || key.0 == "detach")
+    }
+}
+
+test "names of variables, projects, routes and versions are held to their form" {
+    for list in [("pass_env", "A1_b"), ("pass_env_prefixes", "P_")] {
+        let part = "\"${list.0}\":[\"${list.1}\"]"
+        for bad in ["", "1A", "A-B", "A=B", "A B", "\\u00e9"] { assert !taken(part, "\"${list.0}\":[\"GOOD\",\"$bad\"]") }
+        for good in ["_", "a", "Z9_"] { assert taken(part, "\"${list.0}\":[\"$good\"]") }
+        assert taken(part, "\"${list.0}\":[]")
+    }
+    for bad in ["web", "/web", "acme/", "acme/web/x", "acme//web", "acme web/x", "acme/w\\u00e9b", ""] { assert !taken("\"acme/web\"", "\"$bad\"") }
+    for good in ["a/b", "A.b-c_1/2.d-e_F"] { assert taken("\"acme/web\"", "\"$good\"") }
+    assert !taken("\"machine\":\"v1\"", "\"machine\":\"\"") && !taken("\"route\":\"r\"", "\"route\":\"\"") && !taken("\"environment\":\"test\"", "\"environment\":\"\"")
+    assert !taken("\"fleet\"", "\"moon\"") && taken("\"fleet\"", "\"github-actions\"")
+}
+
+test "what is left out has the value that the README gives" {
+    let d = Deploy.parse("{\"release\":{\"machine\":\"v1\",\"route\":\"r\",\"runs_in\":\"fleet\",\"verify_minutes\":5,\"steps\":{\"identify\":\"a\",\"plan\":\"b\",\"upload\":\"d\",\"read_live\":\"e\",\"verify\":\"f\",\"rollback\":\"g\"}}}")
+    let .Some(Deploy { release: .Some(c), .. }) = d else { assert false; return }
+    let w = c.waits()
+    assert [w.migrate, w.upload, w.promoting, w.rollback] == [120, 300, 300, 120]
+    assert [c.rehearsal_max_age_seconds, c.step_timeout_seconds, c.write_settle_ms, c.write_attempt_limit, c.retry_delay_ms] == [900, 120, 20_000, 3, 1000]
+    // A keeper gets five seconds to clear up before a later release steps in.
+    assert c.patience().settle == 20_000 && c.patience().grace == 5000 && c.pass_env.is_empty() && c.pass_env_prefixes.is_empty()
+    // A block that names one wait keeps the others.
+    let some = Deploy.parse(LOWEST.replace("{\"migrate\":1,\"upload\":1,\"promoting\":1,\"rollback\":1}", "{\"upload\":7}"))
+    assert some is .Some(Deploy { release: .Some(o), .. }) && [o.waits().migrate, o.waits().upload, o.waits().promoting, o.waits().rollback] == [120, 7, 300, 120]
+}
+
+/// The block between `"release":` and the end.
+priv fn block() -> str { LOWEST[(std.text.find(LOWEST, "\"release\":") ?? 0) + 10..LOWEST.len() - 1].clone() }
+
+priv fn choice(d: Option<Deploy>, name: Option<str>) -> str {
+    let .Some(deploy) = d else { return "not taken" }
+    let c = deploy.choose("ship", name) catch { Refusal { reason, next } => return "$reason: $next" }
+    c.env.clone()
+}
+
+test "a command chooses one environment, or is told which there are" {
+    let bad = block().replace("\"verify_minutes\":1", "\"verify_minutes\":0")
+    for text in ["{}", "{\"project\":\"a/b\"}", "{\"environments\":{}}", "{\"environments\":{\"a\":${block()},\"b\":$bad}}", "{\"release\":$bad,\"environments\":{\"a\":${block()}}}", "{\"release\":${block()},\"environments\":{}}"] { assert Deploy.parse(text) is .None }
+
+    let many = Deploy.parse("{\"environments\":{\"staging\":${block()},\"live one\":${block()},\"it's\":${block()}}}")
+    let all = "Choose an environment: release ship --env 'it'\\''s' or release ship --env 'live one' or release ship --env staging"
+    assert choice(many, .None) == "environment-required: $all"
+    assert choice(many, .Some("other")) == "unknown-environment: $all"
+    assert choice(many, .Some("live one")) == "live one"
+
+    assert choice(Deploy.parse(LOWEST), .None) == "test" && choice(Deploy.parse(LOWEST), .Some("test")) == "test"
+    assert choice(Deploy.parse(LOWEST), .Some("other")) == "unknown-environment: release ship --env test"
+    assert choice(Deploy.parse("{\"release\":${block()}}"), .None) == "production"
+}
+
+test "a word is quoted for the shell only when it must be" {
+    for w in [("a.b-c_1", "a.b-c_1"), ("", "''"), ("a b", "'a b'"), ("a;b", "'a;b'"), ("it's", "'it'\\''s'"), ("a/b", "'a/b'")] { assert shell_word(w.0) == w.1 }
+}
+
+test "the last of a repeated key wins, as it always has" {
+    let d = Deploy.parse(LOWEST.replace("\"verify_minutes\":1", "\"verify_minutes\":9,\"verify_minutes\":2").replace("\"plan\":\"b\"", "\"plan\":\"b\",\"plan\":\"g\""))
+    assert d is .Some(deploy) && deploy.release is .Some(c) && c.verify_minutes == 2 && c.steps.plan == "g"
+    assert read_json<Vec<StepWaits>>("[{\"upload\":1,\"upload\":2}]") is .Some(list) && list[0].upload == 2
+}
+
+test "the README names the limits that the program keeps to" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("README.md")?.replace("\n", " ")
+        let d = Deploy.parse("{\"project\":\"a/b\",\"release\":{\"machine\":\"v1\",\"route\":\"a:b\",\"runs_in\":\"fleet\",\"verify_minutes\":1,\"steps\":{\"identify\":\"i\",\"plan\":\"p\",\"upload\":\"u\",\"read_live\":\"r\",\"verify\":\"v\",\"rollback\":\"b\"}}}") ?? fail NotFound {}
+        let c = d.release ?? fail NotFound {}
+        let w = c.waits()
+        assert w.upload == w.promoting && w.migrate == w.rollback
+        for line in [
+            "a journal of up to ${MOST_BYTES / 1_000_000} MB packed, ${MOST_UNPACKED / 1_000_000_000} GB unpacked and ${MOST_FILES / 1000},000 files", "defaults to ${c.step_timeout_seconds} seconds per non-verification", "default to ${w.upload} seconds each"
+            "Migration and rollback default to ${w.migrate} seconds each", "`retry_delay_ms` (default ${c.retry_delay_ms / 1000},000 ms", "`write_settle_ms` defaults to ${c.write_settle_ms / 1000},000 ms", "`rehearsal_max_age_seconds` defaults to ${c.rehearsal_max_age_seconds}"
+            "Going over ${LIVE_CEILING_MS / 1000} seconds sets `overCeiling`", "at least ${SHORTEST} characters", "nested deeper than ${said.DEEPEST} levels", "stdout limit is ${MOST_OUTPUT / 1024} KiB", "caps at ${LONGEST_PAUSE_NS / 1_000_000_000} seconds"
+        ] { assert "$line: ${text.contains(line)}" == "$line: true" }
+        assert [MOST_BYTES % 1_000_000, MOST_UNPACKED % 1_000_000_000, MOST_FILES % 1000, LIVE_CEILING_MS % 1000, c.retry_delay_ms % 1000, c.write_settle_ms % 1000] == [0, 0, 0, 0, 0, 0]
+    }
+}
+
+test "a setting that nobody reads is named, and every one that somebody reads is not" {
+    let known = "\"machine\":\"v1\",\"route\":\"a:b\",\"runs_in\":\"fleet\",\"verify_minutes\":1,\"rehearsal_max_age_seconds\":9,\"notify\":\"n\",\"detach\":\"d\",\"step_timeout_seconds\":9,\"step_wait_seconds\":{\"migrate\":9,\"upload\":9,\"promoting\":9,\"rollback\":9},\"write_settle_ms\":9,\"write_attempt_limit\":9,\"retry_delay_ms\":90,\"pass_env\":[\"A\"],\"pass_env_prefixes\":[\"B\"],\"steps\":{\"identify\":\"i\",\"plan\":\"p\",\"migrate\":\"m\",\"upload\":\"u\",\"read_live\":\"r\",\"verify\":\"v\",\"rollback\":\"b\"}"
+    let whole = "{\"project\":\"a/b\",\"release\":{$known}}"
+    assert Deploy.parse(whole) is .Some(_) && unknown_settings(whole).is_empty()
+    assert unknown_settings(whole.replace("pass_env\"", "pass_envs\"").replace("\"upload\":9", "\"uplaod\":9").replace("\"verify\":\"v\"", "\"verify\":\"v\",\"check\":\"c\"")) == ["release.step_wait_seconds.uplaod", "release.pass_envs", "release.steps.check"]
+    assert unknown_settings("{\"mine\":1,\"environments\":{\"live one\":{$known,\"_note\":\"x\"}}}") == ["environments.live one._note"]
+    for odd in ["", "[]", "{\"release\":[]}", "{\"release\":{\"steps\":1}}"] { assert unknown_settings(odd).is_empty() }
+}

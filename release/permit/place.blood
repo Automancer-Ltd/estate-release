@@ -1,0 +1,87 @@
+/// How far a saved release is with writing, and what that place must be known by.
+///
+/// A record never permits a write. It only says where a release stopped, and [[place_of]] believes
+/// it only as far as it holds the evidence for that.
+namespace release.permit
+
+/// What a write rests on: what is deployed, the plan it was checked against, and the way back.
+/// Only a check made in this command, or a record that has written on it, can give one.
+pub struct Basis { priv artifact: release.Artifact, priv plan: release.Plan, priv point: release.Live }
+
+pub fn Basis.point(b: Basis) -> release.Live { b.point.clone() }
+
+pub enum Place {
+    /// None of its writes can have begun, whatever its state is called.
+    Unwritten
+    Migrating { basis: Basis }
+    Uploading { basis: Basis }
+    Promoting { basis: Basis }
+    /// Live, and whatever its verification said.
+    Serving { basis: Basis }
+    Returning { basis: Basis }
+    Returned
+}
+
+/// A record that says it is somewhere, without what every version saves on the way there.
+pub struct Inconsistent { pub why: str }
+
+/// The places in the order that a release passes them.
+@derive(Copy, Eq, Ord)
+priv enum Stage { Preparing, Migrating, Uploading, Promoting, Serving, Returning, Returned }
+
+priv fn stage_of_phase(p: release.Phase) -> Stage {
+    match p {
+        .Migrating => .Migrating, .Uploading => .Uploading, .Promoting => .Promoting, .Verifying => .Serving, .RollingBack => .Returning,
+        _ => .Preparing,
+    }
+}
+
+priv fn stage_of(r: release.Record) -> Stage fails { Inconsistent } {
+    // The Node version rehearses again on its way to a rollback. Going on must not deploy instead.
+    if r.context.preflight_rollback == .Some(true) { return .Returning }
+    match r.state {
+        .Candidate | .Rehearsed | .Admitted | .Prepared => .Preparing,
+        .Migrated => .Uploading,
+        .Uploaded => .Promoting,
+        // Held without being live: a rollback found somebody else's version where this release had been.
+        .Held if r.has_issued(.Rollback) || r.context.live is .None => .Returning,
+        .Live | .Verified | .Held => .Serving,
+        .RollbackFailed => .Returning,
+        .RolledBack => .Returned,
+        .Doing { phase } | .Crashed { phase } => stage_of_phase(phase),
+        .Failed | .Refused => match r.context.failure { .Some(f) => stage_of_phase(f.at), .None => fail Inconsistent { why: "no phase that it stopped at" } },
+    }
+}
+
+priv fn basis_of(r: release.Record) -> Basis fails { Inconsistent } {
+    let c = r.context
+    let artifact = c.artifact.clone() ?? fail Inconsistent { why: "no artifact" }
+    let plan = c.plan.clone() ?? fail Inconsistent { why: "no plan" }
+    let point = c.rollback_point.clone() ?? fail Inconsistent { why: "no rollback point" }
+    if artifact.commit != r.commit { fail Inconsistent { why: "the artifact of another commit" } }
+    Basis { artifact, plan, point }
+}
+
+/// Where a release really is. Every state that a version since v0.3.0 can save has a place.
+pub fn place_of(r: release.Record) -> Place fails { Inconsistent } {
+    let stage = stage_of(r)?
+    let c = r.context
+    let migrating = r.has_issued(.Migrate)
+    let uploading = r.has_issued(.Upload)
+    let returning = r.has_issued(.Rollback)
+    if stage < .Returning && returning { fail Inconsistent { why: "a rollback that was saved too early" } }
+    if stage < .Uploading && uploading { fail Inconsistent { why: "an upload that was saved too early" } }
+    if stage is .Preparing && migrating { fail Inconsistent { why: "a migration that was saved too early" } }
+    // The name of the state may be ahead: what counts is whether a write was ever saved.
+    if stage < .Promoting && !migrating && !uploading { return .Unwritten }
+    let basis = basis_of(r)?
+    if stage is .Migrating { return .Migrating { basis } }
+    if stage is .Returning { return .Returning { basis } }
+    if stage is .Returned { return .Returned }
+    if c.migrate is .None { fail Inconsistent { why: "no result of the migration" } }
+    if stage is .Uploading { return .Uploading { basis } }
+    if c.upload is .None { fail Inconsistent { why: "no deployments" } }
+    if stage is .Promoting { return .Promoting { basis } }
+    if c.live is .None { fail Inconsistent { why: "nothing that was seen live" } }
+    .Serving { basis }
+}

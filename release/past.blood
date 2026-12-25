@@ -1,0 +1,80 @@
+/// What a command keeps in mind of the releases on a route. A journal can hold thousands, so each is
+/// read whole, and refused if it is damaged, but only this much of it stays in memory.
+namespace release
+
+/// One release of a route. Whoever needs more reads its record.
+pub struct Past {
+    pub id: str
+    pub commit: str
+    pub env: str
+    pub created_at: Moment
+    /// When and as which it began to write, if it did.
+    pub began: Option<Began>
+    /// The writes that it issued.
+    pub calls: Vec<Earlier>
+}
+
+/// When and where a call was made. That decides what may have become of it, and what it was answered does
+/// not, so the answer stays on the disk.
+pub struct Made {
+    pub at: Moment
+    pub on: Option<str>
+    pub until: Option<Moment>
+    pub ended: Option<Moment>
+    /// v1.3.8 or later made it and its `check` has confirmed it. Those versions go on from a write only when
+    /// nothing of it is left, so then it has ended, although the record does not say when.
+    pub vouched: bool = false
+}
+
+/// A call on this route that may still matter.
+pub struct Earlier { pub name: str, pub step: WritingStep, pub count: u64, pub made: Made, pub confirmed: bool }
+
+pub fn Past.of(r: Record) -> Past {
+    let began: Option<Began> = if r.began() { .Some(Began.of(r)) } else { .None }
+    Past { id: r.id.clone(), commit: r.commit.clone(), env: r.env.clone(), created_at: r.created_at, began, calls: r.calls() }
+}
+
+/// The last write that each step issued.
+pub fn Record.calls(r: Record) -> Vec<Earlier> {
+    let calls: Vec<Earlier> = []
+    for step in [WritingStep.Migrate, .Upload, .Rollback] {
+        if move r.last_call(step) is .Some(call) { calls.push(call) }
+    }
+    calls
+}
+
+/// The last write that this step issued. A bare count is taken to have been made when the record was last
+/// saved.
+pub fn Record.last_call(r: Record, step: WritingStep) -> Option<Earlier> {
+    let .Some(issues) = r.context.do_issued else { return .None }
+    let saved = issues.of(step)
+    let (count, made): (u64, Made) = match saved {
+        .None => return .None,
+        .Some(.Count { count }) => (count, Made { at: r.updated_at, on: .None, until: .None, ended: .None }),
+        .Some(.Issue { issue }) => (issue.count, Made { at: issue.at, on: issue.on.clone(), until: issue.until, ended: issue.ended }),
+    }
+    let confirmed = r.confirmed(step)
+    made.vouched = confirmed && made.until is .None && r.waits_for_descendants()
+    .Some(Earlier { name: call_name(r.id, step, count), step, count, made, confirmed })
+}
+
+/// Whether the version that began this release goes on from a write only when nothing of it is left.
+priv fn Record.waits_for_descendants(r: Record) -> bool {
+    let numbers = [std.num.parse_u64(n) ?? 0 for n in r.machine_version.split(".")]
+    numbers.len() == 3 && (numbers[0], numbers[1], numbers[2]) >= (1, 3, 8)
+}
+
+/// Every release of a route, the newest first.
+pub fn Journal.route(j: Journal, route: str) -> Vec<Past> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    let found: Vec<Past> = []
+    let entries = std.sys.Fs.list(j.dir) catch { std.sys.IoError { kind: .NotFound, .. } => return found, e => fail e }
+    for entry in entries {
+        // Whatever has the name of a record counts as one, also a link or what cannot be read.
+        if !entry.name.ends_with(".json") { continue }
+        let id = entry.name[0..entry.name.len() - 5].clone()
+        if !is_release_id(id) { continue }
+        if j.read(id)? is .Some(r) && r.route == route { found.push(Past.of(r)) }
+    }
+    found.sort_by { a, b => if a.created_at == b.created_at { b.id.cmp(a.id) } else { b.created_at.ms.cmp(a.created_at.ms) } }
+    found
+}

@@ -39,138 +39,85 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Resolve the journal directory
-      id: journal
+    # The program does the rest, so this only has to fetch the one that belongs to this checkout
+    # and have GitHub's own verifier check who built it.
+    - name: Get the program
+      id: program
       shell: bash
       env:
-        RECORD_DIRECTORY: ${{ inputs.record-directory }}
-      run: |
-        journal="$(realpath -m -- "${RECORD_DIRECTORY:-$RUNNER_TEMP/estate-release-records}")"
-        [[ "$journal" != *$'\n'* && "$journal" != *$'\r'* ]]
-        printf 'directory=%s\n' "$journal" >> "$GITHUB_OUTPUT"
-
-    # Uploads are uniquely named per invocation (scripts/record-name.sh), so
-    # restore lists the run's artifacts and downloads the newest match for
-    # this release ID, with bounded backoff for the REST list catching up.
-    # The list can briefly miss the newest upload while an earlier record for
-    # the same release is already visible, so the restore waits until the
-    # record is in the state this command continues from. The legacy
-    # `release-record` name is accepted for older runs.
-    - name: Restore release record
-      id: restore
-      if: inputs.record-run-id != ''
-      continue-on-error: ${{ inputs.record-run-id == github.run_id }}
-      shell: bash
-      env:
+        ACTION: ${{ github.action_path }}
         GH_TOKEN: ${{ github.token }}
-        RECORD_RUN_ID: ${{ inputs.record-run-id }}
-        RELEASE_ID: ${{ inputs.release-id }}
-        COMMAND: ${{ inputs.command }}
       run: |
-        # Same-run handoffs race the upload of the record being restored, so
-        # any record is the one wanted. A later run's verify continues a live
-        # record and its resume continues a failed one; waiting for that state
-        # stops a lagged list handing back the earlier ship record.
-        args=("$RECORD_RUN_ID" "$RELEASE_ID" "${{ steps.journal.outputs.directory }}")
-        if [[ "$RECORD_RUN_ID" != "$GITHUB_RUN_ID" ]]; then
-          case "$COMMAND" in
-            verify) args+=(live) ;;
-            resume | rollback) args+=(failed) ;;
+        # Only this repository's own workflows name a program, to try one that is not published.
+        program="${ESTATE_RELEASE_PROGRAM:-}"
+        if [[ -n "$program" ]]; then
+          echo "Using $program, because ESTATE_RELEASE_PROGRAM names it"
+        else
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64) platform=linux-x64 ;;
+            Linux-aarch64) platform=linux-arm64 ;;
+            Darwin-arm64) platform=darwin-arm64 ;;
+            *) echo "::error::unsupported-platform: estate-release runs on linux-x64, linux-arm64 and darwin-arm64"; exit 10 ;;
           esac
+          tag="v$(sed -n 's/^ *version: "\(.*\)"$/\1/p' "$ACTION/release/package.blood")"
+          repo=Automancer-Ltd/estate-release
+          program="$RUNNER_TEMP/estate-release-$tag/release"
+          mkdir -p "${program%/*}"
+          curl -q -fsSL --retry 3 --connect-timeout 5 --max-time 60 -o "$program" \
+            "https://github.com/$repo/releases/download/$tag/release-$platform"
+          gh attestation verify "$program" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$tag" --deny-self-hosted-runners > /dev/null
+          chmod +x "$program"
         fi
-        bash "${{ github.action_path }}/scripts/restore-record.sh" "${args[@]}"
+        printf 'path=%s\n' "$program" >> "$GITHUB_OUTPUT"
 
+    # The program reads an earlier job's journal with the token, and keeps the token from the
+    # project's steps.
     - name: Run release command
       id: release
       shell: bash
       working-directory: ${{ inputs.project-directory }}
       env:
-        ACTION_DIRECTORY: ${{ github.action_path }}
-        ACTION_REF: ${{ github.action_ref }}
+        ESTATE_RELEASE_CHOSEN: "1"
         ESTATE_RELEASE_GH_TOKEN: ${{ github.token }}
-        RELEASE_JOURNAL_DIR: ${{ steps.journal.outputs.directory }}
         COMMAND: ${{ inputs.command }}
         RELEASE_ID: ${{ inputs.release-id }}
         ROUTE: ${{ inputs.route }}
         RELEASE_ENVIRONMENT: ${{ inputs.environment }}
         INSTRUCTION_REF: ${{ inputs.instruction-ref }}
         INSTRUCTION_AT: ${{ inputs.instruction-at }}
-      run: |
-        args=("$COMMAND")
-        if [[ -n "$RELEASE_ID" ]]; then args+=("$RELEASE_ID"); fi
-        if [[ -n "$ROUTE" ]]; then args+=(--route "$ROUTE"); fi
-        if [[ -n "$RELEASE_ENVIRONMENT" ]]; then args+=(--env "$RELEASE_ENVIRONMENT"); fi
-        if [[ -n "$INSTRUCTION_REF" ]]; then args+=(--instruction-ref "$INSTRUCTION_REF"); fi
-        if [[ -n "$INSTRUCTION_AT" ]]; then args+=(--instruction-at "$INSTRUCTION_AT"); fi
-        runner=(node "$ACTION_DIRECTORY/dist/release.mjs")
-        if [[ ! -f "$ACTION_DIRECTORY/dist/release.mjs" ]]; then
-          export RELEASE_MACHINE_REF="${ACTION_REF:-${RELEASE_MACHINE_REF:-}}"
-          runner=("$ACTION_DIRECTORY/launcher/release")
-        else
-          unset ESTATE_RELEASE_GH_TOKEN
-        fi
-        code=0
-        result="$("${runner[@]}" "${args[@]}"; code=$?; printf .; exit "$code")" || code=$?
-        result="${result%.}"
-        printf '%s' "$result"
-        printf 'exit-code=%s\n' "$code" >> "$GITHUB_OUTPUT"
-        [[ "$result" == *$'\n' && "${result%$'\n'}" != *$'\n'* ]]
-        printf 'json=%s\n' "${result%$'\n'}" >> "$GITHUB_OUTPUT"
-        exit "$code"
+        RECORD_DIRECTORY: ${{ inputs.record-directory }}
+        RECORD_RUN_ID: ${{ inputs.record-run-id }}
+      run: exec "${{ steps.program.outputs.path }}" --action
 
-    - name: Name the release-record artifact
-      id: record-name
-      if: always() && steps.release.outcome != 'skipped' && steps.journal.outcome == 'success'
-      shell: bash
-      env:
-        COMMAND: ${{ inputs.command }}
-        INPUT_RELEASE_ID: ${{ inputs.release-id }}
-        RELEASE_JSON: ${{ steps.release.outputs.json }}
-      run: |
-        name=$(bash "${{ github.action_path }}/scripts/record-name.sh" "$COMMAND" "$INPUT_RELEASE_ID" "$RELEASE_JSON")
-        printf 'name=%s\n' "$name" >> "$GITHUB_OUTPUT"
-
-    # A unique name per upload avoids the 409 that a shared `release-record`
-    # name hit when a previous upload was still visible. A failed upload is
-    # retried with the same name and overwrite, with backoff, so a transient
-    # 409 or upload failure does not fail the job.
+    # Only a JavaScript action is given the token that uploads need. Each upload has a name of its
+    # own, so a retry after a passing failure cannot collide with another one.
     - name: Upload release record
       id: upload1
-      if: always() && steps.release.outcome != 'skipped' && steps.journal.outcome == 'success' && steps.record-name.outcome == 'success'
+      if: always() && steps.release.outputs.artifact != ''
       continue-on-error: true
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: ${{ steps.record-name.outputs.name }}
-        path: ${{ steps.journal.outputs.directory }}/rel_*.json
-        if-no-files-found: ignore
-        include-hidden-files: true
+        name: ${{ steps.release.outputs.artifact }}
+        path: |
+          ${{ steps.release.outputs.journal }}/rel_*.json
+          ${{ steps.release.outputs.journal }}/writers-*.json
+        # The program names an artifact only if there is a journal to keep.
+        if-no-files-found: error
         overwrite: true
-    - name: Wait before retrying the release-record upload
-      if: always() && steps.upload1.outcome == 'failure'
-      shell: bash
-      run: sleep 2
-    - name: Retry uploading release record
-      id: upload2
-      if: always() && steps.upload1.outcome == 'failure'
-      continue-on-error: true
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: ${{ steps.record-name.outputs.name }}
-        path: ${{ steps.journal.outputs.directory }}/rel_*.json
-        if-no-files-found: ignore
         include-hidden-files: true
-        overwrite: true
-    - name: Wait before the second retry of the release-record upload
-      if: always() && steps.upload2.outcome == 'failure'
+    - name: Wait before uploading again
+      if: always() && steps.upload1.outcome == 'failure'
       shell: bash
       run: sleep 5
-    - name: Retry uploading release record again
-      id: upload3
-      if: always() && steps.upload2.outcome == 'failure'
+    - name: Upload release record again
+      if: always() && steps.upload1.outcome == 'failure'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: ${{ steps.record-name.outputs.name }}
-        path: ${{ steps.journal.outputs.directory }}/rel_*.json
-        if-no-files-found: ignore
-        include-hidden-files: true
+        name: ${{ steps.release.outputs.artifact }}
+        path: |
+          ${{ steps.release.outputs.journal }}/rel_*.json
+          ${{ steps.release.outputs.journal }}/writers-*.json
+        if-no-files-found: error
         overwrite: true
+        include-hidden-files: true

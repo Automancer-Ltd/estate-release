@@ -1,0 +1,284 @@
+/// The few things this program asks of GitHub.
+///
+/// What is public, and has its origin or hash checked afterwards, comes over Blood's own HTTP and TLS.
+/// Whatever opens a project's own data, which is a token or the signed address of an artifact, goes
+/// through the machine's `curl` instead: see [[Api]].
+namespace release
+
+pub const REPOSITORY: str = "Automancer-Ltd/estate-release"
+
+/// Why GitHub did not give what it was asked for. That it has none, that it would not say, and that
+/// nobody could ask are different answers, and only some of them can change by waiting.
+@derive(Eq, Show)
+pub enum Unfetched {
+    /// It answered that there is no such thing.
+    NotThere
+    /// It answered, but with another status than success.
+    Refused { status: u16 }
+    /// There was no answer.
+    NoAnswer { why: str }
+    /// What it answered is not what was asked for.
+    Unreadable { why: str }
+}
+
+/// Whether asking again soon may help.
+pub fn Unfetched.may_pass(u: Unfetched) -> bool {
+    match u {
+        .NoAnswer { .. } => true,
+        .Refused { status } => status == 429 || status >= 500,
+        .NotThere | .Unreadable { .. } => false,
+    }
+}
+
+/// The same for people. `what` names the thing that was asked for, never its address.
+pub fn Unfetched.told(u: Unfetched, what: str) -> str {
+    match u {
+        .NotThere => "GitHub has no $what (status 404)",
+        .Refused { status } => "GitHub did not give $what (status $status)${if status == 401 || status == 403 { ": the token may not read it" } else { "" }}",
+        .NoAnswer { why } => "could not ask GitHub for $what: $why",
+        .Unreadable { why } => "what GitHub gave as $what cannot be read: $why",
+    }
+}
+
+/// Cuts every address in a text down to its host. The rest of one can carry a signature.
+priv fn without_addresses(text: str) -> str {
+    let words: Vec<str> = []
+    for w in text.split(" ") {
+        let parts = w.split("://")
+        words.push(if parts.len() < 2 { w.clone() } else { "${parts[0]}://${parts[1].split("/")[0].split("?")[0]}" })
+    }
+    std.text.join(words, " ")
+}
+
+/// How a request failed, in the words of the HTTP package, without the address.
+priv fn no_answer(e: http.ClientError) -> Unfetched {
+    match e {
+        .Request { kind, .. } => .NoAnswer { why: without_addresses("$kind") },
+        .Response { status, .. } => .Refused { status },
+    }
+}
+
+/// Fetches something public, following redirects.
+priv fn fetch(url: str) -> Vec<u8> needs { http.Client } fails { Unfetched } {
+    let request = http.ClientRequest.get(url).with_max_response_bytes(MOST_BYTES)
+    let answer = http.execute_with_redirects(request, .{}) catch { e => fail no_answer(e) }
+    if answer.status == 404 { fail Unfetched.NotThere }
+    if !answer.is_ok() { fail Unfetched.Refused { status: answer.status } }
+    answer.body.clone()
+}
+
+/// A file of a published release.
+pub fn release_file(tag: str, name: str) -> Vec<u8> needs { http.Client } fails { Unfetched } {
+    fetch("https://github.com/$REPOSITORY/releases/download/$tag/$name")?
+}
+
+/// Every tag and the commit it stands for, read the way `git ls-remote` does, which has no hourly
+/// limit.
+pub fn tags() -> Vec<(str, str)> needs { http.Client } fails { Unfetched } {
+    let all = tags_in(std.text.from_utf8_lossy(fetch("https://github.com/$REPOSITORY.git/info/refs?service=git-upload-pack")?))
+    // The repository has tags, so a list without any is no list.
+    if all.is_empty() { fail Unfetched.Unreadable { why: "it names no tag" } }
+    all
+}
+
+priv const COMMIT_DIGITS: u64 = 40
+
+/// Each line is four hex digits of length, a commit, a space and a reference. An annotated tag has
+/// a second line, ending in `^{}`, with the commit it points to.
+pub fn tags_in(text: str) -> Vec<(str, str)> {
+    let found: Map<str, str> = Map.new()
+    for line in text.lines() {
+        let at = std.text.find(line, " refs/tags/") catch { NotFound {} => continue }
+        // A commit has 40 digits, and what stands before it is the length. In any other line that place may even
+        // lie within a letter.
+        if at < COMMIT_DIGITS || line.floor_char_boundary(at - COMMIT_DIGITS) != at - COMMIT_DIGITS { continue }
+        let commit = line[at - COMMIT_DIGITS..at].clone()
+        let name = line[at + 11..line.len()].clone()
+        let peeled = name.ends_with("^{}")
+        if peeled { name = name[0..name.len() - 3].clone() }
+        if peeled || !found.contains(name) { found.insert(name, commit) }
+    }
+    found.entries()
+}
+
+/// The newest numbered tag at the commit that `pin` stands for.
+pub fn numbered_tag(all: Vec<(str, str)>, pin: str) -> Option<str> {
+    let commit = pin.clone()
+    if pin == "v1" {
+        let moving = all.find({ t => t.0 == "v1" }) ?? return .None
+        commit = moving.1.clone()
+    }
+    let best: Option<semver.Version> = .None
+    for t in all {
+        if t.1 != commit { continue }
+        let version = numbered(t.0) ?? continue
+        if !(best is .Some(b) && b.cmp_precedence(version) is .Greater) { best = .Some(version) }
+    }
+    if best is .Some(b) { .Some("v$b") } else { .None }
+}
+
+/// The version that `v1.2.3` names. A tag with anything more or less to it is not one of ours.
+pub fn numbered(tag: str) -> Option<semver.Version> {
+    if !tag.starts_with("v") { return .None }
+    let version: Option<semver.Version> = try { semver.Version.parse(tag[1..tag.len()].clone())? }
+    if version is .Some(v) && !v.is_prerelease() && !v.has_build() { .Some(v.clone()) } else { .None }
+}
+
+/// More than any program or journal of this kind has.
+pub const MOST_BYTES: u64 = 64_000_000
+
+/// A journal has a file for each release and each route. It is unpacked in memory.
+pub const MOST_FILES: u64 = 100_000
+pub const MOST_UNPACKED: u64 = 1_000_000_000
+
+// What is not public
+
+/// One answer, before anything is made of it. `next` is where a redirect leads.
+pub struct Got { pub status: u16, pub next: str, pub body: Vec<u8> }
+
+/// Asks for what is not public. A redirect is not followed, so that whoever asks decides what goes
+/// along to the next host. It ends after `seconds`, with or without an answer.
+pub shareable service Api {
+    fn get(url: str, token: Option<str>, seconds: u64) -> Got fails { Unfetched };
+}
+
+/// Through the machine's own `curl`. The address and the token are given on its standard input, so
+/// neither is in the list of processes.
+pub layer Api.Curl(move curl: str): Api needs { std.sys.Process, std.sys.Clock } {
+    fn get(url: str, token: Option<str>, seconds: u64) -> Got fails { Unfetched } {
+        let asked = curl_config(url, token, seconds)?
+        let command = std.sys.command(curl)
+        // `-q` first, so that no file of the user's changes what follows.
+        for a in ["-q", "--config", "-"] { std.sys.arg(mut command, a) }
+        // `curl` keeps to its own limit. This is for one that does not.
+        let until = std.sys.Clock.now() + (seconds + 5) * 1_000_000_000
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { kind, .. } => fail Unfetched.NoAnswer { why: "curl could not be started: $kind" } }
+        let body = std.bytes.Bytes.new()
+        let errors = std.bytes.Bytes.new()
+        let _ = try child.write_all(std.bytes.of_str(asked))
+        child.close_stdin()
+        let exited: Option<std.sys.Exit> = .None
+        while exited is .None && std.sys.Clock.now() < until {
+            let more = child.read_stdout_within(mut body, 20_000_000) catch { std.sys.IoError { .. } => 0 }
+            let _ = child.read_stderr_within(mut errors, 0) catch { std.sys.IoError { .. } => 0 }
+            exited = child.wait_within(if more > 0 { 0 } else { 20_000_000 }) catch { std.sys.IoError { .. } => .None }
+        }
+        while (child.read_stdout_within(mut body, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+        while (child.read_stderr_within(mut errors, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+        if exited is .Some(_) {
+            let _ = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+        } else { std.sys.IoChild.abort(move child) }
+        let told = std.text.from_utf8_lossy(errors)
+        match exited {
+            .Some(.Code { code: 0 }) => (),
+            .Some(.Code { code }) => fail Unfetched.NoAnswer { why: "curl ended with $code: ${without_addresses(told.split(REPORT)[0].trim())}" },
+            .Some(_) => fail Unfetched.NoAnswer { why: "curl was killed" },
+            .None => fail Unfetched.NoAnswer { why: "curl did not end in time" },
+        }
+        let report = told.split(REPORT)
+        if report.len() != 2 { fail Unfetched.Unreadable { why: "curl did not say how it went" } }
+        let words = report[1].split(" ")
+        Got { status: (std.num.parse_u64(words[0]) ?? 0).to_u16(), next: if words.len() > 1 { words[1].trim() } else { "" }, body: [b for b in body.view_of()] }
+    }
+}
+
+/// No single answer may take longer.
+priv const LONGEST_S: u64 = 60
+
+/// How long the next answer may take if everything has to be done `by` then.
+priv fn seconds_left(by: u64) -> u64 needs { std.sys.Clock } fails { Unfetched } {
+    let now = std.sys.Clock.now()
+    let left = if now >= by { 0 } else { (by - now) / 1_000_000_000 }
+    if left == 0 { fail Unfetched.NoAnswer { why: "there was no time left to ask" } }
+    std.num.min(left, LONGEST_S)
+}
+
+/// Sets apart what `curl` reports from what it complains of.
+priv const REPORT: str = "\nestate-release-report "
+
+/// What `curl` is told. Anything that could end a quoted value and begin another setting is refused.
+priv fn curl_config(url: str, token: Option<str>, seconds: u64) -> str fails { Unfetched } {
+    let given: Vec<str> = [url.clone()]
+    if token is .Some(t) { given.push(t.clone()) }
+    for text in given {
+        for c in std.bytes.of_str(text) {
+            if c <= ' ' || c >= 127 || c == '"' || c == '\\' { fail Unfetched.NoAnswer { why: "the address or the token holds a character that cannot be sent" } }
+        }
+    }
+    if !url.starts_with("https://") { fail Unfetched.NoAnswer { why: "the address is not https" } }
+    let lines: Vec<str> = [
+        "url = \"$url\"", "proto = \"=https\"", "silent", "show-error", "connect-timeout = 10", "max-time = $seconds", "max-filesize = $MOST_BYTES"
+        "user-agent = \"estate-release\"", "output = \"-\"", "write-out = \"%{stderr}\\nestate-release-report %{http_code} %{redirect_url}\""
+    ]
+    if token is .Some(t) { lines.push("header = \"Authorization: Bearer $t\"") }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// Asks with the token, and follows one redirect without it. An artifact is handed out that way: its
+/// address is signed, on another host, and lasts a minute.
+pub fn ask_api(path: str, token: Option<str>, by: u64) -> Vec<u8> needs { Api, std.sys.Clock } fails { Unfetched } {
+    let answer = Api.get("https://api.github.com/$path", token, seconds_left(by)?)?
+    if answer.status >= 300 && answer.status < 400 && !answer.next.is_empty() { answer = Api.get(answer.next, .None, seconds_left(by)?)? }
+    if answer.status == 404 { fail Unfetched.NotThere }
+    if answer.status < 200 || answer.status > 299 { fail Unfetched.Refused { status: answer.status } }
+    answer.body.clone()
+}
+
+// The journals kept with a workflow run
+
+/// An artifact of a run.
+@derive(std.Json)
+pub struct Stored { pub id: u64, pub name: str, pub created_at: str, pub expired: bool = false }
+@derive(std.Json) priv struct StoredList { artifacts: Vec<Stored> }
+
+/// Every artifact of a run that may be a journal with the release in it and can still be had, the
+/// newest first.
+pub fn journals_of(repository: str, run: str, release: Option<str>, token: Option<str>, by: u64) -> Vec<Stored> needs { Api, std.sys.Clock } fails { Unfetched } {
+    let found: Vec<Stored> = []
+    let page: u64 = 1
+    loop {
+        let body = ask_api("repos/$repository/actions/runs/$run/artifacts?per_page=100&page=$page", token, by)?
+        let list = std.json.decode_bytes<StoredList>(body) catch { std.json.Bad { expected, .. } => fail Unfetched.Unreadable { why: "a list of artifacts without $expected" } }
+        for a in list.artifacts { if !a.expired && holds_release(a.name, release) { found.push(a.clone()) } }
+        if list.artifacts.len() < 100 { break }
+        page += 1
+    }
+    found.sort_by { a, b => if a.created_at == b.created_at { b.id.cmp(a.id) } else { b.created_at.cmp(a.created_at) } }
+    found
+}
+
+/// Older versions of the action used the bare name.
+priv fn holds_release(name: str, release: Option<str>) -> bool {
+    if name == "release-record" { return true }
+    name.starts_with(if release is .Some(id) { "release-record-$id-" } else { "release-record" })
+}
+
+/// What a journal that is kept with a run holds: each release's record with its text, and the files
+/// that say in which order they wrote.
+pub struct Kept { pub records: Vec<(Record, str)>, pub writers: Vec<Writers> }
+
+/// Fetches one of [[journals_of]] and reads it whole. A file that is not what its name says spoils
+/// all of it. Files of any other name are left alone, so nothing in it can choose where it is written.
+pub fn journal_in(repository: str, artifact: Stored, token: Option<str>, by: u64) -> Kept needs { Api, std.sys.Clock } fails { Unfetched } {
+    let zipped = ask_api("repos/$repository/actions/artifacts/${artifact.id}/zip", token, by)?
+    let options = zip.Options { max_entries: MOST_FILES, max_inflated_bytes: MOST_UNPACKED, ..zip.Options.default() }
+    let archive = zip.Archive.from_bytes_with(zipped, options) catch { e => fail Unfetched.Unreadable { why: "$e" } }
+    let kept = Kept { records: [], writers: [] }
+    for entry in archive.entries() {
+        let path = entry.path.clone()
+        if !path.ends_with(".json") || path.contains("/") { continue }
+        let stem = path[0..path.len() - 5].clone()
+        if !is_release_id(stem) && !stem.starts_with("writers-") { continue }
+        let text = std.text.from_utf8_lossy(archive.bytes(path, options) catch { e => fail Unfetched.Unreadable { why: "$path: $e" } })
+        if is_release_id(stem) {
+            let r = std.json.decode<Record>(text) catch { std.json.Bad { .. } => fail Unfetched.Unreadable { why: "$path is no record" } }
+            if r.id != stem { fail Unfetched.Unreadable { why: "$path holds another release" } }
+            kept.records.push((r, text))
+        } else {
+            let w = std.json.decode<Writers>(text) catch { std.json.Bad { .. } => fail Unfetched.Unreadable { why: "$path is no order of writers" } }
+            if path != writers_name(w.route) { fail Unfetched.Unreadable { why: "$path is of another route" } }
+            kept.writers.push(w)
+        }
+    }
+    kept
+}

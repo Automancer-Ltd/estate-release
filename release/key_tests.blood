@@ -1,0 +1,308 @@
+/// Private keys, and the secrets inside a listed document, as other programs print them.
+namespace release
+
+/// A made-up key of `bytes` bytes: its body, and the whole block in lines of 64.
+priv fn made_key(seed: str, bytes: u64) -> (str, str) {
+    let all: Vec<u8> = []
+    let last = std.crypto.sha256(std.bytes.of_str(seed))
+    while all.len() < bytes {
+        for b in last { if all.len() < bytes { all.push(b) } }
+        last = std.crypto.sha256(std.bytes.of_str(std.enc.hex_32(last)))
+    }
+    let body = std.enc.base64_str(all, .Standard)
+    let label = "${"PRIVATE"} KEY-----"
+    (body.clone(), "-----BEGIN $label\n${broken(body, 64, "")}\n-----END $label\n")
+}
+
+priv fn broken(text: str, width: u64, before: str) -> str {
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        lines.push("$before${text[at..std.num.min(at + width, text.len())]}")
+        at += width
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Whether any eight letters in a row of `secret` are left.
+priv fn is_left(text: str, secret: str) -> bool {
+    for at in 0..secret.len() - 7 { if text.contains(secret[at..at + 8].clone()) { return true } }
+    false
+}
+
+priv fn in_two(r: Redactor, text: str, cut: u64) -> str {
+    let s = Redactor.Stream.new()
+    let bytes = std.bytes.of_str(text)
+    let out = s.push(r, bytes[0..cut])
+    out.push(s.push(r, bytes[cut..bytes.len()]))
+    out.push(s.finish(r))
+    out
+}
+
+test "a private key is hidden however its lines are broken, joined, indented or cut" {
+    let (body, key) = made_key("one", 99)
+    assert body.len() % 64 == 4
+    let label = "${"PRIVATE"} KEY-----"
+    for listed in [key.clone(), key.trim(), key.replace("\n", "\r\n"), key.replace("\n", "\\n"), key.replace("\n", " "), std.enc.base64_str(std.bytes.of_str(key), .Standard)] {
+        let r = Redactor.new([("KEY", listed.clone())])
+        for width in [4u64, 5, 10, 16, 48, 64, 76, 200] { for before in ["", "  ", "\t"] {
+            assert "$width: ${r.clean("a\n${broken(body, width, before)}\nb").text}" == "$width: a\n$before[redacted]\nb"
+        } }
+        assert r.clean("key: ${broken(body, 12, "").replace("\n", "\r\n")}\r\nb").text == "key: [redacted]\r\nb"
+        // With what puts it into a list, and alone.
+        for text in [body.replace("=", ""), "[\"${broken(body, 64, "").replace("\n", "\", \"")}\"]", key.replace("\n", "\\n"), key.replace("\n", "\\\\n"), "x$key.y"] { assert !is_left(r.clean(text).text, body) && r.clean(text).found == ["KEY"] }
+        assert r.clean("[\"${broken(body, 64, "").replace("\n", "\", \"")}\"]").text == "[\"[redacted]\"]"
+        // Padding goes along.
+        assert r.clean("see ${body[60..body.len()].clone()}==.").text == "see [redacted]."
+        for part in [body[0..16].clone(), body[30..46].clone(), body[body.len() - 18..body.len()].clone()] { assert r.clean("see $part.").text == "see [redacted]." }
+    }
+    // Some programs write a file's plus and slash as an escape. The key is what a reader of the file sees.
+    let odd = "{\"private_key\":${std.json.encode(key).replace("+", "\\u002B").replace("/", "\\u002f")}}"
+    assert odd.contains("u002") && !is_left(Redactor.new([("FILE", odd)]).clean(broken(body, 10, "")).text.replace("\n", ""), body)
+    // Fifteen letters are left alone, and so is a short last line without the one before it.
+    let r = Redactor.new([("KEY", "-----BEGIN $label\n$body\n-----END $label")])
+    for part in [body[30..45].clone(), body[128..body.len()].clone()] { assert r.clean("see $part.").text == "see $part." }
+}
+
+test "each line of a listed value with several counts for itself, and what frames a key does not" {
+    let (body, key) = made_key("seven", 102)
+    let label = "${"PRIVATE"} KEY-----"
+    for listed in [key.clone(), "{\"private_key\":${std.json.encode(key)}}"] {
+        let r = Redactor.new([("KEY", listed.clone())])
+        assert r.clean("see ${body[128..136].clone()}.").text == "see [redacted]." && r.clean("-----BEGIN $label").text == "-----BEGIN $label"
+    }
+    let r = Redactor.new([("RC", "[made-up]\n  user = somebody\r\npassword = first-hidden\nx = 1\n"), ("ONE", "just one line\n")])
+    assert r.clean("a: password = first-hidden, user = somebody, x = 1, just one line").text == "a: [redacted], [redacted], x = 1, [redacted]"
+}
+
+test "every block of a list of keys counts, in either alphabet, and nothing beside a body does" {
+    let (first, one) = made_key("four", 102)
+    let (second, two) = made_key("five", 102)
+    let label = "${"PRIVATE"} KEY-----"
+    let head = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n"
+    let r = Redactor.new([("KEYS", "$one${two.replace("BEGIN $label\n", "BEGIN $label\n$head\n")}")])
+    assert first.contains("+") && first.contains("/")
+    for body in [first.clone(), second.clone(), first.replace("+", "-").replace("/", "_")] { assert r.clean("see ${broken(body, 64, "")}.").text == "see [redacted]." }
+    assert r.clean("iv 0123456789ABCDEF0123456789 of 4.").text == "iv 0123456789ABCDEF0123456789 of 4."
+    // The same four letters twice in one key, and each time it goes on in another way.
+    let twice = Redactor.new([("KEY", "-----BEGIN $label\n${first[0..60].clone()}${first[0..4].clone()}${second[0..60].clone()}\n-----END $label")])
+    for part in [first[0..30].clone(), "${first[0..4].clone()}${second[0..30].clone()}"] { assert twice.clean("see $part.").text == "see [redacted]." }
+    // A word that begins with the letter that the key would go on with is a word.
+    for at in 20u64..60 {
+        let word = "${first[at..at + 1].clone()}${if first[at + 1..at + 2] == "x" { "y" } else { "x" }}"
+        assert r.clean("see ${first[0..at].clone()} $word").text == "see [redacted] $word"
+    }
+}
+
+test "a private key on stderr is hidden wherever the output is cut, and its last line with it" {
+    let (body, key) = made_key("two", 102)
+    let file = "{\"private_key\":${std.json.encode(key)},\"n\":1}"
+    let packed = std.enc.base64_str(std.bytes.of_str(key), .Standard)
+    let r = Redactor.new([("FILE", file)])
+    for text in [key.clone(), broken(body, 64, "  "), broken(body, 10, ""), "failed: ${body[0..64].clone()}", broken(packed, 76, ""), broken(packed, 24, " ")] {
+        let whole = r.clean("start\n$text\nnext line\n").text
+        assert whole.starts_with("start\n") && whole.ends_with("\nnext line\n") && !is_left(whole, body) && !is_left(whole, packed[40..packed.len() - 40].clone())
+        for cut in 0..text.len() + 16 { assert "$cut: ${in_two(r, "start\n$text\nnext line\n", cut)}" == "$cut: $whole" }
+        // Seven letters at a time, as a slow program writes.
+        let s = Redactor.Stream.new()
+        let out = ""
+        let bytes = std.bytes.of_str("start\n$text\nnext line\n")
+        let at: u64 = 0
+        while at < bytes.len() { let to = std.num.min(at + 7, bytes.len()); out.push(s.push(r, bytes[at..to])); at = to }
+        out.push(s.finish(r))
+        assert out == whole
+    }
+}
+
+test "an ordinary log passes at once and as it is, with a key and a key file listed" {
+    let (_, key) = made_key("three", 1200)
+    let file = "{\"type\":\"service_account\",\"project_id\":\"made-up-project\",\"private_key\":${std.json.encode(key)},\"client_email\":\"deployer@made-up-project.example\",\"token_uri\":\"https://oauth.example/token\",\"private_key_id\":\"key-id-0123456789abcdef\"}"
+    let r = Redactor.new([("FILE", file)])
+    let words = [
+        "uploading", "made-up-project", "deployer@made-up-project.example", "https://oauth.example/token", "key-id-0123456789abcdef", "service_account", "Qw==", "done", "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A", "2026-12-24T10:00:01.000Z", "eyJhbGciOiJSUzI1NiJ9", "assets/index-3f9a1c2b7d.js", "a", "KEY", "=", "12.5", "kB,", "\"n\":", "{}", "C:\\new\\table"
+    ]
+    let s = Redactor.Stream.new()
+    let late: u64 = 0
+    verify.property(seed: 21, trials: 400) { mut t =>
+        let line = ""
+        for _ in 0..t.uint_span(1, 14) { line.push(words[t.pick(words.len())].clone()); line.push(" ") }
+        r.clean(line).text == line && said.hear("{\"evidence\":${std.json.encode(line)}}", r).said.object() == .Some("{\"evidence\":${std.json.encode(line)}}")
+    }
+    let sent = ""
+    let came = ""
+    for i in 0u64..3000 {
+        let line = "${words[i * 7 % words.len()]} ${words[i * 13 % words.len()]} $i ${words[i * 5 % words.len()]}\n"
+        sent.push(line)
+        came.push(s.push(r, std.bytes.of_str(line)))
+        if came.len() != sent.len() { late += 1 }
+    }
+    came.push(s.finish(r))
+    // A line whose end may be the beginning of something waits for the next one, which is seldom.
+    assert came == sent && late < 60
+}
+
+test "of a listed document everything is hidden but what stands under a harmless name" {
+    let doc = "{\"type\":\"made_up_account\",\"client_id\":\"public-client-0001\",\"projectId\":\"made-up-project\",\"pin\":\"first-hidden-value\",\"a\":[{\"xyz\":\"second-hidden-value\"}],\"notes\":[\" third-hidden-value\\n\"],\"region\":[\"made-up-region-1\",\"made-up-region-2\"],\"token_uri\":\"https://oauth.example/token\",\"password\":\"short\",\"webhook\":\"https://hooks.example/T0/B0/made\",\"dsn\":\"postgres://app:fourth-hidden@db.example/main\",\"n\":1234567890123,\"m\":1234567,\"project_number\":9876543210987,\"text\":\"{\\\"deep\\\":\\\"fifth-hidden\\\"}\"}"
+    let r = Redactor.new([("DOC", doc)])
+    for hidden in ["first-hidden-value", "second-hidden-value", "third-hidden-value", "fourth-hidden", "fifth-hidden", "https://hooks.example/T0/B0/made", "postgres://app:fourth-hidden@db.example/main", "1234567890123", "1.234567890123e12", "made-up-region-1", "made-up-region-2"] {
+        assert r.clean("it is $hidden.").text == "it is [redacted]." && r.clean(hidden).found == ["DOC"]
+    }
+    for kept in ["made_up_account", "public-client-0001", "made-up-project", "https://oauth.example/token", "short", "1234567", "9876543210987", "app", "db.example/main", "deep"] { assert r.clean("it is $kept.").text == "it is $kept." }
+}
+
+test "an address under a harmless name is hidden if it leads somewhere private" {
+    for c in [
+        ("https://oauth.example/token", true), ("https://www.example.com/robot/v1/metadata/x509/deployer%40made-up-project-123456.example", true), ("https://accounts.example/o/oauth2/auth", true), ("HTTPS://ALLUPPERCASEHOSTNAME.EXAMPLE", true)
+        ("https://app:hidden@oauth.example/token", false), ("https://someone@oauth.example/token", false), ("https://oauth.example/token?code=made", false), ("https://oauth.example/#made", false)
+        ("https://hooks.example/T0/B0/MADEUPMADEUPhook", false), ("https://hooks.example/madeupmadeup1234", false), ("https://hooks.example/5a3e1c9d-7b2f-4e6a-8d1c-0f9b7e5a3c1d", false), ("https://hooks.example/12345678", false)
+        ("https://hooks.example/madeupmadeup123", true), ("https://hooks.example/1234567", true), ("https://hooks.example/madeupmadeupmadeupmadeup", false), ("https://hooks.example/madeupmadeupmadeupmadeu", true)
+    ] {
+        let clean = Redactor.new([("DOC", "{\"token_uri\":${std.json.encode(c.0)}}")]).clean("to ${c.0}.").text
+        assert "${c.0} ${clean == "to ${c.0}."}" == "${c.0} ${c.1}" && (c.1 || clean == "to [redacted].")
+    }
+    // The password in one is hidden alone as well, whatever comes after the host.
+    assert Redactor.new([("DOC", "{\"hook\":\"https://app:made-up-pass@hook.example/to@somebody\"}")]).clean("app, made-up-pass, somebody").text == "app, [redacted], somebody"
+    // A key is one under any name, and a text that also stands under another name is not harmless.
+    let (body, key) = made_key("eight", 102)
+    assert Redactor.new([("DOC", "{\"client_id\":${std.json.encode(key)}}")]).clean("see ${body[128..136].clone()}.").text == "see [redacted]."
+    assert !is_left(Redactor.new([("DOC", "{\"type\":${std.json.encode(key)}}")]).clean(key).text, body)
+    assert Redactor.new([("DOC", "{\"type\":\"made_up_account\",\"x\":\"made_up_account\"}")]).clean("made_up_account").text == "[redacted]"
+}
+
+test "the README lists the harmless names, and no other" {
+    provide { std.sys.SystemFs } {
+        let after = std.sys.Fs.read_text("README.md")?.split("names of an identifier are ")
+        assert after.len() == 2
+        let listed = after[1].split("They count in any case")[0].split("`")
+        let names: Vec<str> = [n.clone() for n in IDENTIFIERS]
+        for w in WORDS { names.push(w.clone()) }
+        assert [listed[i].clone() for i in 0..listed.len() if i % 2 == 1] == names
+    }
+}
+
+const TOKEN: str = "MADEUPtok3nZq81xWv"
+
+test "a secret alone is hidden wherever it was in the listed value" {
+    let t = TOKEN
+    for listed in [
+        // Under a harmless name, in a list or an object under one, and as a name.
+        "{\"region\":\"$t\"}", "{\"type\":[\"$t\"]}", "{\"type\":{\"type\":\"$t\"}}", "{\"type\":{\"x\":\"$t\"}}", "{\"$t\":true}", "[\"$t\"]", "\"$t\"", "'$t'"
+        // In an address, with its scheme or without, and as a password.
+        "{\"token_uri\":\"hooks.example/T0/B0/$t\"}", "{\"token_uri\":\"https://hooks.example/T0/B0/$t\"}", "{\"x\":\"https://hooks.example/?a=b&code=$t#c\"}", "https://hooks.example/$t", "https://hooks.example/$t?a=b", "https://hooks.example/?a=b&c=$t"
+        "{\"client_id\":\"https://a.example,https://u:$t@b.example\"}", "postgres://u:$t@db.example/main", "{\"client_id\":\"https://hooks.example/$t\"}", "{\"x\":\"amqp://u:$t@b.example/v\"}"
+        // In a document that is damaged, or one of several.
+        "\u{FEFF}{\"x\":\"$t\"}", "{\"x\":\"$t\",}", "{\"x\":[\"$t\", ], }", "{\"x\":\"$t\"}\n{\"x\":\"b\"}", "{\"x\":\"$t\"},", "{x:\"$t\"}", "{\"x\":\"$t\"", "{\"a\":\"{\\\"x\\\":\\\"$t\\\"}\"}", "\"{\\\"x\\\":\\\"$t\\\"}\""
+        // In settings.
+        "A=1\nTOKEN=$t\n", "export TOKEN='$t'", "TOKEN=\"$t\"\r\nA=1", "a: 1\ntoken: $t\n", "a:\n  - token: \"$t\" # made up\n", "list:\n  - $t\n", "Endpoint=sb://b.example/;Key=$t;x=1", "machine b.example login u password $t", "db.example:5432:main:u:$t", "TOKEN=made.$t.up", "a: 1\ntoken: |\n  $t\n"
+    ] {
+        let r = Redactor.new([("LISTED", listed.clone())])
+        assert "$listed: ${r.clean("see $t.").text}" == "$listed: see [redacted]."
+    }
+    // A number in a damaged document, and a document that comes back in another layout although its comma was
+    // one too many or it was a text in another one.
+    assert Redactor.new([("DOC", "{\"n\":4711081547110815,}")]).clean("see 4711081547110815.").text == "see [redacted]."
+    for listed in ["{\"a\":\"short\",\"b\":[1,2],}", "{\"text\":\"{\\\"a\\\":\\\"short\\\",\\\"b\\\":[1,2]}\"}"] { assert Redactor.new([("DOC", listed.clone())]).clean("see { \"b\": [1, 2], \"a\": \"short\" }.").text == "see [redacted]." }
+    // A password that is a word, or that has what an address is made of in it.
+    for c in [("https://u:made/up,pass@b.example/x", "made/up,pass"), ("https://u:made%2Fup%21@b.example", "made/up!"), ("TOKEN=made-up-words", "made-up-words"), ("token: \"made, up words\"", "made, up words"), ("A=x;Password=made up words;B=y", "made up words"), ("list:\n  - made-up-words\n", "made-up-words"), ("token: made-up-words # why", "made-up-words")
+        ("{x:\"made-up-words\"}", "made-up-words"), ("TOKEN='made-up-words'", "made-up-words"), ("  token: 'made-up-words',", "made-up-words"), ("https://a.example,https://u:made-up-words@b.example", "made-up-words")
+        ("\u{FEFF}{\n\"n\":4711081547110815\n}", "4711081547110815"), ("{\"n\":4711081547110815}\n{\"n\":1}", "4711081547110815")
+    ] {
+        assert "${c.0}: ${Redactor.new([("LISTED", c.0.clone())]).clean("see ${c.1}.").text}" == "${c.0}: see [redacted]."
+    }
+}
+
+test "in a damaged document the names stay" {
+    let r = Redactor.new([("DOC", "{\"ordinary-name\":\"made-up-words\"")])
+    assert r.clean("ordinary-name is made-up-words").text == "ordinary-name is [redacted]"
+}
+
+test "what is harmless in settings stays, and so do dates and words that a secret stands beside" {
+    let r = Redactor.new([("ENV", "region: europe-west3\nPROJECT_ID=made-up-project\nclient_id: \"1098765432109-made-up\"\nCREATED=2026-12-24T10:00:00.000Z\nHOOK=https://hooks.example/services/$TOKEN\n")])
+    for kept in ["europe-west3", "made-up-project", "1098765432109-made-up", "2026-12-24T10:30", "2026-12-24T11", "2026-12-24", "hooks.example", "services"] { assert "$kept: ${r.clean("it is $kept.").text}" == "$kept: it is $kept." }
+}
+
+
+test "a listed value of several lines does not hold back what stands before it" {
+    let r = Redactor.new([("RC", "one=first\ntwo=second\nx=1\n")])
+    let s = Redactor.Stream.new()
+    let came = [s.push(r, std.bytes.of_str(p)) for p in ["log\n", "a one=first\n", "two=second\nx=1", "\nb\n", "one=first\n", "other\n"]]
+    assert came == ["log\n", "", "", "a [redacted]b\n", "", "[redacted]\nother\n"]
+}
+
+test "the short last line of a key goes along inside another file in Base64, wherever that is broken into lines" {
+    let (body, key) = made_key("six", 99)
+    for before in 0u64..60 {
+        let file = "{\"pad\":\"${std.text.repeat(".", before)}\",\"private_key\":${std.json.encode(key)}}"
+        let packed = std.enc.base64_str(std.bytes.of_str(file), .Standard)
+        let last = (std.text.find(file, body[128..132])? * 4 / 3) + 2
+        let clean = Redactor.new([("KEY", key.clone())]).clean(broken(packed, 76, "")).text
+        assert "$before ${is_left(clean, packed[last..last + 8].clone())}" == "$before false"
+    }
+}
+
+test "a value is found in Base64 that is broken into lines, wherever the lines and the output are cut" {
+    let r = Redactor.new([("TOKEN", "plainSecretValue99")])
+    for before in 0u64..60 {
+        let packed = std.enc.base64_str(std.bytes.of_str("${std.text.repeat("-", before)}plainSecretValue99${std.text.repeat("+", 40)}"), .Standard)
+        let text = "log\n${broken(packed, 76, "")}\nlog\n"
+        let whole = r.clean(text).text
+        // Four letters stand for three bytes; the lines without any of the value stay.
+        let from = before * 4 / 3 + 2
+        assert !is_left(whole, packed[from..from + 20].clone()) && whole.starts_with("log\n") && whole.ends_with("\nlog\n")
+        for cut in [5u64, 60, 80, 81, 82, 100] { assert in_two(r, text, std.num.min(cut, text.len())) == whole }
+    }
+}
+
+/// Whether a listed value makes this text a secret of its own.
+priv fn is_part(value: str, text: str) -> bool { secrets_of(value).any({ p => p.text == text }) }
+
+test "what looks random, what is a date and what is a name are told at their edges" {
+    // A percent code is one character. Its digits do not count, and what follows it does.
+    assert !looks_random("a%12%34%12%34%12%34%12%34b") && looks_random("%2012345678") && !looks_random("%201234567")
+    // Four letters are too many for a date, three are not, in either case and up to the last letter.
+    for c in [("12345678abc", false), ("12345678abcd", true), ("12345678ABZ", false), ("12345678ABZZ", true), ("12345678zZaA", true)] { assert is_part("x ${c.0} y", c.0) == c.1 }
+    // A name in front of a quoted text is read whole.
+    for name in ["project_id", "client-email", "PROJECT_ID", "ZONE"] {
+        let text = if name == "ZONE" { "made-up-zone-b" } else { "made-up-name" }
+        assert !is_part("f(1, $name=\"$text\")", text) && is_part("f(1, x$name=\"$text\")", text)
+    }
+    // An empty text ends where it begins, and any blank may follow a comma too many.
+    for blank in ["", " ", "\t", "\n", "\r"] { assert json_in("{\"a\":\"\",$blank}") is .Some(_) }
+    // Three of one name are three.
+    assert [p.place.clone() for p in secrets_of("K=oneSecret111\nK=twoSecret222\nK=sixSecret666\n") if p.place.starts_with("K")] == ["K", "K#2", "K#3"]
+}
+
+test "digits of a key are no letters of another" {
+    let label = "${"PRIVATE"} KEY-----"
+    let (letters, _) = made_key("digits", 96)
+    let body = "${letters[0..20].clone()}Ab0Cd9Ef0Gh9Ij0K+Lm/No+Pq/Rs+Tu/"
+    let r = Redactor.new([("KEY", "-----BEGIN $label\n$body\n-----END $label")])
+    assert r.clean("Ab0Cd9Ef0Gh9Ij0K").text == HIDDEN
+    assert r.clean("K+Lm/No+Pq/Rs+Tu/").text == HIDDEN
+    for other in ["AbzCd9EfzGh9IjzK", "Ab0Cd+Ef0Gh+Ij0K", "K/Lm+No/Pq+Rs/Tu+", "K9Lm/No9Pq/Rs9Tu/", "K+Lm+No+Pq+Rs+Tu+"] { assert r.clean(other).text == other }
+}
+
+test "a value of several lines is held back from where it begins, also deep inside Base64 that is broken into lines" {
+    let value = "first line of it 12\nsecond line of it 34\nthird line of it 56"
+    let r = Redactor.new([("A", value.clone())])
+    for before in [0u64, 31, 60, 90] {
+        let packed = broken(std.enc.base64_str(std.bytes.of_str("${std.text.repeat("ordinary ", before / 9)}${std.text.repeat("x", before % 9)}$value and more of it"), .Standard), 20, "")
+        let whole = r.clean(packed).text
+        assert whole.contains(HIDDEN)
+        for cut in 1..packed.len() { assert in_two(r, packed, cut) == whole }
+    }
+}
+
+test "a login that is packed in a listed value is hidden when a tool prints it unpacked" {
+    let packed = std.enc.base64_str(std.bytes.of_str("made-up-user:pass word/9"), .Standard)
+    for value in [
+        "Authorization: Basic $packed", "Basic $packed", packed.clone(), "{\"auths\":{\"registry.example\":{\"auth\":\"$packed\"}}}", "_auth=$packed\nregistry=https://r.example\n", "auth: \"$packed\"\n", "curl -H 'Authorization: Basic $packed' x"
+    ] {
+        let r = Redactor.new([("LOGIN", value.clone())])
+        assert "$value: ${r.clean("as pass word/9.").text} ${r.clean("as made-up-user:pass word/9.").text}" == "$value: as [redacted]. as [redacted]."
+        assert r.clean("made-up-user pass word").text == "made-up-user pass word"
+    }
+    // Letters that only happen to be Base64 are no login.
+    for value in ["plainSecretValue99", "AAAA:BBBBCCCC", std.enc.base64_str(std.bytes.of_str("user-password"), .Standard), std.enc.base64_str(std.bytes.of_str("user\u{1}:password"), .Standard), std.enc.base64_str(std.bytes.of_str(":password"), .Standard)] { assert packed_logins(value).is_empty() }
+}

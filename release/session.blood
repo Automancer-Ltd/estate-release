@@ -1,0 +1,679 @@
+/// One command from start to finish: which release it is about, who may touch the route, what is
+/// told to the caller, and what goes on after the caller has left.
+namespace release
+
+/// What one invocation knows. `latest` is the record it last read or wrote, which a refusal or a
+/// crash reports.
+pub struct Session {
+    pub folder: str
+    pub journal: Journal
+    pub argv: Vec<str>
+    pub started_at: Moment
+    pub log: Option<str>
+    /// Set in the process that carries on for a `--detach` command.
+    pub worker: Option<Worker>
+    /// Where to tell the starting process that this one is under way.
+    pub ack: Option<str>
+    pub outdated_launcher: bool
+    pub latest: Option<Record>
+    /// The configuration in use, once a release has been touched and somebody must be told.
+    pub telling: Option<Config>
+    pub command: str
+}
+
+pub struct Worker { pub id: str, pub seq: u64 }
+
+/// How a command ended, for the caller.
+pub struct Answered { pub code: u8, pub output: Output }
+
+/// A `do` on the route may still be running, and the command has waited as long as it may.
+@derive(Copy)
+pub struct StillRunning { pub step: WritingStep }
+
+/// The project as it is checked out, with the environment a command chose.
+pub struct Project { name: str, commit: str, env: str, config: Config }
+
+/// The version in every record and in the cache. A test ties it to `package.blood`.
+pub const VERSION: str = "1.4.0"
+
+priv fn Session.show(s: Session, state: Option<str>) -> Output {
+    let out = Output.of(s.latest, s.journal.github, state)
+    if s.outdated_launcher { out.launcher = .Some("outdated") }
+    out
+}
+
+priv fn Session.save(mut s: Session, r: Record) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable, Busy } {
+    s.journal.save(r)?
+    s.latest = .Some(r.clone())
+}
+
+pub fn Session.refuse(s: Session, why: Refusal) -> Answered {
+    let out = s.show(.Some("refused"))
+    out.reason = .Some(why.reason.clone())
+    out.next = .Some(why.next.clone())
+    Answered { code: 10, output: out }
+}
+
+pub fn Session.started(s: Session) -> Answered { Answered { code: 0, output: s.show(.Some("started")) } }
+
+/// Runs one command and answers its exit code and result, whatever happens.
+pub fn Session.run(mut s: Session) -> Answered needs { Working } {
+    let acked = false
+    let done = try { s.obey(mut acked)? } catch {
+        // After a failure the caller is told what is on the disk, not what was hoped for.
+        Refusal { reason, next } => s.refuse(Refusal { reason, next }),
+        Busy {} => { s.refresh(); s.busy("release-journal-busy") },
+        StillRunning { step } => s.busy("${step.name()}-still-running"),
+        Unreadable { path } => s.damaged(Unreadable { path }),
+        std.sys.IoError { kind, path } => s.crashed("cannot use $path: $kind"),
+    }
+    // A worker that stopped before it got under way answers for the command that started it.
+    if !acked { s.acknowledge(done) }
+    done
+}
+
+priv fn Session.refresh(mut s: Session) needs { std.sys.Fs } {
+    if s.latest is .Some(r) {
+        let on_disk: Option<Option<Record>> = try { s.journal.read(r.id)? }
+        if on_disk is .Some(.Some(newer)) { s.latest = .Some(newer) }
+    }
+}
+
+priv fn Session.busy(s: Session, reason: str) -> Answered {
+    let out = s.show(.Some("busy"))
+    out.reason = .Some(reason.clone())
+    out.next = .Some(if out.release is .Some(id) { "release resume $id" } else { "release status" })
+    out.retry_safe = true
+    Answered { code: 75, output: out }
+}
+
+priv fn Session.crashed(mut s: Session, why: str) -> Answered needs { Working } { s.broke(why, "release-machine-crashed", .None) }
+
+/// A file of the journal cannot be read. Says which, and what a person can do.
+priv fn Session.damaged(mut s: Session, what: Unreadable) -> Answered needs { Working } {
+    s.broke("cannot read ${what.path}", "journal-file-unreadable", .Some(what.way_out()))
+}
+
+priv fn Session.broke(mut s: Session, why: str, reason: str, next: Option<str>) -> Answered needs { Working } {
+    complain("release: $why\n")
+    s.refresh()
+    let out = s.show(.Some("crash"))
+    out.reason = .Some(reason.clone())
+    let usual = if out.release is .Some(id) { "release resume $id" } else { "release status" }
+    out.next = .Some(if next is .Some(way) { way.clone() } else { usual })
+    if s.telling is .Some(config) && s.latest is .Some(_) {
+        s.tell(config, out)
+        if s.latest is .Some(r) && r.context.notifications is .Some(all) && all.lookup("crash") is .Some(sent) { out.notify = .Some(sent) }
+    }
+    Answered { code: 5, output: out }
+}
+
+/// Everything a command may touch.
+pub bundle Working = { Steps, Keeper, Checkout, keep.Keep, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process }
+
+priv fn Session.find(s: Session, id: str) -> Record needs { std.sys.Fs } fails { Refusal, Unreadable, std.sys.IoError } {
+    s.journal.read(id)? ?? fail Refusal.new("release-not-found", "release status")
+}
+
+/// `deploy.json`, or nothing if it is no file or cannot be read.
+pub fn deploy_text(folder: str) -> str needs { std.sys.Fs } { std.text.from_utf8(read_plain(std.path.join(folder, "deploy.json")) ?? []) ?? "" }
+
+priv fn Session.deploy(s: Session) -> Option<Deploy> needs { std.sys.Fs } {
+    Deploy.parse(deploy_text(s.folder))
+}
+
+/// Says which settings nobody reads. Only commands that run steps ask, so that `status` stays quiet.
+priv fn Session.name_unknown_settings(s: Session) needs { std.sys.Fs, std.sys.Stdio } {
+    let unknown = unknown_settings(deploy_text(s.folder))
+    if !unknown.is_empty() { complain("release: deploy.json has settings that mean nothing here and are ignored: ${std.text.join(unknown, ", ")}\n") }
+}
+
+priv fn no_config() -> Refusal { Refusal.new("invalid-or-missing-deploy.json", "release plan") }
+
+priv fn project_at(deploy: Deploy, chosen: Chosen) -> Project needs { Checkout } fails { Refusal } {
+    let unknown = Refusal.new("cannot-identify-project-or-commit", "release plan")
+    let name = deploy.project.clone() ?? Checkout.origin() ?? fail unknown
+    let commit = Checkout.commit() ?? fail unknown
+    Project { name, commit, env: chosen.env.clone(), config: chosen.config.clone() }
+}
+
+priv fn Session.obey(mut s: Session, mut acked: bool) -> Answered needs { Working } fails { Refusal, Busy, StillRunning, Unreadable, std.sys.IoError } {
+    let Wanted { command, env } = Wanted.parse(s.argv) ?? fail Refusal.new("invalid-arguments", "release plan")
+    s.command = command.name()
+    let id: Option<str> = if s.worker is .Some(w) { .Some(w.id.clone()) } else { command.id() }
+    let saved: Option<Record> = if id is .Some(text) { .Some(s.find(text)?) } else { .None }
+    if saved is .Some(r) && env is .Some(e) && r.env != e { fail Refusal.new("release-environment-mismatch", "release ${command.name()} ${r.id}") }
+    if command is .Status { route, wait, .. } { return s.status(saved, route, wait, env)? }
+    if s.worker is .None { s.name_unknown_settings() }
+    let deploy = s.deploy() ?? fail no_config()
+    // A command by ID uses the environment the release was started with.
+    let named: Option<str> = if saved is .Some(r) { if deploy.environments is .Some(_) { .Some(r.env.clone()) } else { .None } } else { env }
+    let project = project_at(deploy, deploy.choose(command.name(), named)?)?
+    if command is .Plan { return s.plan(project, if deploy.environments is .Some(_) { "release plan --env ${shell_word(project.env)}" } else { "release plan" })? }
+    s.release(command, saved, project, mut acked)?
+}
+
+priv fn Session.status(mut s: Session, saved: Option<Record>, route: Option<str>, wait: Option<u64>, env: Option<str>) -> Answered
+    needs { Working } fails { Refusal, Unreadable, std.sys.IoError } {
+    s.latest = saved.clone()
+    if saved is .None {
+        let deploy = s.deploy()
+        let chosen: Option<Chosen> = if deploy is .Some(d) && (route is .None || d.environments is .Some(_)) { .Some(d.choose("status", env)?) } else { .None }
+        let which = if route is .Some(r) { r } else if deploy is .Some(d) && chosen is .Some(c) { project_at(d, c)?.config.route.clone() } else { fail no_config() }
+        let all = s.journal.route(which)?
+        if all.is_empty() { fail Refusal.new("release-not-found", "release status") }
+        s.latest = s.journal.read(all[0].id)?
+        let expected: Option<str> = if chosen is .Some(c) { .Some(c.env.clone()) } else { env.clone() }
+        if expected is .Some(e) && all[0].env != e { fail Refusal.new("release-environment-mismatch", "release status ${all[0].id}") }
+    }
+    let code: u8 = 0
+    if wait is .Some(seconds) {
+        let from = std.sys.Clock.now()
+        while s.latest is .Some(r) && !r.settled() {
+            // Whole seconds are compared, because the longest wait is too long in nanoseconds.
+            if (std.sys.Clock.now() - from) / 1_000_000_000 >= seconds { code = 75; break }
+            std.sys.Clock.sleep(std.time.millis(100))
+            if s.journal.read(r.id)? is .Some(newer) { s.latest = .Some(newer) }
+        }
+    }
+    Answered { code, output: s.show(.None) }
+}
+
+priv fn Session.site(s: Session, p: Project, next: str) -> Site needs { std.sys.Env, std.sys.Fs, keep.Keep } {
+    Site {
+        config: p.config.clone(), journal: Journal { dir: s.journal.dir.clone(), github: s.journal.github }, checkout: s.folder.clone()
+        environment: StepEnvironment.read(p.config), here: here_of(p.config, s.folder), next: next.clone()
+    }
+}
+
+/// Stands for this running system and this checkout, and for each step in it: a rehearsal made elsewhere, or
+/// with a step that has been changed since, does not count. What a step calls in turn is not looked at. Each
+/// part stands for itself, and is `?` if nobody can say what it is.
+pub fn here_of(c: Config, folder: str) -> str needs { std.sys.Fs, keep.Keep } {
+    let system = keep.Keep.here()
+    let parts: Vec<str> = [if system.is_empty() { UNKNOWN.clone() } else { stands_for([system, folder.clone()]) }]
+    for path in c.step_files() {
+        let digest = if path.is_empty() { "none" } else { digest_of(std.path.join(folder, path)) }
+        parts.push(if digest.is_empty() { UNKNOWN.clone() } else { stands_for([path.clone(), digest]) })
+    }
+    std.text.join(parts, ":")
+}
+
+priv const UNKNOWN: str = "?"
+
+priv fn stands_for(words: Vec<str>) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(std.json.encode(words))))[0..32].clone() }
+
+/// Whether `step`, and what every step rests on, is `now` as it was `then`. What is not known has changed, but
+/// only for itself. What every step rests on is the place, and the steps that say what to release.
+pub fn is_unchanged(then: str, now: str, step: Step) -> bool {
+    let a = then.split(":")
+    let b = now.split(":")
+    if a.len() != 8 || b.len() != 8 { return false }
+    // In the order of [[Config.step_files]].
+    let own: u64 = match step { .Identify => 1, .Plan => 2, .Migrate => 3, .Upload => 4, .ReadLive => 5, .Verify => 6, .Rollback => 7 }
+    [0u64, 1, 2, 5, own].all({ i => a[i] == b[i] && a[i] != UNKNOWN })
+}
+
+/// Names each step that cannot be read. Such a one may still run, so this is no reason to stop.
+priv fn Session.name_unreadable(s: Session, c: Config) needs { std.sys.Fs, std.sys.Stdio } {
+    for path in c.step_files() {
+        if path.is_empty() { continue }
+        let read: Result<Vec<u8>, std.sys.IoError> = try read_plain(std.path.join(s.folder, path))
+        if read is .Err(e) { complain("release: the step $path cannot be read (${e.kind}), so no earlier rehearsal counts for it, this one will not count later, and nobody will notice if it changes.\n") }
+    }
+}
+
+/// The program of each step, in a fixed order, and an empty name where there is none.
+pub fn Config.step_files(c: Config) -> [str; 7] {
+    let p = c.steps
+    [p.identify.clone(), p.plan.clone(), p.migrate.clone() ?? "", p.upload.clone(), p.read_live.clone(), p.verify.clone(), p.rollback.clone()]
+}
+
+priv fn Session.fresh(s: Session, p: Project, command: Command) -> Record needs { std.sys.Random, std.sys.Env } fails { std.sys.IoError } {
+    let ship = command is .Ship { .. }
+    let context = Context { goal: if ship { .Ship } else { .Rehearse } }
+    if command is .Ship { reference, asked_at, .. } {
+        // Whoever writes the workflow types it, and may have put a variable into it.
+        context.instruction_ref = if reference is .Some(said) { .Some(StepEnvironment.read(p.config).redactor().clean(said).text) } else { .None }
+        context.instruction_at = .Some(asked_at.clone() ?? s.started_at.text())
+    }
+    Record {
+        id: new_id()?, route: p.config.route.clone(), project: p.name.clone(), env: p.env.clone(), commit: p.commit.clone()
+        machine_version: VERSION, machine_ref: p.config.machine.clone(), run_place: p.config.runs_in
+        seq: 0, state: .Candidate, context, created_at: s.started_at, updated_at: s.started_at, state_at: s.started_at
+        timings_ms: Map.new(), to_live_ms: .None, over_ceiling: false
+    }
+}
+
+priv fn new_id() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    let id = std.Uuid.v4() catch { std.os.Errno { code } => fail std.sys.io_of(code, "random numbers") }
+    "rel_$id"
+}
+
+priv fn Session.plan(mut s: Session, p: Project, next: str) -> Answered needs { Working } fails { std.sys.IoError } {
+    let r = s.fresh(p, .Plan)?
+    s.site(p, next).plan(mut r)
+    let planned = r.state is .Doing { phase: .ReadingRehearsalLive }
+    let code = exit_code(r, .Plan)
+    s.latest = .Some(r)
+    let out = s.show(if planned { .Some("planned") } else { .None })
+    out.release = .None
+    Answered { code, output: out }
+}
+
+// A release, under the route's lock
+
+/// Takes the route. The keeper of a killed release still holds the Node version's lock on Linux,
+/// so this waits for that call to end, and ends it once it is past its limit.
+priv fn Session.take_route(s: Session, p: Project) -> permit.Route needs { Working } fails { Busy, StillRunning, Unreadable, std.sys.IoError, Refusal } {
+    let site = s.site(p, "")
+    let until = std.sys.Clock.now() + p.config.waits().upload * 1_000_000_000
+    loop {
+        if move permit.Route.take(s.journal, p.config.route)? is .Some(route) { return move route }
+        let .Some(step) = site.end_overdue_call()? else { fail Busy {} }
+        if std.sys.Clock.now() >= until { fail StillRunning { step } }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+pub fn Session.release(mut s: Session, command: Command, saved: Option<Record>, p: Project, mut acked: bool) -> Answered
+    needs { Working } fails { Refusal, Busy, StillRunning, Unreadable, std.sys.IoError } {
+    let on_github = p.config.runs_in is .GithubActions
+    if s.journal.github != on_github { fail Refusal.new("wrong-run-place", if on_github { "gh workflow run --repo ${p.name}" } else { "release status" }) }
+    s.telling = .Some(p.config.clone())
+    s.journal.create()?
+    let taken = s.take_route(p)?
+    {
+        defer permit.Route.release(move taken)
+        s.under_lock(command, saved, p, taken, mut acked)?
+    }
+    let .Some(latest) = s.latest.clone() else { return s.crashed("the release left no record") }
+    if command.detaches() && s.worker is .None { return s.hand_over(latest, p)? }
+    if latest.state is .Doing { phase: .Verifying } { s.verify(p, latest)? }
+    let .Some(final) = s.latest else { return s.crashed("the release left no record") }
+    let out = s.show(.None)
+    let code = exit_code(final, command)
+    // The record keeps its failed state; the command itself succeeded.
+    if command is .Supersede { .. } && final.context.superseded_by is .Some(_) { code = 0 }
+    if !on_github && final.state is .Live && (command is .Ship { .. } || command is .Resume { .. }) {
+        let log = "${s.journal.dir}/${final.id}.verify.log"
+        s.start_child(["verify", final.id.clone()], log, p.config, false)?
+        out.verify_log = .Some(log)
+    }
+    Answered { code, output: out }
+}
+
+/// Each command either writes a record or leaves the one it read in `latest`.
+priv fn Session.under_lock(mut s: Session, command: Command, saved: Option<Record>, p: Project, taken: permit.Route, mut acked: bool)
+    needs { Working } fails { Refusal, Busy, StillRunning, Unreadable, std.sys.IoError } {
+    // The record may have moved while this waited for the route.
+    let current: Option<Record> = if saved is .Some(r) { s.journal.read(r.id)? } else { .None }
+    if s.worker is .Some(w) && !(current is .Some(r) && r.seq == w.seq) { fail Busy {} }
+    let route = s.journal.route(p.config.route)?
+    let last = s.journal.last_writer(p.config.route, route)?
+    let writer: Option<Record> = .None
+    if last is .Release { id } { writer = s.journal.read(id)? }
+    let unclear = last is .Unclear
+    match command {
+        .Supersede { .. } => return s.supersede(current ?? fail no_config(), p, writer, unclear)?,
+        // With the order unclear a new release is the way out. It waits for every earlier write as well.
+        .Ship { .. } => if writer is .Some(w) && w.interrupted() {
+            s.latest = .Some(w.clone())
+            fail Refusal.new("resume-interrupted-release", "release resume ${w.id}")
+        },
+        _ => (),
+    }
+    let r = match command {
+        .Ship { .. } | .Rehearse => s.begin(command, current, route, p)?,
+        _ => s.continue_with(command, current, writer, unclear, p)?,
+    }
+    if command.detaches() && s.worker is .None { return }
+    s.latest = .Some(r.clone())
+    if s.worker is .Some(_) {
+        let begun = s.started()
+        begun.output.log = s.log.clone()
+        begun.output.next = .Some("release status ${r.id} --wait 600")
+        s.acknowledge(begun)
+        acked = true
+    }
+    let goal: Until = match command {
+        .Ship { .. } => .Live,
+        .Rehearse => .Rehearsed,
+        .Resume { .. } => if r.context.goal is .Rehearse { .Rehearsed } else { .Live },
+        _ => .Settled,
+    }
+    let site = s.site(p, "release resume ${r.id}")
+    if command is .Rollback { take_away, .. } { site.take_away = take_away.clone() }
+    if !(goal is .Settled) { s.name_unreadable(p.config) }
+    site.drive(taken, mut r, goal)?
+    s.latest = .Some(r.clone())
+    if !(r.state is .Doing { phase: .Verifying }) { s.tell(p.config, s.show(.None)) }
+}
+
+/// Starts a release, or takes up a rehearsal of the same commit.
+priv fn Session.begin(mut s: Session, command: Command, current: Option<Record>, route: Vec<Past>, p: Project) -> Record
+    needs { Working } fails { Refusal, Busy, Unreadable, std.sys.IoError } {
+    if current is .Some(r) && s.worker is .Some(_) {
+        s.assert_same(r, p, false)?
+        let mine = r.clone()
+        let site = s.site(p, "")
+        if mine.entry(site.place(mine)?, .Resume) is .Some(phase) { mine.begin(phase, Moment.now()) }
+        site.may_go_on(mine)?
+        if mine.seq != r.seq { s.save(mine)? }
+        return mine
+    }
+    let new = s.fresh(p, command)?
+    let staged: Option<Record> = .None
+    if command is .Ship { .. } {
+        for old in route {
+            if old.commit != p.commit || old.env != p.env { continue }
+            if s.journal.read(old.id)? is .Some(r) && is_staged(r, p.config) { staged = .Some(r.clone()); break }
+        }
+    }
+    let r = match staged {
+        .Some(old) => {
+            s.assert_same(old, p, false)?
+            old.touch(s.started_at)
+            old.context.goal = .Ship
+            old.context.instruction_at = new.context.instruction_at.clone()
+            old.context.instruction_ref = new.context.instruction_ref.clone()
+            old
+        },
+        .None => new,
+    }
+    // A ship that only its rehearsal stopped goes on from there.
+    let ahead = r.clone()
+    if r.entry(.Unwritten, .Resume) is .Some(phase) { ahead.begin(phase, Moment.now()) }
+    s.site(p, "").may_go_on(ahead)?
+    s.save(r)?
+    if command.detaches() { return r }
+    if ahead.seq != r.seq { s.save(ahead)? }
+    ahead
+}
+
+/// A finished rehearsal, or a ship that only its rehearsal stopped.
+priv fn is_staged(r: Record, c: Config) -> bool {
+    if r.state is .Rehearsed && has_probes(r, c) { return true }
+    r.context.goal is .Ship && !r.has_issued_any() && r.context.failure is .Some(f) && f.at.is_probe()
+}
+
+priv fn has_probes(r: Record, c: Config) -> bool {
+    let p = r.context.rehearsal_probes ?? Probes {}
+    p.verify is .Some(v) && v.outcome is .Done && p.upload is .Some(_) && p.rollback is .Some(_) && (c.steps.migrate is .None || p.migrate is .Some(_))
+}
+
+/// Refuses a record that belongs to another route, version or commit.
+priv fn Session.assert_same(s: Session, r: Record, p: Project, any_commit: bool) fails { Refusal } {
+    if r.route != p.config.route || r.project != p.name || r.env != p.env || r.run_place != p.config.runs_in {
+        fail Refusal.new("release-route-mismatch", "release status")
+    }
+    if r.machine_version.split(".")[0] != VERSION.split(".")[0] {
+        fail Refusal { reason: "incompatible-machine-version", next: "release@${r.machine_version} resume ${r.id}" }
+    }
+    if !any_commit && r.commit != p.commit { fail Refusal { reason: "release-commit-mismatch", next: "git switch --detach ${r.commit}" } }
+}
+
+/// Two releases of this route may each be the last that wrote. A new one settles it.
+priv fn unclear_order() -> Refusal { Refusal.new("release-order-unknown", "release ship") }
+
+/// Moves a saved release to where `resume`, `rollback` or `verify` starts.
+priv fn Session.continue_with(mut s: Session, command: Command, current: Option<Record>, writer: Option<Record>, unclear: bool, p: Project) -> Record
+    needs { Working } fails { Refusal, Busy, Unreadable, std.sys.IoError } {
+    let chosen: Option<Record> = if command.id() is .Some(_) || s.worker is .Some(_) { current } else { writer }
+    if chosen is .None && unclear { fail unclear_order() }
+    let r = chosen.clone() ?? fail Refusal.new("release-not-found", "release status")
+    s.latest = .Some(r.clone())
+    if r.context.superseded_by is .Some(_) { fail Refusal.new("release-superseded", "release status") }
+    s.assert_same(r, p, false)?
+    let other: Option<Record> = if writer is .Some(w) && w.id != r.id { .Some(w.clone()) } else { .None }
+    // A person may still name a release that went live. What is live now settles whether it is the
+    // last: the rollback looks right before it writes, and leaves alone what is not its own.
+    // Verifying it writes nothing, and does not go back by itself.
+    let named = command is .Rollback { id: .Some(_), .. } | .Verify { .. } && r.context.live is .Some(_)
+    if r.began() && unclear && !named { fail unclear_order() }
+    if r.began() && other is .Some(_) { fail Refusal.new("release-superseded", "release status") }
+    if other is .Some(w) && w.interrupted() && r.context.goal is .Ship { fail Refusal { reason: "resume-interrupted-release", next: "release resume ${w.id}" } }
+
+    let place = s.site(p, "").place(r)?
+    let (asked, running, already): (Asked, Option<Phase>, Option<State>) = match command {
+        .Resume { .. } => (.Resume, .None, .None),
+        .Verify { .. } => (.Verify, .Some(.Verifying), .Some(.Verified)),
+        _ => (.Rollback, .Some(.RollingBack), .Some(.RolledBack)),
+    }
+    let entry = r.entry(place, asked)
+    if asked is .Resume && r.state is .Rehearsed && !has_probes(r, p.config) { entry = .Some(.ReadingRehearsalLive) }
+    if entry is .None && running is .Some(phase) && already is .Some(rest) && r.state != .Doing(phase) && r.state != rest {
+        fail Refusal { reason: "cannot-${command.name()}-from-${r.state.name()}", next: "release resume ${r.id}" }
+    }
+    let moved = r.clone()
+    if entry is .Some(phase) { moved.begin(phase, Moment.now()) }
+    s.site(p, "").may_go_on(moved)?
+    if command is .Rollback { take_away, .. } && entry is .Some(_) {
+        let site = s.site(p, "")
+        site.take_away = take_away.clone()
+        site.may_go_back(r)?
+    }
+    if command.detaches() && s.worker is .None { return r }
+    if moved.seq != r.seq { s.save(moved)? }
+    moved
+}
+
+/// Frees the route from a failed write that newer live code has overtaken.
+priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<Record>, unclear: bool)
+    needs { Working } fails { Refusal, Busy, StillRunning, Unreadable, std.sys.IoError } {
+    s.latest = .Some(r.clone())
+    // The checkout has moved on to the newer commit; that is the point.
+    s.assert_same(r, p, true)?
+    if r.context.superseded_by is .Some(_) { return }
+    let here = "release status ${r.id}"
+    // A rollback that has ended and left something live may be shipped over, by a commit that comes after it.
+    let ended_badly = r.state is .RollbackFailed && r.context.failure is .Some(why) && why.kind is .Failed | .Held
+    let conclusive = r.interrupted() && (ended_badly || r.state is .Failed && r.context.failure is .Some(f) && f.kind is .Failed)
+    if !conclusive { fail Refusal.new("not-a-conclusive-write-failure", here) }
+    if unclear { fail unclear_order() }
+    if !(writer is .Some(w) && w.id == r.id) { fail Refusal.new("not-the-latest-writer", "release status") }
+    let site = s.site(p, here)
+    // Freeing the route lets another release write, so every call on it must be clear first. None can
+    // still be running: this release waited for all of them before it wrote, and its own has ended.
+    let until = std.sys.Clock.now() + p.config.waits().upload * 1_000_000_000
+    while site.unclear_call(r)? is .Some(step) {
+        if std.sys.Clock.now() >= until { fail StillRunning { step } }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    let unreadable = Refusal.new("live-state-unreadable", here)
+    let reply = site.read_live_now(r) ?? fail unreadable
+    let live = reply.live() ?? fail unreadable
+    let mended = ended_badly && p.commit != r.commit && Checkout.contains(p.commit, r.commit)
+    if live.services.len() == 0 && !mended { fail unreadable }
+    let services: Map<str, str> = Map.new()
+    for entry in live.services.entries() {
+        let commit = entry.1.commit.clone()
+        if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {
+            fail Refusal { reason: "live-not-a-descendant", next: if ended_badly { "Check out a commit that comes after ${r.commit}, with its history, and run release supersede ${r.id} again" } else { here } }
+        }
+        services.insert(entry.0.clone(), commit)
+    }
+    let done = r.clone()
+    let now = Moment.now()
+    done.touch(now)
+    done.context.superseded_by = .Some(Superseded { at: now, services })
+    s.save(done)?
+}
+
+/// Checks the release after it went live. This holds no route, so it never delays a newer
+/// release; a measured failure takes the route to roll back, if this release still owns it.
+pub fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Working } fails { Busy, Unreadable, std.sys.IoError, Refusal } {
+    let lock = s.journal.hold(verify_lock(verifying.id))?
+    defer Held.release(move lock)
+    if !(s.journal.read(verifying.id)? is .Some(r) && r.seq == verifying.seq) { fail Busy {} }
+    let r = verifying.clone()
+    s.site(p, "release resume ${r.id}").verify(mut r)
+    if r.state != .Doing(.RollingBack) {
+        s.save(r)?
+        s.tell(p.config, s.show(.None))
+        return
+    }
+    let held: Option<(str, str)> = .None
+    let refused = false
+    if move permit.Route.take(s.journal, p.config.route)? is .Some(route) {
+        defer permit.Route.release(move route)
+        let last = s.journal.last_writer(p.config.route, s.journal.route(p.config.route)?)?
+        let site = s.site(p, "release resume ${r.id}")
+        if last is .Release { id } && id == r.id {
+            // What the verification found is kept, even if its rollback may not begin.
+            held = try { site.may_go_on(r)?; site.may_go_back(verifying)?; Option<(str, str)>.None } catch { Refusal { reason, next } => .Some((reason, next)), _ => ? }
+            refused = held is .Some(_)
+            if !refused {
+                s.save(r)?
+                site.drive(route, mut r, .Settled)?
+                s.latest = .Some(r.clone())
+            }
+        } else { held = .Some(if last is .Unclear { ("release-order-unknown", "release rollback ${r.id}") } else { ("release-superseded", "release status") }) }
+    } else { held = .Some(("route-busy", "release verify ${r.id}")) }
+    if held is .Some(why) {
+        let stays = verifying.clone()
+        stays.context.verify = r.context.verify.clone()
+        if refused { stays.context.verification_failed = true }
+        stays.hold(Failure { kind: .Held, at: .Verifying, reason: why.0.clone(), next: why.1.clone() }, Moment.now())
+        s.save(stays)?
+    }
+    s.tell(p.config, s.show(.None))
+}
+
+// Telling others
+
+@derive(std.Json) priv struct Origin { host: str, checkout: str, journal: str }
+
+/// What the hook is told beside the result.
+@derive(std.Json)
+priv struct Notice {
+    event: str
+    resume: str
+    log: Option<str>
+    origin: Origin
+    command: str
+}
+
+/// Calls the project's notify hook when a release stops badly. It never changes the result.
+priv fn Session.tell(mut s: Session, c: Config, out: Output) needs { Working } {
+    let .Some(hook) = c.notify else { return }
+    let .Some(r) = s.latest.clone() else { return }
+    let told = r.context.notifications is .Some(all) && all.lookup(out.state) is .Some(_)
+    let state = State.from_name(out.state)
+    let matters = out.state == "crash" || match state {
+        .Some(.Failed | .Held | .RollbackFailed | .Crashed { .. }) => true,
+        .Some(.Refused) => r.has_issued_any(),
+        .Some(.Live) => r.over_ceiling,
+        _ => false,
+    }
+    if told || !matters { return }
+    // Claimed before the call, so that an interrupted hook cannot file a second task on resume.
+    if !s.note_told(out.state, .Failed) { return }
+    let notice = out.clone()
+    if state is .Some(.Live) && !s.journal.github && (s.command == "ship" || s.command == "resume") { notice.verify_log = .Some("${s.journal.dir}/${r.id}.verify.log") }
+    let result = std.json.encode(notice)
+    let more = std.json.encode(Notice {
+        event: out.state.clone(), log: s.log.clone(), command: s.command.clone()
+        resume: "cd ${shell_word(s.folder)} && RELEASE_JOURNAL_DIR=${shell_word(s.journal.dir)} release resume ${r.id}"
+        origin: Origin { host: std.sys.Env.hostname() ?? "", checkout: s.folder.clone(), journal: s.journal.dir.clone() }
+    })
+    let text = "${result[0..result.len() - 1].clone()},${more[1..more.len()].clone()}\n"
+    let ending = Steps.notify(hook, text, 30_000, StepEnvironment.read(c))
+    if interpret(.Verify, ending, false) is .Ok(reply) && reply.done { let _ = s.note_told(out.state, .Sent) }
+}
+
+priv fn Session.note_told(mut s: Session, event: str, how: Sent) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, keep.Keep } {
+    let .Some(r) = s.latest.clone() else { return false }
+    let all = r.context.notifications.clone() ?? Map.new()
+    all.insert(event.clone(), how)
+    r.context.notifications = .Some(all)
+    r.touch(Moment.now())
+    let saved: Option<()> = try { s.save(r)? }
+    saved is .Some(_)
+}
+
+// Carrying on after the caller
+
+@derive(std.Json) priv struct Ack { code: u8, output: Output }
+
+/// Tells the process that started this one how it began.
+pub fn Session.acknowledge(s: Session, a: Answered) needs { std.sys.Fs } {
+    if s.ack is .Some(path) { let _ = try note(path, std.json.encode(Ack { code: a.code, output: a.output.clone() })) }
+}
+
+priv fn Session.hand_over(mut s: Session, r: Record, p: Project) -> Answered needs { Working } fails { std.sys.IoError } {
+    let argv: Vec<str> = ["--release-worker", r.id.clone(), "${r.seq}"]
+    for a in s.argv { if a != "--detach" { argv.push(a.clone()) } }
+    let log = "${s.journal.dir}/${r.id}.run.log"
+    s.start_child(argv, log, p.config, true)? ?? return s.crashed("the command that was to go on did not start; see $log")
+}
+
+/// Starts this program again so that it outlives the caller, and waits until it says that it is
+/// under way. The project's `detach` hook is its own way to do that; it must run the command it is given.
+priv fn Session.start_child(s: Session, argv: Vec<str>, log: str, c: Config, is_worker: bool) -> Option<Answered>
+    needs { Working } fails { std.sys.IoError } {
+    // The log may exist, but must be a plain file that only this user reads.
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(log), .ReadWriteCreateNoFollow, 0o600)?
+    let made: Result<(), std.sys.IoError> = try {
+        if !(std.sys.Fs.stat_fd(fd)?.kind is .File) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "$log, which is no file" } }
+        std.sys.set_file_mode(fd, 0o600)?
+    }
+    std.sys.Fs.close_quiet(move fd)
+    made?
+    if c.detach is .Some(hook) {
+        if s.launch(.Some(Hook { words: [std.path.join(s.folder, hook)], log: log.clone(), hidden: StepEnvironment.read(c).hidden }), argv, log)? is .Some(a) { return .Some(a) }
+        // A worker may already hold the release, so only a check that writes nothing starts again.
+        if is_worker { return .None }
+        complain("release: $hook did not start the child; starting it here\n")
+    }
+    s.launch(.None, argv, log)?
+}
+
+priv fn Session.launch(s: Session, launcher: Option<Hook>, argv: Vec<str>, log: str) -> Option<Answered> needs { Working } fails { std.sys.IoError } {
+    let ack = "${s.journal.dir}/.ack-${new_id()?}"
+    let me = std.sys.Process.self_path()?
+    let command = std.sys.command(me)
+    let told = ""
+    if launcher is .Some(hook) {
+        std.sys.arg(mut command, LISTEN)
+        let order = hook.clone()
+        order.words.push(me.clone())
+        for a in argv { order.words.push(a.clone()) }
+        told = std.json.encode(order)
+    } else { for a in argv { std.sys.arg(mut command, a) } }
+    std.sys.in_dir(mut command, s.folder)
+    let env: Vec<str> = []
+    for v in variables() { if !v.0.starts_with("ESTATE_RELEASE_CHILD_") && v.0 != "RELEASE_JOURNAL_DIR" && v.0 != CHOSEN { env.push("${v.0}=${v.1}") } }
+    env.push("$CHOSEN=1")
+    env.push("RELEASE_JOURNAL_DIR=${s.journal.dir}")
+    env.push("ESTATE_RELEASE_CHILD_LOG=$log")
+    env.push("ESTATE_RELEASE_CHILD_ACK=$ack")
+    command.env = .Some(env)
+    let file = std.sys.Stream.File { path: log.clone(), append: true }
+    let options = std.sys.SpawnOptions { stdin: if told.is_empty() { .Null } else { .Pipe }, stdout: file, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => return .None }
+    if !told.is_empty() {
+        let _ = try child.write_all(std.bytes.of_str(told))
+        child.close_stdin()
+    }
+    let answer = wait_for_ack(mut child, ack)
+    let_go(move child)
+    remove_quiet(ack)
+    answer
+}
+
+/// Waits for the child's word. One that ends without a word may have handed the work to a system
+/// service, which gets a few seconds more.
+priv fn wait_for_ack(mut child: std.sys.IoChild, ack: str) -> Option<Answered> needs { std.sys.Fs, std.sys.Clock } {
+    let last: Option<u64> = .None
+    loop {
+        let text = std.sys.Fs.read_text(ack) ?? ""
+        let said: Option<Ack> = try { std.json.decode<Ack>(text)? }
+        if said is .Some(a) { return .Some(Answered { code: a.code, output: a.output.clone() }) }
+        let now = std.sys.Clock.now()
+        if last is .Some(end) { if now >= end { return .None } } else if (child.try_wait() catch { std.sys.IoError { .. } => .Some(.Unknown) }) is .Some(exit) {
+            last = .Some(now + (if exit is .Code { code: 0 } { 5_000_000_000 } else { 300_000_000 }))
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}

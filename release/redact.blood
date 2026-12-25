@@ -1,0 +1,670 @@
+/// Keeps listed credentials out of everything a step writes: the journal, the result, the logs,
+/// the artifact and the notify hook. Values under 8 characters are left alone, because words such
+/// as "true" or a region would match ordinary text.
+///
+/// A value can be spelled in more ways than anybody can list, so none are listed. The text is read
+/// the way its next reader would, through JSON's escapes and an address's percent codes, one inside
+/// the other. Each byte that comes out remembers where it came from, so when the plain value turns
+/// up, what spelled it is covered. Whatever looks like Base64 is decoded as well. A value that means
+/// something as JSON is looked for by that meaning too: see [[Meaning]]. A private key is known by its
+/// letters, wherever its lines break: see [[Body]]. What is secret inside a listed value counts too: see [[secrets_of]].
+namespace release
+
+pub const HIDDEN: str = "[redacted]"
+pub const SHORTEST: u64 = 8
+/// A line longer than this is cleaned in parts.
+priv const LONGEST_LINE: u64 = 65_536
+/// How many encodings, one inside another, are read through.
+priv const DEEPEST: u64 = 3
+/// The most characters that one byte of a value takes when `\u0041` is itself escaped like that, and all of
+/// it is in Base64.
+priv const WIDEST: u64 = 48
+
+/// `value` is empty where only a key's `body` counts. `is_word` marks an ordinary word that was only found
+/// inside a listed value. `place` says where in it, if it is only a part.
+priv struct Secret { name: str, value: str, means: Meaning, body: Option<Body>, is_word: bool = false, place: str = "" }
+
+pub struct Redactor { priv secrets: Vec<Secret> }
+
+pub struct Cleaned { pub text: str, pub found: Vec<str> }
+
+/// Hides the values of `listed`, given as name and value, and what is secret inside them.
+pub fn Redactor.new(listed: Vec<(str, str)>) -> Redactor {
+    let secrets: Vec<Secret> = []
+    // By name, because a system gives its variables in any order.
+    let sorted = listed.clone()
+    sorted.sort_by { a, b => a.0.cmp(b.0) }
+    for v in sorted {
+        if v.1.len() < SHORTEST { continue }
+        // A key file is often listed in Base64, and the program that uses it prints what is inside.
+        let packed = v.1.replace("\n", "").replace("\r", "").trim()
+        let unpacked = std.text.from_utf8_lossy(std.enc.base64_decode_vec_with(std.bytes.of_str(packed), .Standard, .Lenient) ?? [])
+        let values: Vec<str> = [v.1.clone()]
+        if (json_in(unpacked) is .Some(d) && (d.is_object() || d.is_array())) || unpacked.contains("-----BEGIN ") { values = [v.1.clone(), unpacked] }
+        for value in values {
+            let document = json_in(value)
+            secrets.push(Secret { name: v.0.clone(), value: value.clone(), means: Meaning.of(value), body: .None })
+            for part in secrets_of(value) {
+                if part.text.len() < SHORTEST { continue }
+                secrets.push(Secret { name: v.0.clone(), means: Meaning.of(part.text), value: part.text.clone(), body: .None, is_word: part.text != bare(value) && !looks_random(part.text), place: part.place.clone() })
+            }
+            let texts: Vec<str> = if document is .Some(d) { texts_in(d) } else { [value.clone()] }
+            for text in texts { for body in move bodies_in(text) { secrets.push(Secret { name: v.0.clone(), value: "", means: Meaning {}, body: .Some(body) }) } }
+        }
+    }
+    Redactor { secrets }
+}
+
+/// A text as one of its readers sees it. `from` and `to` say which bytes of the original each byte
+/// stands for. They are empty for the original itself, whose bytes stand for themselves.
+priv struct Reading { bytes: Vec<u8>, from: Vec<u64>, to: Vec<u64> }
+
+priv fn Reading.start_of(r: Reading, i: u64) -> u64 { if r.from.is_empty() { i } else { r.from[i] } }
+
+priv fn Reading.end_of(r: Reading, i: u64) -> u64 { if r.to.is_empty() { i + 1 } else { r.to[i] } }
+
+priv fn Reading.push(mut r: Reading, byte: u8, from: u64, to: u64) {
+    r.bytes.push(byte)
+    r.from.push(from)
+    r.to.push(to)
+}
+
+/// What a reader of percent codes sees, or of JSON's escapes. Nothing if there is none of either.
+priv fn Reading.decoded(r: Reading, how: Encoding) -> Option<Reading> {
+    // Most of what a step writes has none, and is not copied.
+    let first = how.first_in(r.bytes)
+    if first == r.bytes.len() { return .None }
+    let out = Reading { bytes: [r.bytes[i] for i in 0..first], from: [r.start_of(i) for i in 0..first], to: [r.end_of(i) for i in 0..first] }
+    let changed = false
+    let i = first
+    while i < r.bytes.len() {
+        let (length, plain) = how.at(r.bytes, i)
+        if length == 0 {
+            out.push(r.bytes[i], r.start_of(i), r.end_of(i))
+            i += 1
+            continue
+        }
+        for b in plain { out.push(b, r.start_of(i), r.end_of(i + length - 1)) }
+        changed = true
+        i += length
+    }
+    if changed { .Some(out) } else { .None }
+}
+
+@derive(Copy, Eq)
+priv enum Encoding {
+    Json
+    Percent
+    /// Percent codes, with `+` for a space.
+    Form
+}
+
+/// Where the first byte is that may begin something encoded, or the end.
+priv fn Encoding.first_in(e: Encoding, bytes: [u8]) -> u64 {
+    match e {
+        .Json => std.bytes.find_byte(bytes, 0, bytes.len(), '\\'),
+        .Percent => std.bytes.find_byte(bytes, 0, bytes.len(), '%'),
+        .Form => std.bytes.find_byte2(bytes, 0, bytes.len(), '%', '+'),
+    }
+}
+
+/// What is encoded at `i`: how many bytes that takes, or none, and the bytes it stands for.
+priv fn Encoding.at(e: Encoding, bytes: [u8], i: u64) -> (u64, Vec<u8>) {
+    let none: Vec<u8> = []
+    let c = bytes[i]
+    if !(e is .Json) {
+        if e is .Form && c == '+' { return (1, [' ']) }
+        if c == '%' && hex_at(bytes, i + 1, 2) is .Some(value) { return (3, [value.to_u8()]) }
+        return (0, none)
+    }
+    if c != '\\' || i + 1 >= bytes.len() { return (0, none) }
+    let next = bytes[i + 1]
+    if next == 'u' {
+        let .Some(first) = hex_at(bytes, i + 2, 4) else { return (0, none) }
+        // A character beyond the first 65,536 is written as two halves.
+        if first >= 0xD800 && first < 0xDC00 && i + 7 < bytes.len() && bytes[i + 6] == '\\' && bytes[i + 7] == 'u'
+            && hex_at(bytes, i + 8, 4) is .Some(second) && second >= 0xDC00 && second < 0xE000 {
+            return (12, utf8(0x10000 + (first - 0xD800) * 0x400 + (second - 0xDC00)))
+        }
+        return (6, utf8(first))
+    }
+    let plain: u8 = match next { 'n' => '\n', 't' => '\t', 'r' => '\r', 'b' => 8, 'f' => 12, '"' => '"', '\\' => '\\', '/' => '/', _ => return (0, none) }
+    (2, [plain])
+}
+
+/// The number that `digits` hex digits at `at` spell.
+pub fn hex_at(bytes: [u8], at: u64, digits: u64) -> Option<u32> {
+    if at + digits > bytes.len() { return .None }
+    let value: u32 = 0
+    for i in at..at + digits {
+        let c = bytes[i]
+        let digit: u8 = if c >= '0' && c <= '9' { c - '0' } else if c | 0x20 >= 'a' && c | 0x20 <= 'f' { (c | 0x20) - 'a' + 10 } else { return .None }
+        value = value * 16 + digit.to_u32()
+    }
+    .Some(value)
+}
+
+priv fn utf8(code: u32) -> Vec<u8> {
+    if code < 0x80 { return [code.to_u8()] }
+    if code < 0x800 { return [(0xC0 | (code >> 6)).to_u8(), (0x80 | (code & 0x3F)).to_u8()] }
+    if code < 0x10000 { return [(0xE0 | (code >> 12)).to_u8(), (0x80 | ((code >> 6) & 0x3F)).to_u8(), (0x80 | (code & 0x3F)).to_u8()] }
+    [(0xF0 | (code >> 18)).to_u8(), (0x80 | ((code >> 12) & 0x3F)).to_u8(), (0x80 | ((code >> 6) & 0x3F)).to_u8(), (0x80 | (code & 0x3F)).to_u8()]
+}
+
+/// The places of the original that spell a value, each with the number of the secret, and whose they are.
+/// From `open` on, something may still become
+/// one if the text goes on.
+/// With `last` nothing comes any more, and a program that was stopped may have been in the middle of a value.
+priv struct Spotted { places: Vec<(u64, u64, u64)>, names: Vec<str>, open: Option<u64>, words: bool, last: bool = false }
+
+priv fn Spotted.add(mut s: Spotted, r: Reading, from: u64, to: u64, name: str, number: u64) {
+    s.places.push((r.start_of(from), r.end_of(to - 1), number))
+    if !s.names.contains(name) { s.names.push(name.clone()) }
+}
+
+priv fn Spotted.opens(mut s: Spotted, at: u64) { s.open = .Some(std.num.min(at, s.open ?? at)) }
+
+/// Where a text holds the value, as it was listed or by what it means.
+priv fn Secret.look(s: Secret, bytes: [u8]) -> Traces {
+    if s.body is .Some(body) { return body.look(bytes) }
+    let places: Vec<(u64, u64)> = []
+    let value = std.bytes.of_str(s.value)
+    let at = std.bytes.find(bytes, 0, bytes.len(), value)
+    while at < bytes.len() {
+        places.push((at, at + value.len()))
+        at = std.bytes.find(bytes, at + value.len(), bytes.len(), value)
+    }
+    if s.means.number is .Some(_) {
+        let i: u64 = 0
+        while i < bytes.len() {
+            if !is_numeric(bytes[i]) { i += 1; continue }
+            let from = i
+            while i < bytes.len() && is_numeric(bytes[i]) { i += 1 }
+            let to = i
+            while from < to && !is_digit(bytes[from]) { from += 1 }
+            while to > from && !is_digit(bytes[to - 1]) { to -= 1 }
+            if from < to && s.means.is_number_at(value, bytes, from, to) { places.push((from, to)) }
+        }
+    }
+    if s.means.document is .Some(document) {
+        let i = next_opening(bytes, 0)
+        while i < bytes.len() {
+            if along(bytes, i, document) is .To { end } { places.push((i, end)) }
+            i = next_opening(bytes, i + 1)
+        }
+    }
+    // Of a value with several lines, the first may be here and the rest still to come.
+    Traces { places, open: if s.value.contains("\n") || s.value.contains("\r") { s.begun_at_end(bytes) } else { .None } }
+}
+
+priv fn next_opening(bytes: [u8], from: u64) -> u64 { std.bytes.find_byte2(bytes, from, bytes.len(), '{', '[') }
+
+/// The JSON object or list at `at`, if it is a listed value in whatever layout: where it ends, and whose.
+pub fn Redactor.document_at(r: Redactor, line: str, at: u64) -> Option<(u64, str)> {
+    for s in r.secrets { if s.means.document is .Some(d) && along(std.bytes.of_str(line), at, d) is .To { end } { return .Some((end, s.name.clone())) } }
+    .None
+}
+
+/// Looks for every value in the text, then in what each reader of it would see, then in what their
+/// readers would. Two encodings are often undone in either order with one result, so what was read
+/// is not read again: whatever is new after one round has all the later rounds before it.
+priv fn Redactor.spot(r: Redactor, move first: Reading, mut spotted: Spotted) {
+    // A plus for a space matters only to what has a space in it.
+    let spaced = r.secrets.any({ s => s.value.contains(" ") || s.means.document is .Some(_) })
+    // Where each began, too: the same letters may stand in two places.
+    let read: Vec<(u64, Vec<u8>)> = []
+    let round: Vec<Reading> = [move first]
+    for _ in 0..DEEPEST {
+        let next: Vec<Reading> = []
+        for seen in round {
+            r.look_in(seen, mut spotted, mut next)
+            for how in [Encoding.Json, .Percent, .Form] {
+                if how is .Form && !spaced { continue }
+                if move seen.decoded(how) is .Some(plain) && !plain.bytes.is_empty() && !read.contains((plain.from[0], plain.bytes.clone())) {
+                    read.push((plain.from[0], plain.bytes.clone()))
+                    next.push(plain)
+                }
+            }
+        }
+        round = move next
+    }
+    let deeper: Vec<Reading> = []
+    for seen in round { r.look_in(seen, mut spotted, mut deeper) }
+}
+
+/// The scheme words that say nothing.
+priv const SCHEMES: [str; 7] = ["bearer", "basic", "digest", "negotiate", "ntlm", "token", "apikey"]
+/// What `found` calls a header that holds no listed value.
+pub const HEADER: str = "an Authorization header"
+
+/// Covers what follows `Authorization:`, as `curl -v` and JSON show it: that is a credential whoever listed it.
+/// The word for its kind stays.
+priv fn Redactor.spot_headers(r: Redactor, seen: Reading, mut spotted: Spotted) {
+    let bytes = seen.bytes.view_of()
+    let at = next_header(bytes, 0)
+    while at < bytes.len() {
+        let word = at
+        let i = at + 13
+        at = next_header(bytes, i)
+        // `Authorization: x`, `"Authorization" : "x"` and `Authorization=x` in a form.
+        let quoted = i < bytes.len() && (bytes[i] == '"' || bytes[i] == '\'')
+        if quoted { i += 1 }
+        while i < bytes.len() && is_space(bytes[i]) { i += 1 }
+        if i == bytes.len() || bytes[i] != ':' { continue }
+        i += 1
+        while i < bytes.len() && (is_space(bytes[i]) || (quoted && (bytes[i] == '\n' || bytes[i] == '\r'))) { i += 1 }
+        let mark: u8 = if i < bytes.len() && (bytes[i] == '"' || bytes[i] == '\'') { bytes[i] } else { 0 }
+        if mark != 0 { i += 1 } else { mark = mark_before(bytes, word) }
+        for scheme in SCHEMES {
+            let end = i + scheme.len()
+            if end < bytes.len() && is_space(bytes[end]) && std.text.ascii_lower_str(std.text.from_utf8_lossy(bytes[i..end])) == scheme {
+                i = end
+                while i < bytes.len() && is_space(bytes[i]) { i += 1 }
+                break
+            }
+        }
+        let from = i
+        while i < bytes.len() && bytes[i] != '\n' && bytes[i] != '\r' && (mark == 0 || bytes[i] != mark) { i += if mark != 0 && bytes[i] == '\\' { 2 } else { 1 } }
+        i = std.num.min(i, bytes.len())
+        // What comes next is known by the word, so the word waits as well.
+        if i == bytes.len() && !spotted.last { spotted.opens(seen.start_of(word)) }
+        if i > from && std.text.from_utf8_lossy(bytes[from..i]).trim() != HIDDEN { spotted.add(seen, from, i, HEADER, r.secrets.len()) }
+    }
+}
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' }
+
+/// The quotation mark right before a header's name, as in `-H 'Authorization: x'`. There the header ends with
+/// the next one, and otherwise with the line: a credential may hold any other sign.
+priv fn mark_before(bytes: [u8], word: u64) -> u8 {
+    let i = word
+    while i > 0 && (bytes[i - 1] == '-' || (bytes[i - 1] | 0x20 >= 'a' && bytes[i - 1] | 0x20 <= 'z')) { i -= 1 }
+    if i > 0 && (bytes[i - 1] == '"' || bytes[i - 1] == '\'') { bytes[i - 1] } else { 0 }
+}
+
+/// Where the word is next, in any case, or the end.
+priv fn next_header(bytes: [u8], from: u64) -> u64 {
+    let word = std.bytes.of_str("authorization")
+    let i = std.bytes.find_byte2(bytes, from, bytes.len(), 'a', 'A')
+    while i < bytes.len() {
+        if i + word.len() > bytes.len() { return bytes.len() }
+        let same = true
+        for n in 0..word.len() { if bytes[i + n] | 0x20 != word[n] { same = false; break } }
+        if same { return i }
+        i = std.bytes.find_byte2(bytes, i + 1, bytes.len(), 'a', 'A')
+    }
+    bytes.len()
+}
+
+/// What is found decoded in Base64, and is itself written with codes or escapes, is added to `inside`.
+priv fn Redactor.look_in(r: Redactor, seen: Reading, mut spotted: Spotted, mut inside: Vec<Reading>) {
+    for i in 0..r.secrets.len() {
+        let secret = r.secrets[i]
+        if secret.is_word && !spotted.words { continue }
+        let traces = secret.look(seen.bytes)
+        for place in traces.places { spotted.add(seen, place.0, place.1, secret.name, i) }
+        if traces.open is .Some(at) { spotted.opens(seen.start_of(at)) }
+        if spotted.last && secret.begun_at_end(seen.bytes.view_of()[0..before_half_code(seen.bytes)]) is .Some(at) && seen.bytes.len() - at >= SHORTEST { spotted.add(seen, at, seen.bytes.len(), secret.name, i) }
+    }
+    r.spot_headers(seen, mut spotted)
+    r.spot_base64(seen, mut spotted, mut inside)
+}
+
+pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_base64(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '-' || c == '_' }
+
+/// `Basic+`, in any case, as a form writes the scheme before a token.
+priv fn is_basic(word: [u8]) -> bool {
+    let scheme = std.bytes.of_str("basic")
+    for i in 0..5 { if word[i] | 0x20 != scheme[i] { return false } }
+    word[5] == '+'
+}
+
+/// One run of Base64 letters in a text.
+@derive(Copy)
+priv struct Token { from: u64, to: u64 }
+
+/// Where the next line begins that goes on with Base64 after a line that ended at `from`.
+priv fn next_line(bytes: [u8], from: u64) -> Option<u64> {
+    let i = from
+    let broken = false
+    while i < bytes.len() {
+        let c = bytes[i]
+        if c == '\n' || c == '\r' { broken = true } else if c != ' ' && c != '\t' { break }
+        i += 1
+    }
+    if broken { .Some(i) } else { .None }
+}
+
+/// The shortest line that a program breaks Base64 into.
+priv const BROKEN_AT: u64 = 20
+
+/// Whether there is an escape or a percent code that means something, among letters that people type: as many
+/// as the shortest value has. Random bytes have one now and then, but hardly ever with such letters around it.
+priv fn holds_codes(bytes: [u8]) -> bool {
+    for how in [Encoding.Json, .Percent] {
+        let i = how.first_in(bytes)
+        while i < bytes.len() {
+            if how.at(bytes, i).0 > 0 && is_among_letters(bytes, i) { return true }
+            i += 1 + how.first_in(bytes[i + 1..bytes.len()])
+        }
+    }
+    std.bytes.find_byte(bytes, 0, bytes.len(), '+') < bytes.len() && !bytes.any({ b => b < ' ' || b > 126 })
+}
+
+priv fn is_among_letters(bytes: [u8], at: u64) -> bool {
+    let first = if at < SHORTEST { 0 } else { at + 1 - SHORTEST }
+    for from in first..at + 1 {
+        if from + SHORTEST > bytes.len() { return false }
+        let part: Vec<u8> = [b for b in bytes[from..from + SHORTEST]]
+        if !part.any({ b => b < ' ' || b == 127 }) && (try std.text.from_utf8(part)) is .Ok(_) { return true }
+    }
+    false
+}
+
+/// Whether this can be text that goes on with a code or an escape, which may have begun right before the end.
+/// Of random bytes hardly any are without a control character.
+priv fn may_go_on_in_code(bytes: [u8]) -> bool {
+    if bytes.any({ b => (b < ' ' && !(b == '\n' || b == '\r' || b == '\t')) || b == 127 }) { return false }
+    if holds_codes(bytes) { return true }
+    before_half_code(bytes) < bytes.len()
+}
+
+/// Where a code or an escape begins of which the end is missing, or the end: `%`, `%4`, `\` and `\u004`.
+priv fn before_half_code(bytes: [u8]) -> u64 {
+    for n in 1..std.num.min(bytes.len(), 5) + 1 {
+        let c = bytes[bytes.len() - n]
+        if (c == '\\' && Encoding.Json.at(bytes, bytes.len() - n).0 == 0) || (c == '%' && n < 3) { return bytes.len() - n }
+    }
+    bytes.len()
+}
+
+/// Decodes whatever may be Base64 of either alphabet, with or without padding, also over line breaks, and
+/// covers all of each line's token that holds some of a value. That is how HTTP Basic is found too, which
+/// encodes a user along with the password.
+priv fn Redactor.spot_base64(r: Redactor, seen: Reading, mut spotted: Spotted, mut inside: Vec<Reading>) {
+    let bytes = seen.bytes.view_of()
+    let i: u64 = 0
+    while i < bytes.len() {
+        if !is_base64(bytes[i]) { i += 1; continue }
+        let tokens: Vec<Token> = []
+        let letters: Vec<u8> = []
+        let cut = false
+        loop {
+            let start = i
+            while i < bytes.len() && is_base64(bytes[i]) { i += 1 }
+            // The end of a percent code and the word before a token are not part of it.
+            if start > 0 && bytes[start - 1] == '%' { start = std.num.min(start + 2, i) }
+            if i - start > 6 && is_basic(bytes[start..start + 6]) { start += 6 }
+            for at in start..i { letters.push(if bytes[at] == '-' { '+' } else if bytes[at] == '_' { '/' } else { bytes[at] }) }
+            let to = i
+            while i < bytes.len() && i < to + 2 && bytes[i] == '=' { i += 1 }
+            tokens.push(Token { from: start, to: i })
+            // Padding is the end. A short line may be the last, but nothing goes on after it.
+            if i > to || to - start < BROKEN_AT { break }
+            let .Some(next) = next_line(bytes, i) else { cut = i == bytes.len(); break }
+            if next == bytes.len() { cut = true; break }
+            if !is_base64(bytes[next]) { break }
+            i = next
+        }
+        // The shortest value takes eleven characters.
+        if letters.len() < 11 { continue }
+        // Something else may stand right before the token, so each of the four ways to begin is tried.
+        for skip in 0u64..4 {
+            let length = letters.len() - skip
+            if length % 4 == 1 { length -= 1 }
+            let plain = std.enc.base64_decode_vec_with(letters.view_of()[skip..skip + length], .Standard, .Lenient) ?? []
+            if holds_codes(plain) {
+                // Each byte stands for the letters that it was made of, in whichever tokens those are.
+                let line_of: Vec<u64> = []
+                for n in 0..tokens.len() { for _ in tokens[n].from..tokens[n].to { line_of.push(n) } }
+                let within = Reading { bytes: [], from: [], to: [] }
+                for at in 0..plain.len() {
+                    let first = tokens[line_of[skip + at * 4 / 3]]
+                    let last = tokens[line_of[std.num.min(skip + (at * 4 + 6) / 3, letters.len()) - 1]]
+                    within.push(plain[at], seen.start_of(first.from), seen.end_of(last.to - 1))
+                }
+                inside.push(within)
+            }
+            // The rest of a code may stand in the next line.
+            if cut && may_go_on_in_code(plain) { spotted.opens(seen.start_of(tokens[0].from)) }
+            for number in 0..r.secrets.len() {
+                let secret = r.secrets[number]
+                if secret.is_word && !spotted.words { continue }
+                let traces = secret.look(plain)
+                for place in traces.places {
+                    let (from, to) = lines_with(tokens, skip + place.0 * 4 / 3, skip + (place.1 * 4 + 2) / 3)
+                    spotted.add(seen, from, to, secret.name, number)
+                }
+                let is_last = spotted.last && i == bytes.len()
+                if !cut && !is_last { continue }
+                let begun = secret.begun_at_end(plain)
+                if is_last && begun is .Some(at) && plain.len() - at >= SHORTEST {
+                    let (from, to) = lines_with(tokens, skip + at * 4 / 3, letters.len())
+                    spotted.add(seen, from, to, secret.name, number)
+                }
+                if !cut { continue }
+                let open = if traces.open is .Some(_) { traces.open } else { begun }
+                if open is .Some(at) { spotted.opens(seen.start_of(lines_with(tokens, skip + at * 4 / 3, letters.len()).0)) }
+            }
+        }
+    }
+}
+
+/// From where to where the tokens reach that hold the letters `first` to `past`.
+priv fn lines_with(tokens: Vec<Token>, first: u64, past: u64) -> (u64, u64) {
+    let from = tokens[0].from
+    let to = tokens[0].to
+    let before: u64 = 0
+    for t in tokens {
+        if before <= first { from = t.from }
+        if before < past { to = t.to }
+        before += t.to - t.from
+    }
+    (from, to)
+}
+
+/// Where the value begins of which only the first part stands at the end.
+priv fn Secret.begun_at_end(s: Secret, plain: [u8]) -> Option<u64> {
+    let value = std.bytes.of_str(s.value)
+    let most = std.num.min(value.len(), plain.len() + 1)
+    for less in 1..most {
+        let count = most - less
+        if plain[plain.len() - count..plain.len()] == value[0..count] { return .Some(plain.len() - count) }
+    }
+    .None
+}
+
+priv fn Redactor.spotted(r: Redactor, text: str, words: bool, last: bool = false) -> Spotted {
+    let spotted = Spotted { places: [], names: [], open: .None, words, last }
+    if !r.secrets.is_empty() { r.spot(Reading { bytes: [b for b in std.bytes.of_str(text)], from: [], to: [] }, mut spotted) }
+    spotted.places.sort_by { a, b => a.0.cmp(b.0) }
+    spotted
+}
+
+/// The number of the first secret at each place that is hidden as one.
+priv fn Spotted.first_of_each(s: Spotted) -> Vec<u64> {
+    let all: Vec<u64> = []
+    let done: u64 = 0
+    for place in s.places {
+        if all.is_empty() || place.0 >= done { all.push(place.2) } else { let last = all.len() - 1; all[last] = std.num.min(all[last], place.2) }
+        done = std.num.max(done, place.1)
+    }
+    all
+}
+
+/// The text without what was spotted in it.
+priv fn Spotted.without(s: Spotted, text: str) -> str {
+    if s.places.is_empty() { return text.clone() }
+    let out = ""
+    let done: u64 = 0
+    for place in s.places {
+        // The text may end before this one begins.
+        if place.0 >= text.len() { break }
+        // One that begins inside another only makes that longer.
+        let from = text.floor_char_boundary(place.0)
+        let to = std.num.min(place.1, text.len())
+        while to < text.len() && text.floor_char_boundary(to) != to { to += 1 }
+        if from >= done || done == 0 {
+            out.push(text[done..from].clone())
+            out.push(HIDDEN)
+        }
+        done = std.num.max(done, to)
+    }
+    out.push(text[done..text.len()].clone())
+    out
+}
+
+/// The text without any listed value, and the names of those it held.
+pub fn Redactor.clean(r: Redactor, text: str) -> Cleaned {
+    let spotted = r.spotted(text, true)
+    Cleaned { text: spotted.without(text), found: spotted.names.clone() }
+}
+
+/// Whether anything is listed. If not, nothing is looked at and nothing changes.
+pub fn Redactor.hides_anything(r: Redactor) -> bool { !r.secrets.is_empty() }
+
+/// The same for a name or an ID that a later step finds something by, such as a service's. An ordinary
+/// word in it stays unless it is listed itself. With `told_apart`, for what answers are compared by, it says
+/// which credential was hidden: two of them stay two in every answer, also on another machine, after a
+/// restart, and when other secrets were changed in between.
+pub fn Redactor.clean_id(r: Redactor, text: str, told_apart: bool) -> Cleaned {
+    let spotted = r.spotted(text, false)
+    let left = spotted.without(text)
+    if told_apart && !spotted.places.is_empty() { left = "$left ${std.text.join([r.label(n) for n in spotted.first_of_each()], ", ")}" }
+    Cleaned { text: left, found: spotted.names.clone() }
+}
+
+/// Which secret it is, without a word that is listed itself.
+priv fn Redactor.label(r: Redactor, number: u64) -> str {
+    if number == r.secrets.len() { return "Authorization" }
+    let secret = r.secrets[number]
+    if secret.place.is_empty() { return secret.name.clone() }
+    "${secret.name}.${r.spotted(secret.place, false).without(secret.place)}"
+}
+
+/// Cleans text that arrives in pieces. A line is held until it ends, and longer if something in it may go
+/// on in the next, so a value split between two writes is still found.
+pub struct Redactor.Stream {
+    priv held: std.bytes.Bytes
+    /// How much of it was looked at, and had to stay.
+    priv looked: u64 = 0
+    /// What was passed on last ended inside a word that holds a value, and the rest of the word goes too.
+    priv within: bool = false
+    /// The same for what follows `Authorization:`, which goes to the end of the line.
+    priv in_header: bool = false
+}
+
+pub fn Redactor.Stream.new() -> Redactor.Stream { Redactor.Stream { held: std.bytes.Bytes.new() } }
+
+pub fn Redactor.Stream.push(mut s: Redactor.Stream, r: Redactor, piece: [u8]) -> str {
+    s.held.push_bytes(s.rest_of(piece))
+    let end = end_of_line(s.held)
+    let longest: u64 = LONGEST_LINE
+    for secret in r.secrets { longest = std.num.max(longest, secret.value.len() * WIDEST) }
+    let must = s.held.len() > LONGEST_LINE + longest
+    if !must && end == s.looked { return "" }
+    s.looked = end
+    end = r.before_documents(s.held, end)
+    if end > 0 {
+        let out = s.pass(r, end, 0)
+        if !out.is_empty() { return out }
+    }
+    if !must { return "" }
+    // Too long to wait for its end. A tail is kept, so that no value is cut in two.
+    s.pass(r, before_half_letter(s.held), longest)
+}
+
+/// Where a text ends whose last letter is only there in part. The rest of it comes with the next piece.
+priv fn before_half_letter(bytes: [u8]) -> u64 {
+    for back in 1u64..4 {
+        if back > bytes.len() { break }
+        let b = bytes[bytes.len() - back]
+        if b & 0xC0 == 0x80 { continue }
+        let whole: u64 = if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else if b >= 0xC0 { 2 } else { 1 }
+        return if whole > back { bytes.len() - back } else { bytes.len() }
+    }
+    bytes.len()
+}
+
+/// A piece without the rest of a word whose beginning was hidden.
+priv fn Redactor.Stream.rest_of(mut s: Redactor.Stream, piece: [u8]) -> Vec<u8> {
+    let i: u64 = 0
+    while s.in_header && i < piece.len() {
+        if piece[i] == '\n' || piece[i] == '\r' { s.in_header = false } else { i += 1 }
+    }
+    while s.within && i < piece.len() {
+        if is_base64(piece[i]) || piece[i] == '=' { i += 1 } else { s.within = false }
+    }
+    [piece[at] for at in i..piece.len()]
+}
+
+/// Passes on what is before `end`, but for the last `tail` bytes and whatever may still go on. What stays
+/// is kept as it came, because the next piece may show what it is.
+priv fn Redactor.Stream.pass(mut s: Redactor.Stream, r: Redactor, end: u64, tail: u64) -> str {
+    let text = std.text.from_utf8_lossy(s.held.view_of()[0..end])
+    let spotted = r.spotted(text, true)
+    let bytes = std.bytes.of_str(text)
+    let cut = text.len() - std.num.min(text.len(), tail)
+    // Whole lines stay together, unless there is none.
+    if spotted.open is .Some(at) && at < cut { cut = if tail == 0 { end_of_line(bytes[0..at]) } else { at } }
+    for i in 0..spotted.places.len() {
+        let place = spotted.places[spotted.places.len() - 1 - i]
+        if place.0 < cut && place.1 > cut { cut = if tail == 0 { end_of_line(bytes[0..place.0]) } else { place.0 } }
+    }
+    if cut == 0 && tail == 0 { return "" }
+    if cut == 0 {
+        // One word fills all of this, and holds a value. It goes as a whole.
+        for place in spotted.places { if place.0 <= cut { cut = std.num.max(cut, place.1) } }
+        s.within = cut == text.len()
+        // Or only a few letters that a key might go on after, with nothing but blanks since.
+        if cut == 0 { cut = text.len() - tail }
+        // A header that is longer than all that is kept goes as well, and so does what is still to come of it.
+        if spotted.places.any({ p => p.2 == r.secrets.len() && p.0 < cut && p.1 == text.len() }) {
+            cut = text.len()
+            s.in_header = true
+        }
+    }
+    // A place found inside an encoding may lie within a letter of the text itself, and none may be cut there.
+    cut = text.floor_char_boundary(cut)
+    let rest = std.bytes.Bytes.new()
+    rest.push_str(text[cut..text.len()].clone())
+    rest.push_bytes(s.held.view_of()[end..s.held.len()])
+    s.held = move rest
+    s.looked = text.len() - cut
+    spotted.without(text[0..cut].clone())
+}
+
+pub fn Redactor.Stream.finish(mut s: Redactor.Stream, r: Redactor) -> str {
+    let text = std.text.from_utf8_lossy(s.held)
+    let out = r.spotted(text, true, true).without(text)
+    s.held.clear()
+    s.looked = 0
+    s.within = false
+    s.in_header = false
+    out
+}
+
+/// Where the last whole line ends.
+priv fn end_of_line(bytes: [u8]) -> u64 {
+    let feed: u64 = if std.bytes.rfind_byte(bytes, '\n') is .Some(at) { at + 1 } else { 0 }
+    let back: u64 = if std.bytes.rfind_byte(bytes[feed..bytes.len()], '\r') is .Some(at) { feed + at + 1 } else { 0 }
+    std.num.max(feed, back)
+}
+
+/// The end of the last line, up to `end`, before anything that may still become a listed document.
+priv fn Redactor.before_documents(r: Redactor, bytes: [u8], end: u64) -> u64 {
+    let documents = [s.means.document.clone() for s in r.secrets if s.means.document is .Some(_)]
+    if documents.is_empty() { return end }
+    let i = next_opening(bytes, 0)
+    while i < end {
+        for d in documents {
+            let .Some(document) = d else { continue }
+            let open = match along(bytes, i, document) { .Cut => true, .To { end: past } => past > end, .Other => false }
+            if open { return end_of_line(bytes[0..i]) }
+        }
+        i = next_opening(bytes, i + 1)
+    }
+    end
+}

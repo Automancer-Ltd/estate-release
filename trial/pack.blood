@@ -1,0 +1,18 @@
+/// Puts the programs into the bridge: `trial pack OUT linux-x64=FILE ...`.
+namespace trial
+
+pub fn pack(out: str, given: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let entries: Vec<str> = []
+    for g in given {
+        let parts = g.split("=")
+        if parts.len() != 2 { fail std.Malformed { at: 0 } }
+        let bytes = std.sys.Fs.read(parts[1])?
+        let packed = std.compress.gzip.compress(bytes)
+        entries.push("\"${parts[0]}\":{sha256:\"${std.enc.hex_32(std.crypto.sha256(bytes))}\",gzip:\"${std.enc.base64_str(packed, .Standard)}\"}")
+    }
+    let bridge = std.sys.Fs.read_text("bridge/bridge.mjs")?
+    if std.text.count(bridge, "/* PROGRAMS */") != 1 { fail std.Malformed { at: 0 } }
+    std.sys.write_text(out, bridge.replace("/* PROGRAMS */", std.text.join(entries, ",")))?
+    std.sys.Stdio.write_out("$out carries ${entries.len()} programs\n")?
+    0
+}

@@ -1,0 +1,90 @@
+/// Which cases of a suite were played, and what that proves. A run that picked its cases can end well and
+/// still proves nothing of the suite, so only a run of all of them can make a [[Whole]], and a whole proof
+/// counts nothing else.
+namespace trial
+
+/// The cases that a command plays. Even a text that every name holds is a selection.
+pub enum Cases { All, Named { text: str } }
+
+pub fn Cases.has(c: Cases, name: str) -> bool { match c { .All => true, .Named { text } => name.contains(text) } }
+
+/// What came of one run of a suite. `all` is how many cases it has.
+pub struct Tally { pub suite: Suite, pub cases: Cases, pub played: u64, pub all: u64, pub wrong: u64 }
+
+/// The suites that a proof consists of, by the name that each one's last line has.
+@derive(Copy, Eq, Show)
+pub enum Suite { Tests, Scenarios, Front, Kills, Beside }
+
+pub fn Suite.name(s: Suite) -> str { match s { .Tests => "tests", .Scenarios => "scenarios", .Front => "front", .Kills => "kills", .Beside => "beside v1.3.15" } }
+
+/// That every case of a suite was played and none went wrong. Only this file can say so.
+@derive(Copy)
+pub struct Whole { priv suite: Suite, priv cases: u64 }
+
+priv fn Whole.cases(w: Whole) -> u64 { w.cases }
+
+pub fn Tally.whole(t: Tally) -> Option<Whole> {
+    if t.cases is .All && t.wrong == 0 && t.all > 0 && t.played == t.all { .Some(Whole { suite: t.suite, cases: t.all }) } else { .None }
+}
+
+/// The last line of a run, which [[Whole.read]] understands.
+pub fn Tally.line(t: Tally) -> str {
+    if t.whole() is .Some(w) { return whole_line(w) }
+    let right = t.played - std.num.min(t.wrong, t.played)
+    match t.cases {
+        .All => "${t.suite.name()}: NOT proved, $right of ${t.all} right",
+        .Named { text } => "${t.suite.name()}: a selection, $right of ${t.played} right with ${std.json.encode(text)} in their names, of ${t.all}. It proves nothing of the others",
+    }
+}
+
+/// How a command ends after this. A selection of nothing is a mistake.
+pub fn Tally.code(t: Tally) -> u8 { if t.wrong == 0 && t.played > 0 && (t.cases is .Named { .. } || t.played == t.all) { 0 } else { 1 } }
+
+priv fn whole_line(w: Whole) -> str { "${w.suite.name()}: the whole suite, ${w.cases} of ${w.cases} right" }
+
+/// What a trial that ran as a program of its own proves by its last line.
+pub fn Whole.read(s: Suite, said: str) -> Option<Whole> {
+    let last = last_line(said)
+    let w = Whole { suite: s, cases: number_after(last, "") ?? 0 }
+    if w.cases > 0 && last == whole_line(w) { .Some(w) } else { .None }
+}
+
+/// What `blood test` proves by its last line: that everything it picked passed, and it picked something.
+pub fn Whole.of_blood_test(s: Suite, said: str) -> Option<Whole> {
+    let last = last_line(said)
+    let picked = number_after(last, "picked=") ?? return .None
+    let all_well = last.starts_with("ok ") && number_after(last, "passed=") == .Some(picked) && ["failed=", "skipped=", "refused="].all({ name => number_after(last, name) == .Some(0) })
+    if all_well && picked > 0 { .Some(Whole { suite: s, cases: picked }) } else { .None }
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// The first number of a line that stands right after `name`.
+priv fn number_after(line: str, name: str) -> Option<u64> {
+    for word in line.split(" ") { if word.starts_with(name) && word.len() > name.len() && is_digit(word.byte(name.len())) { return try { std.num.parse_u64(word[name.len()..word.len()])? } } }
+    .None
+}
+
+pub fn last_line(said: str) -> str {
+    let last = ""
+    for l in said.lines() { if !l.trim().is_empty() { last = l.trim() } }
+    last
+}
+
+test "only a run of every case can say that it was whole" {
+    for c in [(Cases.All, 5u64, 0u64, 0u8, true), (.All, 5, 1, 1, false), (.All, 4, 0, 1, false), (.All, 0, 0, 1, false), (.Named("a"), 3, 0, 0, false), (.Named(""), 5, 0, 0, false), (.Named("a"), 3, 1, 1, false), (.Named("x"), 0, 0, 1, false)] {
+        let t = Tally { suite: .Front, cases: c.0.clone(), played: c.1, all: 5, wrong: c.2 }
+        assert t.code() == c.3 && (t.whole() is .Some(_)) == c.4
+        // A program of its own proves the same, and nothing of another suite.
+        assert (Whole.read(.Front, "more\n${t.line()}\n\n") is .Some(_)) == c.4 && Whole.read(.Kills, t.line()) is .None
+    }
+    assert Whole.read(.Front, "front: the whole suite, 5 of 5 right") is .Some(w) && w.cases() == 5
+    for bad in ["", "front: the whole suite, 0 of 0 right", "front: the whole suite, 5 of 6 right", "front: the whole suite, 5 of 5 right, kept", "it says front: the whole suite, 5 of 5 right", "front: the whole suite, 5 of 5 right\nkept: /tmp"] { assert Whole.read(.Front, bad) is .None }
+}
+
+test "a run of blood test proves only what it picked and passed" {
+    let good = "ok listed=0 picked=225 executed=30 passed=225 failed=0 skipped=0 refused=0 cached=195"
+    assert Whole.of_blood_test(.Tests, "x\n$good\n") is .Some(w) && w.cases() == 225
+    for bad in [("picked=225", "picked=226"), ("picked=225", "picked=0"), ("skipped=0", "skipped=1"), ("refused=0", "refused=1"), ("failed=0", "failed=1"), ("skipped=0", ""), ("ok ", ""), ("passed=225", "passed=224")] { assert Whole.of_blood_test(.Tests, good.replace(bad.0, bad.1)) is .None }
+    assert Whole.of_blood_test(.Tests, "") is .None && Whole.of_blood_test(.Tests, good.replace("225", "0")) is .None
+}

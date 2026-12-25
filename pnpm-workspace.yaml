@@ -1,5 +1,0 @@
-minimumReleaseAge: 1440
-minimumReleaseAgeStrict: true
-blockExoticSubdeps: true
-allowBuilds:
-  esbuild: true

@@ -1,0 +1,145 @@
+/// The program: a release command, the GitHub action's part of one, or, started by itself, the
+/// keeper of one `do`.
+namespace release
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, keep.OnThisSystem } {
+        // Whoever reads what this writes may go away. That must not end a release in the middle.
+        std.sys.Process.ignore_sigpipe()
+        let argv = std.os.args()
+        if help_for(argv) is .Some(text) { return say(text, 0) }
+        let folder = std.path.resolve(".") ?? "."
+        provide {
+            Steps.Live(folder.clone()), Keeper.Live, Checkout.Live(folder.clone()), Provenance.Live("gh", "node"), Api.Curl("curl")
+            http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default())
+        } {
+            if argv.len() == 1 && argv[0] == KEEP { return keep_as_told() }
+            keep.Keep.keep_files_back()
+            if argv.len() == 1 && argv[0] == LISTEN { return listen_as_told() }
+            write_to_log()
+            if argv.len() == 2 && argv[0] == FETCH { return show_published(argv[1]) }
+            if argv.len() == 1 && argv[0] == ACTION { act(folder) } else { obey(argv, folder) }
+        }
+    }
+}
+
+/// The hidden command that `action.yml` uses.
+priv const ACTION: str = "--action"
+
+/// The hidden command that tries what was published: `--fetch v1` prints the path of the checked file.
+priv const FETCH: str = "--fetch"
+
+priv fn show_published(pin: str) -> u8 needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let path = fetch_published(pin) catch { Refusal { reason, next } => { complain("release: $reason. $next\n"); return 10 } }
+    say("$path\n", 0)
+}
+
+/// Writes the result to stdout and answers the exit code to end with. If nobody reads it any more, the
+/// code still says how it went. If it could not be written, a caller must not take the code alone for a
+/// result, so that is a crash.
+pub fn say(text: str, code: u8) -> u8 needs { std.sys.Stdio } {
+    let written: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(text)
+    if written is .Err(e) && !(e.kind is .BrokenPipe) {
+        complain("release: could not write the result: ${e.kind}\n")
+        return 5
+    }
+    code
+}
+
+priv fn keep_as_told() -> u8 needs { Working } {
+    let text = std.bytes.Bytes.new()
+    let kept: Option<()> = try {
+        while std.sys.Stdio.read_in(mut text)? > 0 {}
+        keep_watch(std.json.decode_bytes<Order>(text)?)?
+    }
+    if kept is .Some(_) { 0 } else { 5 }
+}
+
+/// Listens to the hook that this program was told of.
+priv fn listen_as_told() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let text = std.bytes.Bytes.new()
+    let hook: Option<Hook> = try {
+        while std.sys.Stdio.read_in(mut text)? > 0 {}
+        std.json.decode_bytes<Hook>(text)?
+    }
+    if hook is .Some(h) && !h.words.is_empty() { h.listen() } else { 5 }
+}
+
+/// Runs one command and prints its one line.
+priv fn obey(argv: Vec<str>, folder: str) -> u8 needs { Working, Provenance, http.Client } {
+    let s = Session.start(argv, folder, std.path.join(folder, variable("RELEASE_JOURNAL_DIR") ?? ".release-records"))
+    let refused: Option<Refusal> = .None
+    if s.worker is .None {
+        match (try choose(argv, folder, s.journal)) {
+            .Ok(.Stay) => (),
+            .Ok(.Become { path, args }) => {
+                let env: Vec<str> = ["$CHOSEN=1", "ESTATE_RELEASE_LAUNCHER=2"]
+                for v in variables() { if v.0 != "ESTATE_RELEASE_LAUNCHER" && v.0 != "ESTATE_RELEASE_GH_TOKEN" { env.push("${v.0}=${v.1}") } }
+                keep.Keep.become(path, args, env)
+                refused = .Some(Refusal.new("cache-unavailable", "Make the estate-release cache executable and rerun release."))
+            },
+            .Err(why) => refused = .Some(Refusal { reason: why.reason.clone(), next: why.next.clone() }),
+        }
+    }
+    let done = if refused is .Some(why) { s.refuse(why) } else { s.answer() }
+    say("${std.json.encode(done.output)}\n", done.code)
+}
+
+/// Restores the journal, runs the command, and reports to the workflow.
+priv fn act(folder: str) -> u8 needs { Working, Api } {
+    let i = Inputs.read(folder)
+    if i.problem() is .Some(why) {
+        complain("release: $why\n")
+        return 1
+    }
+    // A command that will be refused has nothing to start from.
+    let runs = Wanted.parse(i.words) is .Some(_)
+    if runs && !i.run.is_empty() {
+        if !i.may_start(i.restore()) {
+            complain("release: run ${i.run} gave no journal that this command can start from\n")
+            return 1
+        }
+    }
+    let s = Session.start(i.words, folder, i.journal)
+    let done = s.answer()
+    let line = std.json.encode(done.output)
+    let code = say("$line\n", done.code)
+    let told = i.report(line, done.code, done.output)
+    // The workflow would go on without knowing which release this was, or a later job without its record.
+    let lost = if !told { "could not write the action's outputs" } else if !i.has_record(done.output) { "the record of ${done.output.release ?? ""} is not in the journal ${i.journal}, so it cannot be kept for a later job" } else { return code }
+    complain("release: $lost\n")
+    if code == 0 { 5 } else { code }
+}
+
+/// What this process knows before it reads anything.
+priv fn Session.start(argv: Vec<str>, folder: str, journal: str) -> Session needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let ack = variable("ESTATE_RELEASE_CHILD_ACK")
+    let is_worker = ack is .Some(_) && argv.len() > 3 && argv[0] == "--release-worker"
+    Session {
+        folder: folder.clone(), journal: Journal.at(journal, variable("GITHUB_ACTIONS") == .Some("true"))
+        argv: if is_worker { argv.slice(3, argv.len()) } else { argv.clone() }
+        worker: if is_worker { .Some(Worker { id: argv[1].clone(), seq: std.num.parse_u64(argv[2]) ?? 0 }) } else { .None }
+        started_at: Moment.now(), log: variable("ESTATE_RELEASE_CHILD_LOG"), ack
+        outdated_launcher: variable("ESTATE_RELEASE_OUTDATED") is .Some(_)
+        latest: .None, telling: .None, command: "unknown"
+    }
+}
+
+/// Runs the command, unless the environment it was given makes no sense.
+priv fn Session.answer(mut s: Session) -> Answered needs { Working } {
+    let place = variable("GITHUB_ACTIONS")
+    if !(place is .None | .Some("true") | .Some("false")) || variable("RELEASE_JOURNAL_DIR") == .Some("") {
+        // Where this runs is not known then, so the result does not say that it is on GitHub.
+        s.journal.github = false
+        return s.refuse(Refusal.new("invalid-release-environment", "release status"))
+    }
+    if s.outdated_launcher {
+        complain("release: this machine's release launcher runs cached programs without checking who built them. Replace it: https://github.com/$REPOSITORY#on-a-machine\n")
+    }
+    // The checks after live only have to say that they have begun.
+    if s.worker is .None {
+        s.acknowledge(s.started())
+        s.ack = .None
+    }
+    s.run()
+}

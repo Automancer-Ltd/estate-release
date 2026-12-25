@@ -1,0 +1,60 @@
+/// What the project's own Git repository says.
+namespace release
+
+pub service Checkout {
+    /// The commit that is checked out.
+    fn commit() -> Option<str>;
+    /// `owner/repo` from the address of `origin`.
+    fn origin() -> Option<str>;
+    /// Whether `later` contains `earlier`, or is the same.
+    fn contains(later: str, earlier: str) -> bool;
+}
+
+/// Reads the repository with `pkg/git`. `git` itself is asked only where that package cannot
+/// answer: it does not read configuration or reftable references.
+pub layer Checkout.Live(move folder: str): Checkout needs { std.sys.Fs, std.sys.Process } {
+    fn commit() -> Option<str> {
+        let read: Option<Option<git.Oid>> = try { git.refs.resolve_head(git.open(folder)?)? }
+        let id = if read is .Some(.Some(oid)) { oid.to_hex() } else { ask_git(folder, ["rev-parse", "HEAD"]) ?? "" }
+        if is_commit(id) { .Some(id) } else { .None }
+    }
+    fn origin() -> Option<str> { project_in(ask_git(folder, ["remote", "get-url", "origin"])?) }
+    fn contains(later: str, earlier: str) -> bool {
+        // What cannot be read, or lies past the end of a shallow clone, cannot be said to come before.
+        is_ancestor(folder, earlier, later) ?? false
+    }
+}
+
+priv fn is_ancestor(folder: str, earlier: str, later: str) -> bool needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let store = git.object.Store.open(git.open(folder)?)?
+    let from = git.Oid.parse(earlier)?
+    git.rev.merge_bases(mut store, from, git.Oid.parse(later)?)?.contains(from)
+}
+
+/// What `git` prints when it succeeds.
+priv fn ask_git(folder: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.command("git")
+    for a in args { std.sys.arg(mut command, a) }
+    std.sys.in_dir(mut command, folder)
+    std.sys.timeout(mut command, 5_000_000_000)
+    let out = std.sys.run_bytes(command, 65_536) catch { std.sys.IoError { .. } => return .None }
+    if out.status is .Code { code: 0 } && !out.timed_out { .Some(std.text.from_utf8_lossy(out.stdout).trim()) } else { .None }
+}
+
+/// The last two parts of a repository's address.
+pub fn project_in(address: str) -> Option<str> {
+    let text = address.trim()
+    if text.ends_with("/") { text = text[0..text.len() - 1].clone() }
+    if text.ends_with(".git") { text = text[0..text.len() - 4].clone() }
+    let parts = text.replace(":", "/").split("/")
+    if parts.len() < 3 { return .None }
+    let project = "${parts[parts.len() - 2]}/${parts[parts.len() - 1]}"
+    if is_project(project) { .Some(project) } else { .None }
+}
+
+test "a project is read from any address of origin" {
+    for address in ["https://github.com/acme/web.git", "git@github.com:acme/web.git", "ssh://git@github.com/acme/web/", "https://github.com/acme/web"] {
+        assert project_in(address) == .Some("acme/web")
+    }
+    for address in ["", "web", "acme/web", "https://github.com/acme/w b"] { assert project_in(address) is .None }
+}

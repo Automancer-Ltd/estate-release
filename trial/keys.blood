@@ -1,0 +1,107 @@
+/// Private keys as programs print them: `cat`, `openssl`, a stack trace, a list of lines. The key is made
+/// up, and nothing of it may be left on stderr, in the journal, in the notification or in the answer.
+namespace trial
+
+/// Letters that no word is made of, the same in every run.
+priv fn made_up(seed: str, bytes: u64) -> str {
+    let all: Vec<u8> = []
+    let last = std.crypto.sha256(std.bytes.of_str(seed))
+    while all.len() < bytes {
+        for b in last { if all.len() < bytes { all.push(b) } }
+        last = std.crypto.sha256(std.bytes.of_str(std.enc.hex_32(last)))
+    }
+    std.enc.base64_str(all, .Standard)
+}
+
+priv fn in_lines(text: str, width: u64, before: str) -> str {
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let to = std.num.min(at + width, text.len())
+        lines.push("$before${text[at..to].clone()}")
+        at = to
+    }
+    std.text.join(lines, "\n")
+}
+
+/// What has to arrive as it is: ordinary words, addresses and names, some of them out of the key file.
+priv fn ordinary() -> Vec<str> {
+    let lines: Vec<str> = [
+        "uploading file assets/index-3f9a1c2b7d.js to made-up-project (12.5 kB, 3 of 77)", "error: unable to load key: expecting: ANY PRIVATE KEY"
+        "deployer@made-up-project.example", "https://oauth.example/token", "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        "commit 4b825dc642cb6eb9a060e54bf8d69288fbee4904 by 2026-12-24T10:00:01.000Z", "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A is how every RSA public key begins"
+        "key-id-0123456789abcdef", "eyJhbGciOiJSUzI1NiJ9 is the head of a token", "a b c d e f", "Qw==", "done"
+    ]
+    lines
+}
+
+pub fn print_keys(p: Project, whole_file: bool) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let begin = "-----BEGIN ${"PRIVATE"} KEY-----"
+    let end = "-----END ${"PRIVATE"} KEY-----"
+    // As every RSA key begins; and the last line is short.
+    let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC${made_up("key", 397)}"
+    let key = "$begin\n${in_lines(body, 64, "")}\n$end\n"
+    let client = made_up("client", 30)
+    let password = made_up("password", 12)
+    let file = "{\"type\":\"service_account\",\"project_id\":\"made-up-project\",\"private_key_id\":\"key-id-0123456789abcdef\",\"private_key\":${std.json.encode(key)},\"client_secret\":\"$client\",\"client_email\":\"deployer@made-up-project.example\",\"token_uri\":\"https://oauth.example/token\",\"database\":\"postgres://app:$password@db.example/main\"}"
+    let lines = [l.clone() for l in in_lines(body, 64, "").lines()]
+    let packed = std.enc.base64_str(std.bytes.of_str(key), .Standard)
+    let ways: Vec<str> = [
+        key.clone(), key.trim(), key.replace("\n", "\r\n"), in_lines(body, 64, "   "), in_lines(body, 76, "\t"), in_lines(body, 10, "  "), body.clone(), lines[3].clone()
+        "unable to load key: $key (made up)", key.replace("\n", "\\n"), "{'private_key': '${key.replace("\n", "\\n")}', 'n': 1}", std.json.encode(lines), key.replace("\n", " ")
+        packed.clone(), in_lines(packed, 76, ""), in_lines(packed, 64, "  ")
+    ]
+    if whole_file {
+        ways.push("secret $client."); ways.push("connecting to postgres://app:$password@db.example/main")
+        ways.push(in_lines(std.enc.base64_str(std.bytes.of_str(file), .Standard), 76, ""))
+    }
+    // Each stands between ordinary lines, so that one too many would be seen to go.
+    let texts: Vec<str> = []
+    for i in 0..ways.len() { texts.push("before $i"); texts.push(ways[i].clone()) }
+    for o in ordinary() { texts.push(o.clone()) }
+    std.sys.write_text("${p.dir}/gives.json", std.json.encode(texts))?
+    let env: Map<str, str> = Map.new()
+    env.insert("ACME_KEY", if whole_file { file } else { key })
+    p.controls("{\"gives\":\"gives.json\"}")?
+    let answers: Vec<Ran> = [p.run(["ship"], env)]
+    let ids = p.ids()
+    if answers[0].code != 0 || ids.is_empty() { return .Some("ship: ${answers[0].line}") }
+    p.controls("{\"gives\":\"gives.json\",\"behaviour\":{\"uploading\":\"failed in every spelling\"}}")?
+    answers.push(p.run(["ship"], env))
+    if answers[1].code != 1 { return .Some("exit ${answers[1].code}: ${answers[1].line}") }
+    std.sys.write_text("${p.dir}/answers.log", std.text.join([a.line.clone() for a in answers], "\n"))?
+
+    let secrets: Vec<str> = [made_up("key", 397), packed[40..packed.len() - 44].clone()]
+    if whole_file {
+        // The file in Base64 is cut into lines anywhere, also in the middle of a secret.
+        let whole = std.enc.base64_str(std.bytes.of_str(file), .Standard)
+        for s in [client.clone(), password.clone()] {
+            let at = std.text.find(file, s) ?? 0
+            secrets.push(whole[at * 4 / 3 + 2..(at + s.len()) * 4 / 3 - 1].clone())
+            secrets.push(s.clone())
+        }
+    }
+    let written: Vec<str> = ["answers.log", "stderr.log", "notices.jsonl", "given.log"]
+    for entry in std.sys.Fs.list("${p.dir}/.release-records")? { if entry.kind is .File { written.push(".release-records/${entry.name}") } }
+    for name in written {
+        let text = std.sys.Fs.read_text("${p.dir}/$name") ?? return .Some("$name was not written")
+        for secret in secrets {
+            // Any eight letters of it, wherever it was cut.
+            for at in 0..secret.len() - 8 { if text.contains(secret[at..at + 8].clone()) { return .Some("$name holds letter $at of a secret, near ${near(text, secret[at..at + 8].clone())}") } }
+        }
+    }
+    let errors = std.sys.Fs.read_text("${p.dir}/stderr.log") ?? ""
+    let kept = std.sys.Fs.read_text("${p.dir}/.release-records/${ids[0]}.json") ?? ""
+    for line in ordinary() {
+        if !errors.contains("\n$line\n") { return .Some("gone from stderr: $line") }
+        if !kept.contains(std.json.encode(line)) { return .Some("gone from the journal: $line") }
+    }
+    for i in 0..ways.len() { if !errors.contains("before $i\n") { return .Some("gone from stderr: before $i") } }
+    .None
+}
+
+/// What stands around `part`, for whoever reads the failure.
+priv fn near(text: str, part: str) -> str {
+    let at = std.text.find(text, part) ?? 0
+    std.json.encode(text[text.floor_char_boundary(at - std.num.min(at, 40))..text.floor_char_boundary(std.num.min(at + 40, text.len()))].clone())
+}

@@ -1,0 +1,284 @@
+/// What a later release concludes about a call, from the files it left and where they are.
+namespace release
+
+priv const AT: str = "/journal"
+priv const NAME: str = "rel_1.upload.1"
+
+/// Whether something of the call is still there.
+priv service Orphans { fn any() -> bool; }
+priv layer Orphans.Yes: Orphans { fn any() -> bool { true } }
+priv layer Orphans.No: Orphans { fn any() -> bool { false } }
+
+priv layer keep.Keep.WithOrphans: keep.Keep needs { Orphans } {
+    fn here() -> str { "boot-1/space" }
+    fn adopt_orphans() -> bool { true }
+    fn share(_fd: i32, _with_children: bool) {}
+    fn survivors(_call: str, _lock: str) -> Vec<u32> fails { keep.Unseen } { if Orphans.any() { [7] } else { [] } }
+    fn end_all(_call: str, _lock: str) -> keep.Cleared { .All }
+    fn node_lock(_key: str) -> Option<std.os.Fd> { .None }
+    fn become(_path: str, _args: Vec<str>, _env: Vec<str>) {}
+}
+
+/// A call made one second after the clock's start, with a limit ten seconds later.
+priv fn made(move on: Option<str>) -> Issue { Issue { count: 1, at: Moment { ms: 1000 }, on, until: .Some(Moment { ms: 11_000 }), ended: .None } }
+priv fn here() -> Option<str> { .Some("boot-1/space:$AT") }
+
+priv fn told_of(i: Issue) -> Fate needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } { fate(AT, NAME, Made { at: i.at, on: i.on.clone(), until: i.until, ended: i.ended }, 120_000)? }
+
+bundle Quiet = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, Orphans.No, keep.Keep.WithOrphans }
+
+test "a call that was prepared but never started is closed, and stays closed" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        prepare_call(AT, NAME)?
+        assert told_of(made(here()))? is .Ended { .. }
+        assert progress(AT, NAME)? is .Some(.Closed { .. })
+    }
+}
+
+test "a missing lock, another boot, a moved folder and the Node version are all unknown, never ended" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        assert told_of(made(here()))? == .Unknown(11_000)
+        prepare_call(AT, NAME)?
+        for on in [Option<str>.None, .Some("boot-2/space:$AT"), .Some("boot-1/space:/elsewhere"), .Some("")] {
+            assert told_of(made(on.clone()))? == .Unknown(11_000)
+        }
+        // Node names no limit, so the step's own time limit is taken.
+        assert told_of(Issue { until: .None, ..made(.None) })? == .Unknown(121_000)
+    }
+}
+
+test "an unknown call settles from the first look when that is after its limit, and looking again does not restart it" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        std.sys.Clock.TestControl.advance(std.time.seconds(60))
+        let first = told_of(made(.None))?
+        assert first is .Unknown { until } && until >= 60_000
+        std.sys.Clock.TestControl.advance(std.time.seconds(30))
+        assert told_of(made(.None))? == first
+    }
+}
+
+test "a call that was made elsewhere is running while anything carries its mark" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, Orphans.Yes, keep.Keep.WithOrphans } {
+        std.sys.Fs.make_dir_all(AT)?
+        for on in [Option<str>.None, .Some("boot-1/space:/elsewhere"), here()] {
+            assert told_of(made(on.clone()))? == .Running(11_000)
+        }
+    }
+}
+
+test "what v1.3.8 has not cleared is running until its limit, and refused after it" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        let marker = "$AT/.rel_1.writing"
+        for kept in ["", "upload"] {
+            std.sys.write_text(marker, kept)?
+            assert told_of(made(.None))? == .Running(11_000)
+        }
+        std.sys.Clock.TestControl.advance(std.time.seconds(60))
+        let refused = ""
+        let _ = told_of(made(.None)) catch { Refusal { reason, next } => { refused = "$reason: $next"; .Ended(0) }, _ => ? }
+        assert refused.starts_with("previous-write-not-cleared: ") && refused.contains("remove $marker.")
+        // Only a helper of a step that answered is left, which is not the write.
+        std.sys.write_text(marker, "upload answered")?
+        assert told_of(made(.None))? is .Unknown { .. }
+    }
+}
+
+test "a confirmed write of v1.3.8 has ended, unless its guard says that a helper of it is left" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        let vouched = Made { at: Moment { ms: 1000 }, on: .None, until: .None, ended: .None, vouched: true }
+        assert fate(AT, NAME, vouched, 120_000)? == .Ended(1000)
+        std.sys.write_text("$AT/.rel_1.writing", "upload answered")?
+        assert fate(AT, NAME, vouched, 120_000)? is .Unknown { .. }
+    }
+}
+
+test "a held lock is a running call; a keeper's word outlives the lock and the folder" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        prepare_call(AT, NAME)?
+        save_progress(AT, NAME, .Running)?
+        let .Some(held) = try_lock(lock_of(AT, NAME), .ReadWriteNoFollow)? else { return }
+        defer std.sys.Fs.close_quiet(move held)
+        assert told_of(made(here()))? == .Running(11_000)
+        save_progress(AT, NAME, .Ended { at: Moment { ms: 5000 }, ending: .Exited { code: 0, said: heard("{}") }, certain: true })?
+        // A helper of a finished step may keep the lock for as long as it likes.
+        assert told_of(made(here()))? == .Ended(5000)
+        assert told_of(made(.Some("boot-9/space:/copy")))? == .Ended(5000)
+    }
+}
+
+test "a killed keeper leaves its call running while anything of it is found, and unknown after" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, Orphans.Yes, keep.Keep.WithOrphans } {
+        std.sys.Fs.make_dir_all(AT)?
+        prepare_call(AT, NAME)?
+        save_progress(AT, NAME, .Running)?
+        assert told_of(made(here()))? == .Running(11_000)
+    }
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        prepare_call(AT, NAME)?
+        save_progress(AT, NAME, .Running)?
+        assert told_of(made(here()))? == .Unknown(11_000)
+        assert progress(AT, NAME)? is .Some(.Gone { .. })
+    }
+}
+
+test "a failed step whose leavings could not all be accounted for is unknown" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        save_progress(AT, NAME, .Ended { at: Moment { ms: 12_000 }, ending: .Signalled, certain: false })?
+        assert told_of(made(here()))? == .Unknown(12_000)
+    }
+}
+
+// Not knowing is not the same as knowing that it ended
+
+/// What the made-up system answers when it is asked about processes.
+shareable service System {
+    fn set(search: Search, cleared: keep.Cleared, adopts: bool);
+    fn search() -> Search;
+    fn cleared() -> keep.Cleared;
+    fn adopts() -> bool;
+}
+
+@derive(Copy)
+struct Answers { search: Search = .Nothing, cleared: keep.Cleared = .All, adopts: bool = true }
+
+layer System.Told: System {
+    let state: std.sync.Shared<std.sync.Mutex<Answers>> = std.sync.Shared.new_mutex<Answers>(Answers {})
+    fn set(search: Search, cleared: keep.Cleared, adopts: bool) { std.sync.Shared.with_mutex(state) { mut a => a = Answers { search, cleared, adopts } } }
+    fn search() -> Search { std.sync.Shared.with_mutex(state) { mut a => a.search } }
+    fn cleared() -> keep.Cleared { std.sync.Shared.with_mutex(state) { mut a => a.cleared } }
+    fn adopts() -> bool { std.sync.Shared.with_mutex(state) { mut a => a.adopts } }
+}
+
+layer keep.Keep.AsTold: keep.Keep needs { System } {
+    fn here() -> str { "boot-1/space" }
+    fn adopt_orphans() -> bool { System.adopts() }
+    fn share(_fd: i32, _with_children: bool) {}
+    fn survivors(_call: str, _lock: str) -> Vec<u32> fails { keep.Unseen } {
+        match System.search() { .Found => [7], .Failed => fail keep.Unseen {}, _ => [] }
+    }
+    fn end_all(_call: str, _lock: str) -> keep.Cleared { System.cleared() }
+    fn node_lock(_key: str) -> Option<std.os.Fd> { .None }
+    fn become(_path: str, _args: Vec<str>, _env: Vec<str>) {}
+}
+
+bundle Doubtful = { std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, System.Told, keep.Keep.AsTold }
+
+/// What a release that looks at the call makes of it, in one word.
+fn seen_as(on: Option<str>) -> str needs { std.sys.Fs, std.sys.Clock, keep.Keep } {
+    let f = told_of(made(on.clone())) catch {
+        Unreadable { path } => return "stops at $path",
+        Refusal { reason, .. } => return "refuses: $reason",
+        std.sys.IoError { .. } => return "stops",
+    }
+    match f { .Ended { .. } => "ended", .Running { .. } => "running", .Unknown { .. } => "unknown" }
+}
+
+test "only a saved word, or a lock that is free for a call that has none, says that a call has ended" {
+    let words = [
+        ("", "none"), ("garbage", "damaged"), ("{\"Ended\":{\"at\":\"1970-01-01T00:00:05.000Z\"}}", "damaged"), ("\"Finished\"", "damaged"), ("\"Running\"", "running")
+        ("{\"Ended\":{\"at\":\"1970-01-01T00:00:05.000Z\",\"ending\":{\"Exited\":{\"code\":0,\"said\":{\"Object\":{\"text\":\"{}\"}}}},\"certain\":true}}", "over"), ("{\"Closed\":{\"at\":\"1970-01-01T00:00:05.000Z\"}}", "over")
+        ("{\"Ended\":{\"at\":\"1970-01-01T00:00:05.000Z\",\"ending\":\"Signalled\",\"certain\":false}}", "unsure"), ("{\"Gone\":{\"at\":\"1970-01-01T00:00:05.000Z\"}}", "unsure")
+    ]
+    let looked: u64 = 0
+    for word in words { for lock in ["missing", "free", "held"] { for local in [true, false] { for search in [Search.Nothing, .Found, .Failed] {
+        provide { Doubtful } {
+            std.sys.Fs.make_dir_all(AT)?
+            System.set(search, .All, true)
+            if lock != "missing" { prepare_call(AT, NAME)? }
+            if !word.0.is_empty() { std.sys.write_text(reply_of(AT, NAME), word.0)? }
+            let other: Option<std.os.Fd> = if lock == "held" { try_lock(lock_of(AT, NAME), .ReadWriteNoFollow)? } else { .None }
+            let on: Option<str> = if local { here() } else { .Some("boot-9/space:$AT") }
+            let got = seen_as(on)
+            // Said again without the product's words: what each combination has to mean.
+            let want = if word.1 == "damaged" { "stops at ${reply_of(AT, NAME)}" }
+                else if word.1 == "over" { "ended" }
+                else if word.1 == "unsure" { "unknown" }
+                else if lock == "held" || (search is .Found && !(word.1 == "none" && local && lock == "free")) { "running" }
+                else if word.1 == "none" && local && lock == "free" { "ended" }
+                else { "unknown" }
+            let what = "${word.1}, lock $lock, ${if local { "here" } else { "elsewhere" }}, $search"
+            assert "$what: $got" == "$what: $want"
+            // A word is changed only by one that is as good, and never when it could not be read or the search failed.
+            let after = std.sys.Fs.read_text(reply_of(AT, NAME)) ?? ""
+            let closes = want == "ended" && word.1 == "none"
+            let gives_up = word.1 == "running" && local && lock == "free" && search is .Nothing
+            assert (after != word.0) == (closes || gives_up)
+            // Asked again, it says the same.
+            assert "$what: ${seen_as(on)}" == "$what: $got"
+            if move other is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+        }
+        looked += 1
+    } } } }
+    assert looked == 162
+}
+
+test "a marker of the Node version that cannot be read stops the command, and one that says answered does not count" {
+    for c in [("upload", "running"), ("", "running"), ("upload answered", "unknown")] {
+        provide { Doubtful } {
+            std.sys.Fs.make_dir_all(AT)?
+            std.sys.write_text("$AT/.rel_1.writing", c.0)?
+            assert seen_as(.None) == c.1
+        }
+    }
+    provide { Doubtful } {
+        std.sys.Fs.make_dir_all(AT)?
+        std.sys.Fs.write_atomic("$AT/.rel_1.writing", [0xFFu8, 0xFE])?
+        assert seen_as(.None) == "stops at $AT/.rel_1.writing"
+    }
+}
+
+/// A step that ends as it is told to.
+priv service Fate.Of { fn ending() -> Ending; }
+priv layer Fate.Of.Failed: Fate.Of { fn ending() -> Ending { .Exited { code: 1, said: heard("") } } }
+priv layer Fate.Of.Killed: Fate.Of { fn ending() -> Ending { .Signalled } }
+priv layer Fate.Of.Late: Fate.Of { fn ending() -> Ending { .OutOfTime } }
+priv layer Fate.Of.Good: Fate.Of { fn ending() -> Ending { .Exited { code: 0, said: heard("{}") } } }
+priv layer Fate.Of.Never: Fate.Of { fn ending() -> Ending { .NotStarted } }
+
+priv layer Steps.Ending: Steps needs { Fate.Of } {
+    fn ask(_program: str, _question: Question, _input: str, _limit_ms: u64, _environment: StepEnvironment) -> Ending { .NotStarted }
+    fn notify(_program: str, _input: str, _limit_ms: u64, _environment: StepEnvironment) -> Ending { .NotStarted }
+    fn write(_order: Order, _limit_ms: u64, _environment: StepEnvironment, _lock: i32) -> Ending { Fate.Of.ending() }
+}
+
+/// Whether the keeper saves that nothing of the step is left, for every way of clearing up.
+priv fn vouches() -> str needs { Steps, System, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable } {
+    let told = ""
+    for cleared in [keep.Cleared.All, .SomeLeft, .CannotTell] { for adopts in [true, false] {
+        System.set(.Nothing, cleared, adopts)
+        for path in [reply_of(AT, NAME), "$AT/rel_1.json"] { remove_quiet(path) }
+        std.sys.Fs.make_dir_all(AT)?
+        prepare_call(AT, NAME)?
+        let r = a_record("rel_1")
+        r.set_issue(.Upload, made(here()))
+        note("$AT/rel_1.json", std.json.encode(r))?
+        keep_watch(Order { journal: AT, release: "rel_1", step: .Upload, count: 1, call: NAME, checkout: "/", program: "p", input: "", until: Moment { ms: 11_000 }, hidden: [], address: .None })?
+        told.push(if progress(AT, NAME)? is .Some(.Ended { certain, .. }) { if certain { "yes " } else { "no " } } else { "? " })
+    } }
+    told
+}
+
+test "after a step that did not succeed, a keeper vouches for the end only if all of it was cleared up" {
+    let strictly = "yes no no no no no "
+    provide { Doubtful, std.sys.Env.Test, Fate.Of.Failed, Steps.Ending } { assert vouches()? == strictly }
+    provide { Doubtful, std.sys.Env.Test, Fate.Of.Killed, Steps.Ending } { assert vouches()? == strictly }
+    provide { Doubtful, std.sys.Env.Test, Fate.Of.Late, Steps.Ending } { assert vouches()? == strictly }
+    // What an answered step leaves is a helper, and what never started left nothing.
+    provide { Doubtful, std.sys.Env.Test, Fate.Of.Good, Steps.Ending } { assert vouches()? == "yes yes yes yes yes yes " }
+    provide { Doubtful, std.sys.Env.Test, Fate.Of.Never, Steps.Ending } { assert vouches()? == "yes yes yes yes yes yes " }
+}
+
+test "a keeper that is a millisecond late does not start, and one that is not does" {
+    for c in [(999i64, Start.Run), (1000, .Close), (1001, .Close)] {
+        assert may_start(.None, c.0, 1000) == c.1
+        for word in [Word.Running, .Closed(5), .Gone(5), .Ended { at: 5, certain: true }] { assert may_start(.Some(word), c.0, 1000) == .Leave }
+    }
+}

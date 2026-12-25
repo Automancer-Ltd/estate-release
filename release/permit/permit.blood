@@ -1,0 +1,129 @@
+/// Permission to write. It is a value in memory, made from evidence and never from a record's
+/// state alone, and it is worth nothing without the route's lock.
+///
+/// The fields here are private to this namespace, so nothing else in the program can make one of
+/// these up. An [[Intent]] is also linear: it is spent once, on one call.
+namespace release.permit
+
+/// The route, held. Nothing else writes on it until this is released.
+pub linear struct Route { priv held: release.Held }
+
+/// Takes the route, or nothing if somebody else has it.
+pub fn Route.take(j: release.Journal, name: str) -> Option<Route> needs { std.sys.Fs, keep.Keep } fails { std.sys.IoError } {
+    if move j.hold_if_free(release.route_lock(name))? is .Some(held) { return .Some(Route { held: move held }) }
+    .None
+}
+
+pub fn Route.release(move r: Route) needs { std.sys.Fs } {
+    let Route { held } = move r
+    release.Held.release(move held)
+}
+
+/// A plan that was read in this command and is, in every part, the one that was rehearsed.
+pub struct Checked { priv plan: release.Plan }
+
+/// Why a plan may not be carried out.
+@derive(Copy, Eq, Show)
+pub enum Unfit { Changed, NeedsApproval }
+
+pub fn Checked.of(r: release.Record, plan: release.Plan) -> Checked fails { Unfit } {
+    if r.context.plan != .Some(plan.clone()) { fail Unfit.Changed }
+    if plan.change is .NeedsApproval { fail Unfit.NeedsApproval }
+    Checked { plan: plan.clone() }
+}
+
+/// How long what was seen live may be relied on before the first write: a minute from when the
+/// reading began.
+pub const LASTS_NS: u64 = 60_000_000_000
+
+/// What was live when this command looked, once the plan was found to be fit. It becomes the way back.
+pub struct Seen { priv artifact: release.Artifact, priv point: release.Live, priv until: u64 }
+
+/// `since` is when the reading began: it may be true from then on, and no later.
+pub fn Seen.of(r: release.Record, _checked: Checked, point: release.Live, since: u64) -> Seen fails { Inconsistent } {
+    let artifact = r.context.artifact.clone() ?? fail Inconsistent { why: "no artifact" }
+    if artifact.commit != r.commit { fail Inconsistent { why: "the artifact of another commit" } }
+    Seen { artifact, point: point.clone(), until: since + LASTS_NS }
+}
+
+/// Whether it is too old to go back to.
+pub fn Seen.is_stale(s: Seen) -> bool needs { std.sys.Clock } { std.sys.Clock.now() >= s.until }
+
+pub fn Seen.point(s: Seen) -> release.Live { s.point.clone() }
+
+/// The steps that a release goes forward by.
+@derive(Copy, Eq)
+pub enum Forward { Migrate, Upload }
+
+/// Permission for one step of one release that has a write on the disk already, or an approval that
+/// is newer than anything else that was read.
+pub struct Permit { priv step: release.WritingStep, priv basis: Basis }
+
+/// A first write that only lacks the approval. It cannot save an intent.
+pub struct Proposal { priv step: release.WritingStep, priv seen: Seen }
+
+/// What a release may go into a writing phase with.
+pub enum Right { First { proposal: Proposal }, Going { permit: Permit } }
+
+pub fn Right.step(r: Right) -> release.WritingStep { match r { .First { proposal } => proposal.step, .Going { permit } => permit.step } }
+
+priv fn Forward.step(f: Forward) -> release.WritingStep { match f { .Migrate => .Migrate, .Upload => .Upload } }
+
+/// For a release that has not written yet.
+pub fn Right.first(_route: Route, seen: Seen, step: Forward) -> Right { .First(Proposal { step: step.step(), seen: seen.clone() }) }
+
+/// Whether what was seen live is too old to go back to.
+pub fn Proposal.is_stale(p: Proposal) -> bool needs { std.sys.Clock } { p.seen.is_stale() }
+
+/// The same proposal on what was seen just now.
+pub fn Proposal.seeing(p: Proposal, seen: Seen) -> Proposal { Proposal { step: p.step, seen: seen.clone() } }
+
+/// `checked` is a plan that was read after everything else.
+pub fn Proposal.approved(p: Proposal, checked: Checked) -> Permit {
+    Permit { step: p.step, basis: Basis { artifact: p.seen.artifact.clone(), plan: checked.plan.clone(), point: p.seen.point.clone() } }
+}
+
+/// For a release that has a write on the disk. Nothing if it has not, or is not at that step.
+pub fn Right.continued(_route: Route, r: release.Record, step: Forward) -> Option<Right> fails { Inconsistent } {
+    match (place_of(r)?, step) {
+        (.Migrating { basis }, .Migrate) | (.Uploading { basis }, .Upload) => .Some(.Going(Permit { step: step.step(), basis })),
+        _ => .None,
+    }
+}
+
+/// To go back to where a release began. Nothing if it is not on its way back.
+pub fn Right.back(_route: Route, r: release.Record) -> Option<Right> fails { Inconsistent } {
+    if place_of(r)? is .Returning { basis } { .Some(.Going(Permit { step: .Rollback, basis })) } else { .None }
+}
+
+/// One call that is on the disk. Only a keeper can use it, and only once.
+pub linear struct Intent { priv order: release.Order }
+
+/// What a call needs beside the permit.
+pub struct Call { pub count: u64, pub limit_ms: u64, pub checkout: str, pub program: str, pub digest: str, pub input: str, pub hidden: Vec<str> }
+
+pub fn Permit.step(p: Permit) -> release.WritingStep { p.step }
+
+/// Saves the intent to call `do`, with the way back it rests on. When this returns, it is on the disk.
+pub fn Permit.intend(p: Permit, route: Route, j: release.Journal, mut r: release.Record, call: Call) -> Intent
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, release.Unreadable, release.Busy } {
+    let name = release.call_name(r.id, p.step, call.count)
+    let at = release.Moment.now()
+    let until = release.Moment { ms: at.ms + call.limit_ms.to_i64() }
+    release.prepare_call(j.dir, name)?
+    let on = release.place(j.dir)
+    r.context.rollback_point = .Some(p.basis.point.clone())
+    r.set_issue(p.step, release.Issue { count: call.count, at, on: if on.is_empty() { .None } else { .Some(on) }, until: .Some(until), ended: .None })
+    r.touch(release.Moment.now())
+    j.save(r)?
+    Intent { order: release.Order {
+        journal: j.dir.clone(), release: r.id.clone(), step: p.step, count: call.count, call: name, checkout: call.checkout.clone(), program: call.program.clone(), digest: call.digest.clone()
+        input: call.input.clone(), until, hidden: call.hidden.clone(), address: route.held.address_fd()
+    } }
+}
+
+/// Hands the call to whoever makes it.
+pub fn Intent.spend(move i: Intent) -> release.Order {
+    let Intent { order } = move i
+    order
+}

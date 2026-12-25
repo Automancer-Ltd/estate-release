@@ -5,68 +5,62 @@ on:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
-  artifact-metadata: write
+  contents: read
 
 concurrency:
   group: publish-${{ github.ref }}
 
 jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      ref: ${{ github.sha }}
+
+  # Runs none of the built programs except the packer, which it builds itself.
   publish:
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 24
-      - name: Check the tag matches the package version
+      - name: Check the tag matches the version, which a test ties to the program's own
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          expected="v$(node --print 'require("./package.json").version')"
-          if [[ "$TAG" != "$expected" ]]; then
-            echo "Release tag $TAG must match $expected"
-            exit 1
-          fi
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - run: pnpm install --frozen-lockfile
-        timeout-minutes: 3
-      # Reuse a green CI check on the exact tagged SHA instead of running
-      # pnpm check/test twice; if the tag points at an untested SHA, prove it here.
-      - name: Check whether exact-SHA CI already passed
-        id: ci-proof
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.sha }}
-          REPO: ${{ github.repository }}
-        run: |
-          passed="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&status=completed&per_page=20" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success" and (.event == "push" or .event == "pull_request"))] | length' 2>/dev/null || echo 0)"
-          if [[ "${passed:-0}" -gt 0 ]]; then
-            echo "reuse=true" >> "$GITHUB_OUTPUT"
-            echo "Reusing green exact-SHA CI proof for $SHA ($passed matching run(s))."
-          else
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.ci-proof.outputs.reuse != 'true'
-        run: pnpm check
-      - if: steps.ci-proof.outputs.reuse != 'true'
-        run: pnpm test
-      - run: pnpm build
-      - run: launcher/test.sh
-      - name: Attest the bundle's build provenance
+          grep -qxF "    version: \"${TAG#v}\"" release/package.blood || { echo "release/package.blood is not at ${TAG#v}"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: program-*
+          path: dist
+          merge-multiple: true
+      - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
+      - run: |
+          blood pkg fetch
+          blood build trial.main --dev -o pack
+          ./pack pack dist/release.mjs linux-x64=dist/release-linux-x64 linux-arm64=dist/release-linux-arm64 darwin-arm64=dist/release-darwin-arm64
+      - name: Attest who built each file
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/release.mjs
+          subject-path: |
+            dist/release-linux-x64
+            dist/release-linux-arm64
+            dist/release-darwin-arm64
+            dist/release.mjs
       - name: Publish numbered release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          # Installed launchers compare this whole file, so it holds the one line they expect.
           (cd dist && sha256sum release.mjs > SHA256SUMS)
-          gh release create "$TAG" --verify-tag --generate-notes dist/release.mjs dist/SHA256SUMS
+          gh release create "$TAG" --verify-tag --generate-notes dist/release-* dist/release.mjs dist/SHA256SUMS

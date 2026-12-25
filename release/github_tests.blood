@@ -1,0 +1,434 @@
+/// What is read from GitHub: tags, files of a release, and the journal kept with a run.
+namespace release
+
+priv const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+priv const OBJECT: str = "cccccccccccccccccccccccccccccccccccccccc"
+
+test "only v1.2.3 is a numbered tag, and later ones come after earlier ones" {
+    for bad in ["1.2.3", "v1", "v1.2", "v1.2.3.4", "v1.2.x", "v1..3", "v1.2.-3", "v1.02.3", "v1.2.3-rc.1", "v1.2.3+build", "v1.2.99999999999999999999", "main", ""] { assert numbered(bad) is .None }
+    let tags = ["v0.0.1", "v0.0.999999", "v0.1.0", "v0.10.0", "v0.999999.999999", "v1.0.0", "v1.0.2", "v1.0.10", "v1.2.0", "v1.2.1000000", "v2.0.0"]
+    let so_far: Vec<(str, str)> = []
+    for tag in tags {
+        so_far.insert(so_far.len() / 2, (tag.clone(), A))?
+        assert numbered_tag(so_far, A) == .Some(tag.clone())
+    }
+}
+
+test "a tag stands for the commit it points to, and a pin for the newest numbered tag there" {
+    let all = tags_in("001e# service\n$OBJECT refs/heads/main\nshort refs/tags/v9.0.0\n€€€€€€€€€€€€€€ refs/tags/v8.0.0\n003d$OBJECT refs/tags/v1\n003d$A refs/tags/v1^{}\n003d$A refs/tags/v1.2.0\n003d$A refs/tags/v1.10.0\n003d$A refs/tags/v1.9.0\n003d$A refs/tags/nightly\n003d$B refs/tags/v2.0.0\n003d$OBJECT refs/tags/v2.0.0\n0000")
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    assert ["${t.0} ${t.1[0..1].clone()}" for t in all] == ["nightly a", "v1 a", "v1.10.0 a", "v1.2.0 a", "v1.9.0 a", "v2.0.0 b"]
+    assert numbered_tag(all, "v1") == .Some("v1.10.0") && numbered_tag(all, A) == .Some("v1.10.0") && numbered_tag(all, B) == .Some("v2.0.0")
+    assert numbered_tag(all, OBJECT) is .None && numbered_tag([("v1.2.0", A)], "v1") is .None
+}
+
+/// GitHub's answer to one address, or to everything if it is empty.
+priv fn answering(url: str, status: u16, body: str) -> http.ClientStubConfig {
+    let c = http.ClientStubConfig.empty()
+    c.routes = [http.StubRoute { method: .Some(.Get), matcher: if url.is_empty() { .Any } else { .Url { url: url.clone() } }, reply: .Ok { status, body: [b for b in std.bytes.of_str(body)] } }]
+    c
+}
+
+priv fn why_no_file() -> Option<Unfetched> needs { http.Client } {
+    let _ = release_file("v1.0.0", "file") catch { u => return .Some(u) }
+    .None
+}
+
+priv fn why_no_tags() -> Option<Unfetched> needs { http.Client } {
+    let _ = tags() catch { u => return .Some(u) }
+    .None
+}
+
+/// Every way of not getting something, how it is told, and whether to ask again.
+priv const ANSWERS: [(u16, str, bool); 11] = [
+    (404, "GitHub has no THING (status 404)", false), (401, "GitHub did not give THING (status 401): the token may not read it", false)
+    (403, "GitHub did not give THING (status 403): the token may not read it", false), (410, "GitHub did not give THING (status 410)", false), (429, "GitHub did not give THING (status 429)", true)
+    (500, "GitHub did not give THING (status 500)", true), (502, "GitHub did not give THING (status 502)", true), (503, "GitHub did not give THING (status 503)", true), (304, "GitHub did not give THING (status 304)", false), (300, "GitHub did not give THING (status 300)", false), (499, "GitHub did not give THING (status 499)", false)
+]
+
+test "GitHub has none, will not say, and could not be asked are three answers, and nobody is sent a token for a public file" {
+    for c in ANSWERS {
+        provide { http.Client.Stub(answering("", c.0, "secret text of the answer")) } {
+            for asked in [0u64, 1] {
+                let why = if asked == 0 { why_no_file() } else { why_no_tags() }
+                assert why is .Some(u) && u.told("THING") == c.1 && u.may_pass() == c.2
+            }
+            for r in http.ClientStubCtrl.requests() { assert !r.headers.contains("Authorization") }
+        }
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        assert why_no_file() is .Some(u) && u.may_pass() && u.told("the file").starts_with("could not ask GitHub for the file: ")
+    }
+    provide { http.Client.Stub(answering("", 200, "content")) } {
+        assert std.text.from_utf8_lossy(release_file("v1.0.0", "file")?) == "content"
+        // A page that is no list of tags is not taken for a repository without any.
+        assert why_no_tags() is .Some(u) && u.told("the tags") == "what GitHub gave as the tags cannot be read: it names no tag"
+    }
+}
+
+test "an address in a failure is cut to its host, because the rest can carry a signature" {
+    assert without_addresses("Connect { detail: https://files.example/a/b?sig=abc refused }") == "Connect { detail: https://files.example refused }"
+    assert without_addresses("no address here / at all?") == "no address here / at all?" && without_addresses("http://h?sig=1") == "http://h"
+}
+
+priv const ID1: str = "rel_00000000-0000-4000-8000-000000000001"
+priv const ID2: str = "rel_00000000-0000-4000-8000-000000000002"
+
+priv fn listed(id: u64, name: str, day: u64, expired: bool) -> str { "{\"id\":$id,\"name\":\"$name\",\"created_at\":\"2026-01-${10 + day}T00:00:00Z\",\"expired\":$expired}" }
+
+priv fn page(n: u64, artifacts: Vec<str>) -> http.StubRoute {
+    http.StubRoute.text(.Get, .Url { url: "https://api.github.com/repos/acme/web/actions/runs/7/artifacts?per_page=100&page=$n" }, 200, "{\"total_count\":1,\"artifacts\":[${std.text.join(artifacts, ",")}]}")
+}
+
+/// The archive of an artifact.
+priv fn zipped(id: u64, files: Vec<(str, str)>) -> http.StubRoute fails { zip.Error } {
+    let a = zip.Archive.new()
+    for f in files { a.put(f.0, std.bytes.of_str(f.1), .Deflated)? }
+    http.StubRoute { method: .Some(.Get), matcher: .Url { url: "https://api.github.com/repos/acme/web/actions/artifacts/$id/zip" }, reply: .Ok { status: 200, body: a.to_bytes() } }
+}
+
+/// A saved release at its `seq`th save.
+priv fn at_save(id: str, state: State, seq: u64) -> Record {
+    let r = a_record(id)
+    r.state = state
+    r.seq = seq
+    r.context.upload = .Some(Deployments { deployments: Map.new() })
+    r.context.live = .Some(Live { services: Map.new() })
+    r.context.write_started_at = .Some(Moment { ms: seq.to_i64() })
+    r
+}
+
+priv fn file_of(r: Record) -> (str, str) { ("${r.id}.json", "${std.json.encode(r)}\n") }
+
+priv fn order_file(ids: Vec<str>) -> (str, str) { (writers_name(ROUTE), std.json.encode(Writers { route: ROUTE, order: ids.clone() })) }
+
+/// Answers from the same made-up GitHub as everything else, which also keeps what it was asked.
+layer Api.Stubbed: Api needs { http.Client } {
+    fn get(url: str, token: Option<str>, _seconds: u64) -> Got fails { Unfetched } {
+        let request = http.ClientRequest.get(url)
+        if token is .Some(t) { request = request.with_bearer(t) catch { _ => fail Unfetched.NoAnswer { why: "token" } } }
+        let answer = http.Client.execute(request) catch { _ => fail Unfetched.NoAnswer { why: "nobody there" } }
+        Got { status: answer.status, next: answer.headers.get("Location") ?? "", body: answer.body.clone() }
+    }
+}
+
+bundle Job = { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture, keep.Keep.Alone }
+
+/// What the action's inputs would be in a job that asks for the journal of run 7.
+priv fn asking(command: str, release: Option<str>, this_run: str) -> Inputs {
+    Inputs { words: [command.clone()], journal: "/journal", run: "7", this_run: this_run.clone(), repository: "acme/web", release: release.clone(), outputs: "" }
+}
+
+priv fn github_of(routes: Vec<http.StubRoute>) -> http.ClientStubConfig {
+    let c = http.ClientStubConfig.empty()
+    c.routes = routes.clone()
+    c
+}
+
+/// Restores with the token `the-token`, and answers what came of it and how often GitHub was asked.
+priv fn restoring(i: Inputs) -> (Handover, u64) needs { Api, http.ClientStubCtrl, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    std.sys.Env.TestControl.set("ESTATE_RELEASE_GH_TOKEN", "the-token")
+    http.ClientStubCtrl.clear_requests()
+    let came = i.restore()
+    (came, http.ClientStubCtrl.request_count())
+}
+
+test "each way that a list of journals can fail is told apart, and waited for only if that can help" {
+    for c in ANSWERS {
+        provide { Job, Api.Stubbed, http.Client.Stub(answering("", c.0, "x")) } {
+            let from = Moment.now()
+            let (came, asked) = restoring(asking("verify", .Some(ID1), "8"))
+            assert came == .Failed(c.1.replace("THING", "the journals of run 7"))
+            assert asked == if c.2 { 6 } else { 1 } && Moment.now().after(from) == if c.2 { 31_000 } else { 0 }
+            for r in http.ClientStubCtrl.requests() { assert r.headers.get("Authorization") == .Some("Bearer the-token") }
+            // The log says it, and neither the token nor an address.
+            let log = std.sys.Stdio.CaptureControl.stderr_text()?
+            assert !log.contains("the-token") && !log.contains("api.github.com") && (c.2 == false || log.contains(c.1.replace("THING", "the journals of run 7")))
+        }
+    }
+    provide { Job, Api.Stubbed, http.Client.Stub(answering("", 200, "<html>")) } {
+        let (came, asked) = restoring(asking("verify", .Some(ID1), "8"))
+        assert asked == 1 && came is .Failed { why } && why.starts_with("what GitHub gave as the journals of run 7 cannot be read: a list of artifacts without ")
+    }
+    provide { Job, Api.Stubbed, http.Client.Stub(github_of([page(1, [])])) } {
+        let (came, asked) = restoring(asking("verify", .Some(ID1), "8"))
+        assert came == .Missing("run 7 holds no journal of $ID1 yet") && asked == 6
+    }
+}
+
+/// A GitHub that answers with one full page after another, each `after` so many seconds. After 55 it says
+/// that it cannot, and with more than it is given it says nothing.
+layer Api.Slow(after: u64): Api needs { std.sys.Clock } {
+    fn get(_url: str, _token: Option<str>, seconds: u64) -> Got fails { Unfetched } {
+        std.sys.Clock.sleep(std.time.seconds(std.num.min(after, seconds).to_i64()))
+        if after > seconds || after == 55 { fail Unfetched.NoAnswer { why: "after $seconds s" } }
+        let one = "{\"id\":1,\"name\":\"logs\",\"created_at\":\"2026-01-01T00:00:00Z\"}"
+        Got { status: 200, next: "", body: [b for b in std.bytes.of_str("{\"artifacts\":[${std.text.join([one.clone() for _ in 0u64..100], ",")}]}")] }
+    }
+}
+
+test "what is a tag, a full page, an answer and a redirect is told at its edges" {
+    let short = A[0..39].clone()
+    let all = tags_in("$A refs/tags/v3.0.0\n$short refs/tags/v4.0.0\n0$A refs/tags/v5.0.0\n")
+    assert all.len() == 2 && all.contains(("v3.0.0", A)) && all.contains(("v5.0.0", A))
+    // Only a page of 100 can have another one after it.
+    for c in [(99u64, 6u64), (100, 12)] {
+        let listing = [listed(i, "logs", 1, false) for i in 1..c.0 + 1]
+        provide { Job, Api.Stubbed, http.Client.Stub(github_of([page(1, listing), page(2, [])])) } { assert restoring(asking("verify", .Some(ID1), "8")).1 == c.1 }
+    }
+    let other = "https://files.example/x"
+    let to = http.ClientHeaders.new()
+    to.set("Location", other)?
+    // A status, how it is read, and how often anybody is asked.
+    for c in [(299u16, 1u64), (300, 2), (399, 2), (400, 1)] {
+        let first = http.StubRoute { method: .Some(.Get), matcher: .Url { url: "https://api.github.com/x" }, reply: .Ok { status: c.0, headers: to.clone(), body: [b for b in std.bytes.of_str("first")] } }
+        let second = http.StubRoute { method: .Some(.Get), matcher: .Url { url: other.clone() }, reply: .Ok { status: 200, body: [b for b in std.bytes.of_str("second")] } }
+        provide { Job, Api.Stubbed, http.Client.Stub(github_of([first, second])) } {
+            let got = std.text.from_utf8_lossy(ask_api("x", .None, 100_000_000_000) ?? [])
+            assert "${c.0} $got ${http.ClientStubCtrl.request_count()}" == "${c.0} ${match c.0 { 299 => "first", 400 => "", _ => "second" }} ${c.1}"
+        }
+    }
+}
+
+test "taking a journal over ends after five minutes, however many answers are slow" {
+    // Five times 55 seconds and the pauses between them are 290, and the next pause would end after 300.
+    for c in [(1000u64, 300_000u64), (50, 300_000), (55, 290_000)] {
+        provide { Job, Api.Slow(c.0) } {
+            let from = Moment.now()
+            let came = asking("verify", .Some(ID1), "8").restore()
+            let spent = Moment.now().after(from)
+            // The last question gets what is left, and no more. A pause that would end too late is not made.
+            assert came is .Failed { .. } && spent == c.1
+            // No single answer gets more than a minute.
+            assert c.0 == 50 || std.sys.Stdio.CaptureControl.stderr_text()?.contains("after 60 s")
+        }
+    }
+}
+
+test "the token stays with GitHub when an artifact is handed out from another host" {
+    let r = at_save(ID1, .Live, 5)
+    let to = http.ClientHeaders.new()
+    to.set("Location", "https://files.example/signed?sig=abc")?
+    let handed = http.StubRoute { method: .Some(.Get), matcher: .Url { url: "https://api.github.com/repos/acme/web/actions/artifacts/1/zip" }, reply: .Ok { status: 302, headers: to } }
+    let archive = zip.Archive.new()
+    archive.put(file_of(r).0, std.bytes.of_str(file_of(r).1), .Stored)?
+    let there = http.StubRoute { method: .Some(.Get), matcher: .Url { url: "https://files.example/signed?sig=abc" }, reply: .Ok { status: 200, body: archive.to_bytes() } }
+    provide { Job, Api.Stubbed, http.Client.Stub(github_of([page(1, [listed(1, "release-record-$ID1-ship-1", 1, false)]), handed, there])) } {
+        assert restoring(asking("verify", .Some(ID1), "8")).0 is .Taken
+        let sent = [(r.url.clone(), r.headers.contains("Authorization")) for r in http.ClientStubCtrl.requests()]
+        assert sent.len() == 3 && sent[0].1 && sent[1].1 && sent[2] == ("https://files.example/signed?sig=abc", false)
+    }
+}
+
+priv fn why_not(url: str, token: Option<str>) -> Option<Unfetched> needs { Api } {
+    let _ = Api.get(url, token, 60) catch { u => return .Some(u) }
+    .None
+}
+
+/// A `curl` that writes down what it was given and does as it is told.
+priv const CURL: str = "printf '%s\\n' \"$$@\" > \"$$0.args\"\ncat > \"$$0.stdin\"\n. \"$$0.does\""
+
+test "curl is given the address and the token on its standard input only, and nothing but https" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("curl")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let at = dir.path().clone()
+        stand_in(at, "curl", CURL)?
+        provide { Api.Curl("$at/curl") } {
+            std.sys.write_text("$at/curl.does", "printf 'a body'; printf '\\nestate-release-report 302 https://files.example/x?sig=1' >&2")?
+            let a = Api.get("https://api.github.com/x?page=1", .Some("ghs_token.with-odd_characters~+/="), 37)?
+            assert a.status == 302 && a.next == "https://files.example/x?sig=1" && std.text.from_utf8_lossy(a.body) == "a body"
+            assert std.sys.Fs.read_text("$at/curl.args")? == "-q\n--config\n-\n"
+            assert std.sys.Fs.read_text("$at/curl.stdin")? == "url = \"https://api.github.com/x?page=1\"\nproto = \"=https\"\nsilent\nshow-error\nconnect-timeout = 10\nmax-time = 37\nmax-filesize = 64000000\nuser-agent = \"estate-release\"\noutput = \"-\"\nwrite-out = \"%{stderr}\\nestate-release-report %{http_code} %{redirect_url}\"\nheader = \"Authorization: Bearer ghs_token.with-odd_characters~+/=\"\n"
+            let _ = Api.get("https://api.github.com/x", .None, 60)?
+            assert !std.sys.Fs.read_text("$at/curl.stdin")?.contains("Authorization")
+            for c in [
+                ("echo 'curl: (6) Could not resolve host: https://files.example/x?sig=1' >&2; exit 6", "curl ended with 6: curl: (6) Could not resolve host: https://files.example"), ("kill -9 $$$$", "curl was killed")
+                ("printf 'nothing said'", "curl did not say how it went")
+            ] {
+                std.sys.write_text("$at/curl.does", c.0)?
+                let told = if why_not("https://api.github.com/x", .Some("the-token")) is .Some(u) { u.told("it") } else { "" }
+                assert told.ends_with(c.1) && !told.contains("the-token")
+            }
+            std.sys.Fs.remove("$at/curl.args")?
+            for bad in [("http://api.github.com/x", "t"), ("https://a/\"\nproto = \"=http", "t"), ("https://a/x", "t\"\nurl = \"https://b"), ("https://a/x", "t\\"), ("https://a/ x", "t"), ("https://a/x", "t\u{7F}"), ("file:///etc/passwd", "t")] {
+                // It is not even started.
+                assert why_not(bad.0, .Some(bad.1.clone())) is .Some(_) && !std.sys.Fs.exists("$at/curl.args")?
+            }
+        }
+        provide { Api.Curl("$at/missing") } {
+            assert why_not("https://api.github.com/x", .None) is .Some(u) && u.told("it").contains("curl could not be started")
+        }
+    }
+}
+
+test "an artifact that cannot be had or is not what it says is told apart from a missing one" {
+    let r = at_save(ID1, .Live, 5)
+    let list = page(1, [listed(1, "release-record-$ID1-ship-1", 1, false)])
+    let refused = http.StubRoute.text(.Get, .Url { url: "https://api.github.com/repos/acme/web/actions/artifacts/1/zip" }, 403, "x")
+    let garbage = http.StubRoute.text(.Get, .Url { url: "https://api.github.com/repos/acme/web/actions/artifacts/1/zip" }, 200, "no archive")
+    let wrong_order = (writers_name("another"), order_file([ID1]).1)
+    for c in [
+        (refused, "GitHub did not give the journals of run 7 (status 403): the token may not read it"), (garbage, "cannot be read: ")
+        (zipped(1, [("$ID1.json", "{}")])?, "$ID1.json is no record"), (zipped(1, [("$ID1.json", file_of(at_save(ID2, .Live, 5)).1)])?, "$ID1.json holds another release")
+        (zipped(1, [file_of(r), (writers_name(ROUTE), "[]")])?, "is no order of writers"), (zipped(1, [file_of(r), wrong_order])?, "is of another route")
+    ] {
+        provide { Job, Api.Stubbed, http.Client.Stub(github_of([list.clone(), c.0.clone()])) } {
+            let (came, asked) = restoring(asking("verify", .Some(ID1), "8"))
+            assert came is .Failed { why } && why.contains(c.1) && asked == 2
+            assert (std.sys.Fs.list("/journal") ?? []).is_empty()
+        }
+    }
+}
+
+test "the newest journal that holds the release is taken, whatever an older name or another release says" {
+    let old = at_save(ID1, .Live, 5)
+    let new = at_save(ID1, .Held, 9)
+    let other = at_save(ID2, .Live, 20)
+    let routes: Vec<http.StubRoute> = [
+        page(1, [
+            listed(1, "release-record-$ID1-ship-1", 1, false), listed(2, "release-record-$ID1-verify-2", 5, false), listed(3, "release-record", 8, false)
+            listed(4, "release-record-$ID1-verify-4", 9, true), listed(5, "release-record-$ID2-ship-5", 8, false), listed(6, "logs", 9, false), listed(7, "release-record-${ID1}7-ship-7", 9, false)
+        ])
+        zipped(1, [file_of(old)])?, zipped(2, [file_of(new), ("$ID2.text", "not a record"), ("notes.json", "{}")])?, zipped(3, [file_of(other)])?, zipped(4, [file_of(old)])?, zipped(5, [file_of(other)])?
+    ]
+    provide { Job, Api.Stubbed, http.Client.Stub(github_of(routes)) } {
+        // This is what a job may have here already: a release that nobody asked for must not vanish.
+        std.sys.Fs.make_dir_all("/journal")?
+        let mine = file_of(at_save("rel_00000000-0000-4000-8000-000000000003", .Verified, 4))
+        note("/journal/${mine.0}", mine.1)?
+        let (came, _) = restoring(asking("verify", .Some(ID1), "8"))
+        assert came is .Taken && std.sys.Fs.read_text("/journal/$ID1.json")? == file_of(new).1 && std.sys.Fs.read_text("/journal/${mine.0}")? == mine.1
+        assert !std.sys.Fs.exists("/journal/$ID2.json")?
+    }
+    // Only the old bare name, with another release in it: nothing is taken, and what is here stays.
+    provide { Job, Api.Stubbed, http.Client.Stub(github_of([page(1, [listed(3, "release-record", 8, false)]), zipped(3, [file_of(other)])?])) } {
+        std.sys.Fs.make_dir_all("/journal")?
+        note("/journal/$ID1.json", file_of(old).1)?
+        let i = asking("verify", .Some(ID1), "8")
+        let (came, asked) = restoring(i)
+        assert came == .Missing("no journal of run 7 holds $ID1") && asked == 12 && std.sys.Fs.read_text("/journal/$ID1.json")? == file_of(old).1
+        // The sound record that is here is enough.
+        assert i.may_start(came)
+    }
+}
+
+test "a journal that lags behind is waited for, and one state is not another's start" {
+    for c in [
+        ("verify", State.Live, true), ("verify", .Held, true), ("verify", .Verified, true), ("verify", .Doing(.Promoting), false), ("verify", .Failed, false)
+        ("resume", .Failed, true), ("resume", .Held, true), ("resume", .Crashed(.Uploading), true), ("resume", .Live, false), ("resume", .Doing(.Uploading), false)
+        ("rollback", .Live, true), ("rollback", .Failed, true), ("rollback", .Doing(.Promoting), false), ("status", .Doing(.Promoting), true)
+    ] {
+        let r = at_save(ID1, c.1, 5)
+        let routes: Vec<http.StubRoute> = [page(1, [listed(1, "release-record-$ID1-ship-1", 1, false)]), zipped(1, [file_of(r)])?]
+        provide { Job, Api.Stubbed, http.Client.Stub(github_of(routes)) } {
+            let (came, _) = restoring(asking(c.0, .Some(ID1), "8"))
+            assert "${c.0} ${c.1}: ${came is .Taken}" == "${c.0} ${c.1}: ${c.2}"
+            if !c.2 { assert came == .Missing("the journal of run 7 is not the latest yet") }
+        }
+        // Within one run there is only one it can mean.
+        provide { Job, Api.Stubbed, http.Client.Stub(github_of(routes)) } { assert restoring(asking(c.0, .Some(ID1), "7")).0 is .Taken }
+    }
+}
+
+test "what is here is replaced only by a later save of the same release, and a contradiction stops" {
+    for c in [(4u64, "theirs"), (5, "same"), (6, "ours"), (0, "none")] {
+        let theirs = at_save(ID1, .Live, 5)
+        let ours = at_save(ID1, .Live, c.0)
+        provide { Job, Api.Stubbed, http.Client.Stub(github_of([page(1, [listed(1, "release-record-$ID1-ship-1", 1, false)]), zipped(1, [file_of(theirs)])?])) } {
+            std.sys.Fs.make_dir_all("/journal")?
+            if c.1 != "none" { note("/journal/$ID1.json", file_of(ours).1)? }
+            assert restoring(asking("verify", .Some(ID1), "8")).0 is .Taken
+            assert std.sys.Fs.read_text("/journal/$ID1.json")? == if c.1 == "ours" { file_of(ours).1 } else { file_of(theirs).1 }
+        }
+    }
+    // Two saves with one number that are not the same: two machines went on from one place.
+    let theirs = at_save(ID1, .Live, 5)
+    let ours = at_save(ID1, .Held, 5)
+    provide { Job, Api.Stubbed, http.Client.Stub(github_of([page(1, [listed(1, "release-record-$ID1-ship-1", 1, false)]), zipped(1, [file_of(theirs), file_of(at_save(ID2, .Live, 2))])?])) } {
+        std.sys.Fs.make_dir_all("/journal")?
+        note("/journal/$ID1.json", file_of(ours).1)?
+        let (came, asked) = restoring(asking("verify", .Some(ID1), "8"))
+        assert came == .Contradicts("the journal here and the one of run 7 hold two different saves of $ID1") && asked == 2
+        assert std.sys.Fs.read_text("/journal/$ID1.json")? == file_of(ours).1 && !std.sys.Fs.exists("/journal/$ID2.json")?
+    }
+}
+
+test "the order of writers comes along if one goes on from the other, and a stranger is marked as one" {
+    let a = ID1.clone()
+    let cases: Vec<(Vec<str>, Vec<str>, str)> = [
+        // here, there, what is here afterwards, or that it stops
+        (["-"], [a.clone(), "b"], "$a b"), ([a.clone()], [a.clone(), "b"], "$a b"), ([a.clone(), "b", "c"], [a.clone(), "b"], "$a b c"), (["x", "b"], [a.clone(), "b"], "stops"), ([a.clone(), "c"], [a.clone(), "b"], "stops")
+    ]
+    for c in cases {
+        let r = at_save(ID1, .Live, 5)
+        provide { Job, Api.Stubbed, http.Client.Stub(github_of([page(1, [listed(1, "release-record-$ID1-ship-1", 1, false)]), zipped(1, [file_of(r), order_file(c.1.clone())])?])) } {
+            std.sys.Fs.make_dir_all("/journal")?
+            if c.0[0] != "-" { let mine = order_file(c.0.clone()); note("/journal/${mine.0}", mine.1)? }
+            let came = restoring(asking("verify", .Some(ID1), "8")).0
+            let after = Journal { dir: "/journal", github: false }.writers(ROUTE)?
+            if c.2 == "stops" { assert came == .Contradicts("the journal here and the one of run 7 disagree about who wrote last on $ROUTE") && after is .Some(w) && w.order == c.0 && !std.sys.Fs.exists("/journal/$ID1.json")? }
+            else { assert came is .Taken && after is .Some(w) && std.text.join(w.order, " ") == c.2 && w.strangers.is_empty() }
+        }
+    }
+    // A journal of an older version has no order. Its releases may be old ones.
+    provide { Job, Api.Stubbed, http.Client.Stub(github_of([page(1, [listed(1, "release-record-$ID1-ship-1", 1, false)]), zipped(1, [file_of(at_save(ID1, .Live, 50))])?])) } {
+        std.sys.Fs.make_dir_all("/journal")?
+        let mine = file_of(at_save(ID2, .Live, 5))
+        note("/journal/${mine.0}", mine.1)?
+        let order = order_file([ID2])
+        note("/journal/${order.0}", order.1)?
+        assert restoring(asking("rollback", .Some(ID1), "8")).0 is .Taken
+        let j = Journal { dir: "/journal", github: false }
+        assert j.writers(ROUTE)? is .Some(w) && w.strangers == [ID1] && j.last_writer(ROUTE, j.route(ROUTE)?)? is .Unclear
+    }
+}
+
+test "a restore that is cut off at any disk operation leaves every record whole, and is finished by the next" {
+    let theirs = [at_save(ID1, .Live, 5), at_save(ID2, .Live, 6)]
+    let ours = at_save(ID1, .Live, 3)
+    let routes: Vec<http.StubRoute> = [page(1, [listed(1, "release-record-$ID1-ship-1", 1, false)]), zipped(1, [file_of(theirs[0]), file_of(theirs[1]), order_file([ID2, ID1])])?]
+    provide { Job, Api.Stubbed, http.Client.Stub(github_of(routes)) } {
+        let j = Journal { dir: "/journal", github: false }
+        for at in 0..60 {
+            let _ = std.sim.Disk.run(.Reset)?
+            std.sys.Fs.make_dir_all("/journal")?
+            note("/journal/$ID1.json", file_of(ours).1)?
+            if at > 0 { let _ = std.sim.Disk.run(.Cut { at, before: false })? }
+            let _ = restoring(asking("verify", .Some(ID1), "8"))
+            if at > 0 { let _ = std.sim.Disk.run(.CutCrash { seed: at })? }
+            assert j.read(ID1)? is .Some(r) && (r.seq == 3 || r.seq == 5)
+            assert restoring(asking("verify", .Some(ID1), "8")).0 is .Taken
+            assert std.sys.Fs.read_text("/journal/$ID1.json")? == file_of(theirs[0]).1 && std.sys.Fs.read_text("/journal/$ID2.json")? == file_of(theirs[1]).1
+            assert j.writers(ROUTE)? is .Some(w) && w.order == [ID2, ID1] && w.strangers.is_empty()
+        }
+    }
+}
+
+test "after a restore that failed, only a sound record that is here already lets a command start" {
+    provide { Job } {
+        std.sys.Fs.make_dir_all("/journal")?
+        let failed = Handover.Failed("why")
+        let missing = Handover.Missing("why")
+        assert asking("verify", .Some(ID1), "8").may_start(.Taken)
+        for came in [failed.clone(), missing.clone()] { for this_run in ["7", "8"] { assert !asking("verify", .Some(ID1), this_run).may_start(came) } }
+        // The first command of a run has nothing to find, unless nobody could look.
+        assert asking("ship", .None, "7").may_start(missing) && !asking("ship", .None, "7").may_start(failed) && !asking("ship", .None, "8").may_start(missing)
+        note("/journal/$ID1.json", file_of(at_save(ID1, .Live, 5)).1)?
+        for came in [failed, missing] { assert asking("verify", .Some(ID1), "8").may_start(came) && !asking("resume", .Some(ID1), "8").may_start(came) }
+        // One that reads well but cannot be true is not sound.
+        let odd = at_save(ID1, .Live, 5)
+        odd.context.live = .None
+        note("/journal/$ID1.json", file_of(odd).1)?
+        assert !asking("verify", .Some(ID1), "8").may_start(.Failed("why"))
+        std.sys.write_text("/journal/$ID1.json", "{")?
+        assert !asking("verify", .Some(ID1), "8").may_start(.Failed("why"))
+    }
+}
+
+test "a run with more than a hundred artifacts is read to its end" {
+    let full = [listed(n, "logs-$n", 1, false) for n in 100u64..200]
+    let routes: Vec<http.StubRoute> = [page(1, full), page(2, full), page(3, [listed(1, "release-record-$ID1-ship-1", 1, false)]), zipped(1, [file_of(at_save(ID1, .Live, 5))])?]
+    provide { Job, Api.Stubbed, http.Client.Stub(github_of(routes)) } { assert restoring(asking("verify", .Some(ID1), "8")).0 is .Taken && http.ClientStubCtrl.request_count() == 4 }
+}

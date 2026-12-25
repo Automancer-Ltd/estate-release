@@ -1,0 +1,132 @@
+/// Records of every earlier version. `contract/old-shapes.txt` was made by walking the state machine
+/// of each version since v0.1.0 through every event, so it holds all that they can save.
+namespace release
+
+/// Every file of a folder with what is in it, in order. Only the empty files that locks are taken on
+/// are left out: every command makes those.
+fn files_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? { if entry.kind is .File && !(entry.name.starts_with(".lock-") && std.sys.Fs.read("$dir/${entry.name}")?.is_empty()) { all.push("${entry.name}: ${std.text.from_utf8_lossy(std.sys.Fs.read("$dir/${entry.name}")?)}") } }
+    all.sort()
+    all
+}
+
+/// A record of the simulated project that holds what a line of the list says.
+fn old_record(line: str) -> Record fails { std.json.Bad } {
+    let parts = line.split("|")
+    let commit = commit_named(1)
+    let way_back = services(BEFORE, "first")
+    let id = "rel_00000000-0000-4000-8000-00000000000b"
+    let fields: Vec<str> = ["\"goal\":\"ship\",\"instructionRef\":null,\"instructionAt\":\"1970-01-01T00:00:00.000Z\",\"admission\":null,\"verificationFailed\":false"]
+    for name in parts[2].split(" ") {
+        fields.push(match name {
+            "artifact" => "\"artifact\":{\"commit\":\"$commit\",\"digest\":\"sha256:1\",\"location\":\"./artifact\"}",
+            "other" => "\"artifact\":{\"commit\":\"$BEFORE\",\"digest\":\"sha256:1\",\"location\":\"./artifact\"}",
+            "plan" => "\"plan\":{\"hash\":\"same\",\"change\":\"update\",\"schema\":\"additive\"}",
+            "rehearsalLive" => "\"rehearsalLive\":$way_back",
+            "rollbackPoint" => "\"rollbackPoint\":$way_back",
+            "migrate" => "\"migrate\":{\"migrations\":[\"one\"]}",
+            "upload" => "\"upload\":{\"deployments\":{\"web\":\"$id\"}}",
+            "live" => "\"live\":${services(commit, id)}",
+            "verify" => "\"verify\":{\"checks\":{\"health\":\"ok\"}}",
+            "rollback" => "\"rollback\":{\"restored\":{\"web\":\"$BEFORE\"}}",
+            _ => continue,
+        })
+    }
+    let issue = if parts[4] == "count" { "1" } else { "{\"count\":1,\"at\":\"1970-01-01T00:00:00.000Z\"}" }
+    let issued = ["\"$name\":$issue" for name in parts[3].split(" ") if name != "-"]
+    if !issued.is_empty() { fields.push("\"doIssued\":{${std.text.join(issued, ",")}}") }
+    if parts[1] != "-" { fields.push("\"failure\":{\"kind\":\"failed\",\"at\":\"${parts[1]}\",\"reason\":\"r\",\"next\":\"n\"}") }
+    if parts[5] == "back" { fields.push("\"preflightRollback\":true") }
+    if parts[6] == "probed" {
+        let probe = "{\"durationMs\":1,\"checkedAt\":\"1970-01-01T00:00:00.000Z\",\"outcome\":\"done\"}"
+        fields.push("\"rehearsalProbes\":{\"migrate\":$probe,\"upload\":$probe,\"rollback\":$probe,\"verify\":$probe}")
+    }
+    let zero = "\"1970-01-01T00:00:00.000Z\""
+    std.json.decode<Record>("{\"id\":\"$id\",\"route\":\"$ROUTE\",\"project\":\"acme/web\",\"env\":\"production\",\"commit\":\"$commit\",\"machineVersion\":\"1.0.0\",\"machineRef\":\"v1\",\"runPlace\":\"github-actions\",\"seq\":3,\"state\":\"${parts[0]}\",\"context\":{${std.text.join(fields, ",")}},\"createdAt\":$zero,\"updatedAt\":$zero,\"stateAt\":$zero,\"timingsMs\":{},\"toLiveMs\":null,\"overCeiling\":false}")?
+}
+
+/// How a release of this shape has to end, and what it still has to write for that. This is read from the
+/// line alone: where it was, whether it had written, and what the provider has.
+fn should_end(shape: str) -> (str, str) {
+    let parts = shape.split("|")
+    let at = if parts[1] == "-" { parts[0] } else { parts[1] }
+    let uploaded = parts[2].split(" ").contains("upload")
+    if at == "rolledBack" { return ("rolledBack", "") }
+    // What is live has to be taken away, unless nothing of this release was, or it already is.
+    if at == "rollingBack" || parts[5] == "back" { return ("rolledBack", if uploaded && !parts[2].split(" ").contains("rollback") { "rollback" } else { "" }) }
+    match at {
+        "verified" | "verifying" => ("verified", ""),
+        "live" | "promoting" | "uploaded" => ("live", ""),
+        "migrated" | "uploading" if parts[3] != "-" => ("live", "upload"),
+        _ => ("live", "migrate upload"),
+    }
+}
+
+test "every record that an earlier version can save has a place, and resumes without a write it may not make" {
+    let shapes: Vec<str> = []
+    provide { std.sys.SystemFs } { shapes = [l.clone() for l in std.sys.Fs.read_text("contract/old-shapes.txt")?.lines() if !l.is_empty() && !l.starts_with("#")] }
+    assert shapes.len() > 500
+    let wrong: Vec<str> = []
+    for shape in shapes {
+        let r = old_record(shape)?
+        let place = permit.place_of(r) catch { permit.Inconsistent { why } => { wrong.push("$shape: $why"); continue } }
+        let wrote_nothing = !r.has_issued_any() && r.context.upload is .None && !(place is .Returning { .. } | .Returned)
+        if (place is .Unwritten) != wrote_nothing { wrong.push("$shape: taken for the wrong place"); continue }
+        provide { World } {
+            set_up()?
+            std.sys.Fs.make_dir_all(JOURNAL)?
+            note("$JOURNAL/${r.id}.json", std.json.encode(r))?
+            if r.context.upload is .Some(_) && r.context.rollback is .None { Acme.set("deployed by ${r.id}") }
+            let a = command(["resume", r.id.clone()])
+            // A write whose end nobody saw is waited out, and that can take longer than one phase may.
+            let last = a.clone()
+            let why = a.output.reason ?? ""
+            if a.code == 75 && (why.ends_with("-still-running") || why.ends_with("-deadline-expired")) { last = command(["resume", r.id.clone()]) }
+            let ended = "exit ${last.code}, ${last.output.state}, wrote ${std.text.join(Acme.look().writes, " ")}"
+            let (state, writes) = should_end(shape)
+            if ended != "exit 0, $state, wrote $writes" { wrong.push("$shape: $ended, and not $state after $writes") }
+            let calls = Acme.look().calls
+            let first = calls.find_index({ c => c == "migrate do" || c == "upload do" })
+            if place is .Unwritten && first is .Some(at) {
+                // What the old version had read permits nothing: the plan and the way back are read again.
+                let read = calls.slice(0, at)
+                let last_plan = read.find_index({ c => c == "plan read" })
+                if !(last_plan is .Some(p) && read.slice(p, read.len()).contains("read_live read")) { wrong.push("$shape: wrote on what it had not read") }
+            }
+            if place is .Returning { .. } && first is .Some(_) { wrong.push("$shape: deployed instead of going back") }
+            if a.code == 5 || a.output.reason == .Some("release-record-inconsistent") { wrong.push("$shape: ${a.output.reason ?? ""}") }
+        }
+    }
+    dbg("${shapes.len()} shapes, ${wrong.len()} wrong: ${std.text.join(wrong.slice(0, std.num.min(12, wrong.len())), "; ")}")
+    assert wrong.is_empty()
+}
+
+test "a record that no version can have saved permits nothing, and the command says what to do" {
+    for bad in [
+        ("uploading|-|artifact rehearsalLive rollbackPoint migrate|migrate|full|-|-", "no plan"), ("uploading|-|artifact plan rehearsalLive migrate|migrate|full|-|-", "no rollback point")
+        ("uploading|-|plan rehearsalLive rollbackPoint migrate|migrate|full|-|-", "no artifact"), ("uploading|-|artifact plan rollbackPoint|migrate|full|-|-", "no result of the migration")
+        ("live|-|artifact plan rollbackPoint migrate|migrate upload|full|-|-", "no deployments"), ("live|-|artifact plan rollbackPoint migrate upload|migrate upload|full|-|-", "nothing that was seen live")
+        ("rehearsed|-|artifact plan rehearsalLive|migrate|full|-|probed", "a migration that was saved too early"), ("migrating|-|artifact plan rollbackPoint|upload|full|-|-", "an upload that was saved too early")
+        ("failed|-|artifact plan rollbackPoint|migrate|full|-|-", "no phase that it stopped at"), ("live|-|artifact plan rollbackPoint migrate upload live|migrate upload rollback|full|-|-", "a rollback that was saved too early")
+        ("rollingBack|-|artifact plan|-|full|-|-", "no rollback point"), ("uploading|-|other plan rollbackPoint migrate|migrate|full|-|-", "the artifact of another commit")
+    ] {
+        let r = old_record(bad.0)?
+        provide { World } {
+            set_up()?
+            std.sys.Fs.make_dir_all(JOURNAL)?
+            note("$JOURNAL/${r.id}.json", std.json.encode(r))?
+            let before = files_in(JOURNAL)?
+            for word in ["resume", "rollback", "verify"] {
+                let a = command([word.clone(), r.id.clone()])
+                assert a.code == 10 && a.output.reason == .Some("release-record-inconsistent") && a.output.release == .Some(r.id.clone())
+                assert a.output.next == .Some("Nothing was run. ${r.id}.json in the journal says ${r.state.name()}, but it holds ${bad.1}. Check at the provider what this release did, move that file out of the journal, then run release ship.")
+            }
+            // Nothing at all was done or written down.
+            assert Acme.look().calls.is_empty() && files_in(JOURNAL)? == before
+            // The way out that it names does work.
+            std.sys.Fs.remove("$JOURNAL/${r.id}.json")?
+            assert command(["ship"]).output.state == "live"
+        }
+    }
+}

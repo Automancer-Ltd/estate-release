@@ -1,0 +1,134 @@
+/// Which release wrote last on a route. Only that one may write there again, go back, or be verified
+/// into a rollback.
+///
+/// The order is kept in a file of its own beside the records, because no clock can be trusted with
+/// it: two releases can begin in one millisecond, and a clock can go backwards. A release puts itself
+/// at the end, under the route's lock, just before it goes to its first writing phase.
+namespace release
+
+/// The file: `writers-` and a digest of the route, so that any route makes a good name. It holds
+/// the route itself as well, so that a clash is seen.
+@derive(std.Json)
+pub struct Writers {
+    pub route: str
+    /// The IDs of releases that began to write, the last one last. An ID whose record has gone is left
+    /// out when the file is next written.
+    pub order: Vec<str>
+    /// Records that a restore brought in while this file already knew the route. Nobody knows where
+    /// they belong.
+    @std.Json(omit_empty: true) pub strangers: Vec<str> = []
+}
+
+/// Whether `later` is this order with nothing changed but more after it.
+pub fn Writers.goes_on_to(w: Writers, later: Writers) -> bool {
+    w.route == later.route && w.order.len() <= later.order.len() && later.order.slice(0, w.order.len()) == w.order
+}
+
+/// Who wrote last.
+pub enum Last {
+    Nobody
+    Release { id: str }
+    /// The records do not say, and guessing could let an old release undo a new one.
+    Unclear
+}
+
+/// What the order needs to know of a record.
+pub struct Began { pub id: str, pub at: Option<Moment>, pub seq: Option<u64> }
+
+/// Whether the release got as far as its writing phases.
+pub fn Record.began(r: Record) -> bool { r.context.write_started_at is .Some(_) || r.has_issued_any() }
+
+pub fn Began.of(r: Record) -> Began { Began { id: r.id.clone(), at: r.context.write_started_at, seq: r.context.write_seq } }
+
+/// Whether `a` began after `b`, by what the two records say; nothing if they do not say. The number
+/// is v1.3.9's, counted under the lock, so it goes before the clock.
+priv fn Began.is_after(a: Began, b: Began) -> Option<bool> {
+    if a.seq is .Some(x) && b.seq is .Some(y) { return if x == y { .None } else { .Some(x > y) } }
+    let .Some(x) = a.at else { return .None }
+    let .Some(y) = b.at else { return .None }
+    if x == y { .None } else { .Some(x > y) }
+}
+
+/// The one that began after all others, if the records say so.
+priv fn latest_of(all: Vec<Began>) -> Option<str> {
+    if all.is_empty() { return .None }
+    // If one is after all others, nothing after it takes its place here. Whether it is, is then asked.
+    let last: u64 = 0
+    for i in 1..all.len() { if all[last].is_after(all[i]) != .Some(true) { last = i } }
+    for i in 0..all.len() { if i != last && all[last].is_after(all[i]) != .Some(true) { return .None } }
+    .Some(all[last].id.clone())
+}
+
+priv fn ids_of(list: Vec<str>) -> Set<str> {
+    let found: Set<str> = Set.new()
+    for id in list { found.insert(id.clone()) }
+    found
+}
+
+/// Who wrote last, from the file, if there is one, and the records of the route that began to write.
+///
+/// A writer that the file does not know wrote with the Node version, after this one last did. That is
+/// believed only if its record says so too: it may as well be an old record that was put here since.
+pub fn last_of(file: Option<Writers>, began: Vec<Began>) -> Last {
+    if began.is_empty() { return .Nobody }
+    let .Some(w) = file else {
+        // The first time here: only what the records say can be known.
+        return if latest_of(began) is .Some(id) { .Release { id } } else { .Unclear }
+    }
+    let here = ids_of([b.id.clone() for b in began])
+    let recent: Option<str> = .None
+    for id in w.order { if here.contains(id) { recent = .Some(id.clone()) } }
+    let known: Option<Began> = .None
+    if recent is .Some(id) && began.find({ b => b.id == id }) is .Some(b) { known = .Some(b.clone()) }
+    let ordered = ids_of(w.order)
+    let new = [b.clone() for b in began if !ordered.contains(b.id)]
+    if new.is_empty() { return if known is .Some(k) { .Release { id: k.id.clone() } } else { .Nobody } }
+    if new.any({ n => w.strangers.contains(n.id) || (known is .Some(k) && n.is_after(k) != .Some(true)) }) { return .Unclear }
+    if latest_of(new) is .Some(id) { .Release { id } } else { .Unclear }
+}
+
+/// The file once `id` begins to write: after everything else, whatever was unclear before.
+pub fn with_last(file: Option<Writers>, route: str, began: Vec<Began>, id: str) -> Writers {
+    let here = ids_of([b.id.clone() for b in began])
+    let order: Vec<str> = []
+    let placed: Set<str> = Set.new()
+    if file is .Some(w) { for old in w.order { if old != id && here.contains(old) { order.push(old.clone()); placed.insert(old.clone()) } } }
+    let rest = [b.clone() for b in began if b.id != id && !placed.contains(b.id)]
+    rest.sort_by { a, b => if a.is_after(b) == .Some(true) { .Greater } else if b.is_after(a) == .Some(true) { .Less } else { .Equal } }
+    for b in rest { order.push(b.id.clone()) }
+    order.push(id.clone())
+    Writers { route: route.clone(), order }
+}
+
+pub fn writers_name(route: str) -> str { "writers-${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(route)))[0..32].clone()}.json" }
+
+pub fn Journal.writers_path(j: Journal, route: str) -> str { "${j.dir}/${writers_name(route)}" }
+
+pub fn Journal.writers(j: Journal, route: str) -> Option<Writers> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    let path = j.writers_path(route)
+    let text = read_if_there(path)? ?? return .None
+    let w = std.json.decode<Writers>(text) catch { std.json.Bad { .. } => fail Unreadable { path } }
+    if w.route != route { fail Unreadable { path } }
+    .Some(w)
+}
+
+/// Who wrote last on a route, whose releases are `all`.
+pub fn Journal.last_writer(j: Journal, route: str, all: Vec<Past>) -> Last needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    last_of(j.writers(route)?, began_of(all))
+}
+
+priv fn began_of(all: Vec<Past>) -> Vec<Began> {
+    let began: Vec<Began> = []
+    for p in all { if p.began is .Some(b) { began.push(b.clone()) } }
+    began
+}
+
+/// Makes `r` the last writer of its route, and gives it the number that v1.3.9 goes by. The caller
+/// holds the route.
+pub fn Journal.make_last(j: Journal, mut r: Record) needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    let began = began_of(j.route(r.route)?)
+    let highest: u64 = 0
+    for b in began { highest = std.num.max(highest, b.seq ?? 0) }
+    note(j.writers_path(r.route), "${std.json.encode(with_last(j.writers(r.route)?, r.route, began, r.id))}\n")?
+    r.context.write_seq = .Some(highest + 1)
+}

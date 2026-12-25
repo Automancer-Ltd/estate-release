@@ -1,0 +1,153 @@
+/// What a program sees and how it ends, with real programs.
+namespace release
+
+/// How `/bin/sh` running `script` ended, and what went to stderr.
+priv fn ran(script: str, input: str, limit_ms: u64, hidden: Vec<(str, str)>) -> (Ending, str)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Stdio.CaptureControl.clear_stderr()
+    let command = std.sys.command("/bin/sh")
+    std.sys.arg(mut command, "-c")
+    std.sys.arg(mut command, script)
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+    let ending = attend(move child, input, limit_ms, Redactor.new(hidden), "upload")
+    (ending, std.sys.Stdio.CaptureControl.stderr_text()?)
+}
+
+bundle Real = { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Stdio.Capture }
+
+priv fn answered(text: str) -> Ending { .Exited { code: 0, said: heard(text) } }
+
+test "a program is given its input and the end of it, and its exit code and answer are kept" {
+    provide { Real } {
+        assert ran("cat; exit 7", "{\"a\":1}\n", 300_000, [])?.0 == .Exited { code: 7, said: heard("{\"a\":1}") }
+        assert ran("exit 0", std.text.repeat("x", 300_000), 300_000, [])?.0 == answered("")
+        assert ran("echo no answer", "", 300_000, [])?.0 == .Exited { code: 0, said: .Rubbish }
+        assert ran("kill -9 $$$$", "", 300_000, [])?.0 == .Signalled
+        // More than a pipe holds, to a program that reads it late.
+        let long = "{\"a\":\"${std.text.repeat("x", 60_000)}\"}"
+        assert ran("sleep 0.3; cat", long, 300_000, [])?.0 == answered(long)
+        assert ran("sleep 0.3; test $$(wc -c) -eq 300000", std.text.repeat("x", 300_000), 300_000, [])?.0 == answered("")
+    }
+}
+
+test "the time limit counts from the start, whatever the program does with its input and its outputs" {
+    provide { Real } {
+        let much = std.text.repeat("x", 1_000_000)
+        for script in ["sleep 300", "exec 0<&-; sleep 300", "head -c 10 > /dev/null; sleep 300", "sleep 300 & sleep 300", "exec >&- 2>&-; sleep 300", "while :; do echo x >&2; done"] {
+            let from = std.sys.Clock.now()
+            assert "$script: ${ran(script, much, 700, [])?.0}" == "$script: ${Ending.OutOfTime}"
+            let took = (std.sys.Clock.now() - from) / 1_000_000
+            assert took >= 700 && took < 200_000
+        }
+        // One that has ended is not waited for, even if something it left writes for ever.
+        let from = std.sys.Clock.now()
+        assert ran("(yes >&2 & sleep 300; kill $$!) & echo '{}'", "", 300_000, [])?.0 == answered("{}")
+        assert (std.sys.Clock.now() - from) / 1_000_000 < 200_000
+        // Not even if there is always more to read, because looking for so many credentials takes longer
+        // than writing does.
+        let many: Vec<(str, str)> = [("TOKEN$i", "${91_827_364_550_918u64 + i}") for i in 0u64..150]
+        let again = std.sys.Clock.now()
+        assert ran("for i in 1 2 3; do timeout 300 yes >&2 & done; echo '{}'", "", 300_000, many)?.0 == answered("{}")
+        assert (std.sys.Clock.now() - again) / 1_000_000 < 200_000
+    }
+}
+
+test "65,536 bytes of output are taken, and one more is too much, whoever stops first" {
+    provide { Real } {
+        let zeros = "printf '{\"x\":\"'; head -c COUNT /dev/zero | tr '\\0' 0; printf '\"}'"
+        assert ran(zeros.replace("COUNT", "65528"), "", 300_000, [])?.0 == answered("{\"x\":\"${std.text.repeat("0", 65_528)}\"}")
+        assert ran(zeros.replace("COUNT", "65529"), "", 300_000, [])?.0 == .TooMuch
+        // One that never stops is ended for it, long before its time is up.
+        let from = std.sys.Clock.now()
+        assert ran("yes", "", 300_000, [])?.0 == .TooMuch
+        assert std.sys.Clock.now() - from < 200_000_000_000
+    }
+}
+
+test "a listed value reaches neither the answer nor stderr, and its owner is told" {
+    provide { Real } {
+        let hidden: Vec<(str, str)> = [("TOKEN", "secret-value-1")]
+        let (ending, errors) = ran("echo '{\"out\":\"secret-value-1\"}'; echo err secret-value-1 >&2; printf 'last secret-val' >&2; sleep 0.2; printf ue-1 >&2", "", 300_000, hidden)?
+        assert ending == answered("{\"out\":\"[redacted]\"}")
+        assert errors == "err [redacted]\nlast [redacted]release: removed the value of TOKEN from the upload step's output. Keep credentials out of step output.\n"
+        // Nothing to tell when nothing was removed from the answer.
+        assert ran("echo '{}'; echo also fine >&2", "", 300_000, hidden)?.1 == "also fine\n"
+        // Two names that would be the same are numbered.
+        let (numbered, why) = ran("echo '{\"secret-value-1\":1,\"[redacted]\":2}'", "", 300_000, hidden)?
+        assert numbered == answered("{\"[redacted] 2\":1,\"[redacted]\":2}")
+        assert why == "release: removed the value of TOKEN from the upload step's output. Keep credentials out of step output.\n"
+    }
+}
+
+test "all that was written before the exit is kept, on both outputs, whenever that is" {
+    provide { Real } {
+        let (ending, errors) = ran("printf '{\"x\":\"'; head -c 60000 /dev/zero | tr '\\0' a; printf '\"}'; head -c 60000 /dev/zero | tr '\\0' b >&2", "", 300_000, [])?
+        assert ending == answered("{\"x\":\"${std.text.repeat("a", 60_000)}\"}") && errors == std.text.repeat("b", 60_000)
+        // Reading is so slow here, with this much to look for, that the program is gone long before its
+        // last words are read.
+        let many: Vec<(str, str)> = [("TOKEN$i", "${91_827_364_550_918u64 + i}") for i in 0u64..200]
+        let numbers = std.text.repeat("12345678901\n", 5_000)
+        assert ran("yes 12345678901 | head -c 60000 >&2", "", 300_000, many)?.1 == numbers
+        // A program that writes and is gone at once, at every point between two looks at it.
+        for at in 0..40 {
+            let (last, words) = ran("sleep 0.0${10 + at * 2}; echo '{\"last\":1}'; echo words >&2", "", 300_000, [])?
+            assert last == answered("{\"last\":1}") && words == "words\n"
+        }
+    }
+}
+
+test "a step runs in the checkout, with one argument and only the environment that is meant for it" {
+    let c = step_command("/work/app", "steps/upload", "do", ["A=1"])
+    assert c.program == "/work/app/steps/upload" && c.args == ["do"] && c.cwd == "/work/app" && c.env == .Some(["A=1"])
+}
+
+/// The names that every step sees, on GitHub and in the fleet.
+priv const EVERYWHERE: str = "CI GITHUB_ACTION GITHUB_ACTIONS GITHUB_ACTION_PATH GITHUB_ACTION_REPOSITORY GITHUB_ACTOR GITHUB_ACTOR_ID GITHUB_API_URL GITHUB_BASE_REF GITHUB_EVENT_NAME GITHUB_EVENT_PATH GITHUB_GRAPHQL_URL GITHUB_HEAD_REF GITHUB_JOB GITHUB_REF GITHUB_REF_NAME GITHUB_REF_PROTECTED GITHUB_REF_TYPE GITHUB_REPOSITORY GITHUB_REPOSITORY_ID GITHUB_REPOSITORY_OWNER GITHUB_REPOSITORY_OWNER_ID GITHUB_RETENTION_DAYS GITHUB_RUN_ATTEMPT GITHUB_RUN_ID GITHUB_RUN_NUMBER GITHUB_SERVER_URL GITHUB_SHA GITHUB_TRIGGERING_ACTOR GITHUB_WORKFLOW GITHUB_WORKFLOW_REF GITHUB_WORKFLOW_SHA GITHUB_WORKSPACE HOME LANG PATH SYSTEMROOT TMPDIR"
+priv const FLEET_ONLY: str = "DBUS_SESSION_BUS_ADDRESS GH_CONFIG_DIR LANE_MACHINE_DBUS_SESSION_BUS_ADDRESS LANE_MACHINE_HOME LANE_MACHINE_XDG_RUNTIME_DIR XDG_RUNTIME_DIR"
+
+/// The names a step sees in `place`, and the ones among them that are hidden, with every name there is set.
+priv fn seen(place: str) -> (Vec<str>, Vec<str>) {
+    let steps = "\"steps\":{\"identify\":\"a\",\"plan\":\"b\",\"upload\":\"c\",\"read_live\":\"d\",\"verify\":\"e\",\"rollback\":\"f\"}"
+    let d = Deploy.parse("{\"release\":{\"machine\":\"v1\",\"route\":\"r\",\"runs_in\":\"$place\",\"verify_minutes\":1,\"pass_env\":[\"LISTED\",\"HOME\",\"ABSENT\"],\"pass_env_prefixes\":[\"PRE_\"],$steps}}")
+    let .Some(Deploy { release: .Some(c), .. }) = d else { return ([], []) }
+    provide { std.sys.Env.Test } {
+        for name in "$EVERYWHERE $FLEET_ONLY LISTED PRE_ONE XPRE_TWO GIT_CONFIG_PARAMETERS GH_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN OTHER".split(" ") { std.sys.Env.TestControl.set(name, "a=value=of $name") }
+        let e = StepEnvironment.read(c)
+        // Each hidden value is whole, whatever it holds.
+        for name in e.hidden { if e.redactor().clean("a=value=of $name").text != "[redacted]" { return ([], []) } }
+        let names = [entry.split("=")[0].clone() for entry in e.entries if entry.ends_with("=a=value=of ${entry.split("=")[0]}")]
+        names.sort()
+        let hidden = e.hidden.clone()
+        hidden.sort()
+        (names, hidden)
+    }
+}
+
+priv fn sorted(text: str) -> Vec<str> {
+    let names = text.split(" ")
+    names.sort()
+    names
+}
+
+test "a step sees the documented names and the listed ones, and every listed value is hidden" {
+    let (on_github, hidden_there) = seen("github-actions")
+    assert on_github == sorted("$EVERYWHERE LISTED") && hidden_there == ["LISTED"]
+    let (in_fleet, hidden_here) = seen("fleet")
+    assert in_fleet == sorted("$EVERYWHERE $FLEET_ONLY LISTED PRE_ONE GIT_CONFIG_PARAMETERS") && hidden_here == ["GIT_CONFIG_PARAMETERS", "LISTED", "PRE_ONE"]
+}
+
+test "a listed value with bytes that are no letter reaches the step, and is hidden" {
+    provide { std.sys.Env.Test } {
+        let c = (Deploy.parse(DEPLOY) ?? fail NotFound {}).release ?? fail NotFound {}
+        c.pass_env = ["ACME_KEY"]
+        std.sys.Env.TestControl.set_bytes("ACME_KEY", std.bytes.of_str("MADEUP\u{E9}key"))?
+        let whole = StepEnvironment.read(c)
+        assert whole.entries == ["ACME_KEY=MADEUP\u{E9}key"]
+        // As Latin-1 has the same letter, which is one byte that UTF-8 does not know.
+        std.sys.Env.TestControl.set_bytes("ACME_KEY", ['M', 'A', 'D', 'E', 'U', 'P', 0xE9, 'k', 'e', 'y'])?
+        let e = StepEnvironment.read(c)
+        assert e.entries == ["ACME_KEY=MADEUP\u{FFFD}key"] && e.hidden == ["ACME_KEY"] && variable("ACME_KEY") == .Some("MADEUP\u{FFFD}key") && variable("OTHER") is .None
+        let s = Redactor.Stream.new()
+        assert s.push(e.redactor(), [' ', 'M', 'A', 'D', 'E', 'U', 'P', 0xE9, 'k', 'e', 'y', '\n']) == " [redacted]\n"
+    }
+}

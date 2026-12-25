@@ -1,0 +1,146 @@
+/// What a step may answer, and every answer that is refused.
+namespace release
+
+priv fn answer(evidence: str) -> Reply { Reply { done: true, pending: .None, evidence: evidence.clone() } }
+priv const COMMIT: str = "0123456789abcdef0123456789abcdef01234567"
+
+/// How an answer was understood, in a word or two.
+fn heard_as(r: Result<Reply, Stop>) -> str {
+    match r {
+        .Ok(reply) => if reply.done { "done" } else if reply.pending == .Some(true) { "pending" } else { "not done" },
+        .Err(.Refused { reason, next }) => "refused $reason, $next",
+        .Err(.Temporary { reason, next, pending }) => "temporary $reason, ${next ?? "-"}, $pending",
+        .Err(.Failed { reason, next }) => "failed $reason, ${next ?? "-"}",
+        .Err(.Outside { reason, next }) => "outside $reason, $next",
+        .Err(.Replaced { reason, next }) => "replaced $reason, $next",
+        .Err(.Crashed { reason }) => "crashed ${reason ?? "-"}",
+    }
+}
+
+test "a reply is done, not done or pending, and its evidence is an object" {
+    let ok = "\"evidence\":{}"
+    assert Reply.parse("{\"done\":true,$ok}") is .Some(r) && r.done && r.pending is .None
+    assert Reply.parse("{\"done\":true,\"pending\":false,$ok}") is .Some(_)
+    assert Reply.parse("{\"done\":false,\"pending\":true,$ok}") is .Some(r) && r.pending == .Some(true)
+    for line in ["{\"done\":true,\"pending\":true,$ok}", "{\"done\":true}", "{$ok}", "{\"done\":\"yes\",$ok}", "", "[]"] { assert Reply.parse(line) is .None }
+    for evidence in ["[]", "null", "1", "\"x\"", "true"] { assert Reply.parse("{\"done\":true,\"evidence\":$evidence}") is .None }
+}
+
+const OK: str = "{\"done\":true,\"evidence\":{}}"
+const WHY: str = "{\"reason\":\"no-quota\",\"fix\":\"buy more\"}"
+
+test "each exit code means one thing, and a step that does not speak the protocol has crashed" {
+    for c in [
+        (0u8, OK, "done"), (0, "$OK\n", "done"), (0, "$OK\r\n", "done"), (0, "$OK\r", "done"), (0, "", "crashed -"), (0, "x", "crashed -"), (0, WHY, "crashed -")
+        (0, "$OK\n$OK", "crashed -"), (0, "$OK\r$OK", "crashed -"), (0, "$OK\n\n", "done"), (0, "{\"done\":true,\n\"evidence\":{}}", "done"), (0, "{\"done\":true,\r\"evidence\":{}}", "done")
+        (10, WHY, "refused no-quota, buy more"), (10, OK, "crashed -"), (10, "", "crashed -"), (10, "x", "crashed -")
+        (75, WHY, "temporary no-quota, buy more, false"), (75, "", "temporary upload-temporary, -, false"), (75, "x\ny", "temporary upload-temporary, -, false")
+        (1, WHY, "failed no-quota, buy more"), (1, OK, "failed upload-exit-1, -"), (7, OK, "failed upload-exit-7, -"), (1, "x", "crashed -"), (1, "", "crashed -")
+        // A reason without a way on is no diagnostic, and neither is a way on without a reason.
+        (1, "{\"reason\":\"\",\"fix\":\"f\"}", "crashed -"), (1, "{\"reason\":\"r\",\"fix\":\"\"}", "crashed -"), (10, "{\"reason\":\"r\",\"fix\":\"\"}", "crashed -")
+    ] { assert "${c.0} ${c.1}: ${heard_as(interpret(.Upload, .Exited { code: c.0, said: heard(c.1) }, false))}" == "${c.0} ${c.1}: ${c.2}" }
+    for ending in [Ending.Signalled, .OutOfTime, .TooMuch, .NotStarted] { assert heard_as(interpret(.Upload, ending, false)) == "crashed -" }
+    // Only running out of a shortened time is the release's own doing.
+    assert heard_as(interpret(.Upload, .OutOfTime, true)) == "temporary upload-deadline-expired, -, false"
+    for ending in [Ending.Signalled, .TooMuch, .NotStarted] { assert heard_as(interpret(.Upload, ending, true)) == "crashed -" }
+    assert heard_as(.Err(Stop.waiting("x"))) == "temporary x, -, true"
+}
+
+test "a rehearsal names each way a step can break" {
+    for c in [
+        (0u8, OK, "done"), (0, WHY, "crashed upload-invalid-response"), (0, "", "crashed upload-invalid-response"), (0, "$OK\n$OK", "crashed upload-invalid-response")
+        (10, WHY, "refused no-quota, buy more"), (10, OK, "crashed upload-invalid-response"), (10, "", "crashed upload-invalid-response")
+        (75, WHY, "temporary no-quota, buy more, false"), (75, "", "temporary upload-temporary, -, false"), (75, OK, "temporary upload-temporary, -, false"), (75, "x", "crashed upload-invalid-response")
+        (1, WHY, "failed no-quota, buy more"), (1, OK, "failed upload-exit-1, -"), (1, "x", "crashed upload-invalid-response"), (1, "", "crashed upload-invalid-response")
+    ] { assert "${c.0} ${c.1}: ${heard_as(interpret_rehearsal(.Upload, .Exited { code: c.0, said: heard(c.1) }))}" == "${c.0} ${c.1}: ${c.2}" }
+    assert heard_as(interpret_rehearsal(.Upload, .OutOfTime)) == "crashed upload-timed-out"
+    assert heard_as(interpret_rehearsal(.Upload, .Signalled)) == "crashed upload-terminated-by-signal"
+    assert heard_as(interpret_rehearsal(.Upload, .TooMuch)) == "crashed upload-probe-crashed"
+    assert heard_as(interpret_rehearsal(.Upload, .NotStarted)) == "crashed upload-probe-crashed"
+}
+
+test "evidence with a part missing, empty or of the wrong kind is not taken" {
+    let artifact = "{\"commit\":\"$COMMIT\",\"digest\":\"d\",\"location\":\"l\"}"
+    assert answer(artifact).artifact() is .Some(_)
+    for bad in [("\"$COMMIT\"", "\"main\""), ("\"d\"", "\"\""), ("\"l\"", "\"\""), (",\"location\":\"l\"", "")] { assert answer(artifact.replace(bad.0, bad.1)).artifact() is .None }
+
+    for change in ["no-op", "update", "needs-approval"] {
+        for schema in ["none", "additive", "breaking"] { assert answer("{\"hash\":\"h\",\"change\":\"$change\",\"schema\":\"$schema\"}").plan() is .Some(_) }
+    }
+    let plan = "{\"hash\":\"h\",\"change\":\"update\",\"schema\":\"none\"}"
+    for bad in [("\"h\"", "\"\""), ("\"update\"", "\"other\""), ("\"none\"", "\"other\""), ("\"hash\":\"h\",", ""), (",\"schema\":\"none\"", "")] { assert answer(plan.replace(bad.0, bad.1)).plan() is .None }
+
+    assert answer("{\"checks\":{\"a\":\"ok\",\"b\":\"failed\",\"c\":\"unknown\"}}").checks() is .Some(c) && c.checks.len() == 3
+    for bad in ["{\"checks\":{\"a\":\"fine\"}}", "{\"checks\":[]}", "{}"] { assert answer(bad).checks() is .None }
+
+    let live = "{\"services\":{\"api\":{\"commit\":\"$COMMIT\",\"deployment\":\"p\",\"activatedAt\":\"2026-01-01T00:00:00Z\"},\"web\":{\"commit\":\"$COMMIT\",\"deployment\":\"w\",\"activatedAt\":\"2026-01-02T03:04:05.678+01:00\"}}}"
+    assert answer(live).live() is .Some(_) && answer("{\"services\":{}}").live() is .Some(_)
+    for bad in [("\"deployment\":\"w\"", "\"deployment\":\"\""), ("\"$COMMIT\",\"deployment\":\"p\"", "\"main\",\"deployment\":\"p\""), ("2026-01-01T00:00:00Z", "yesterday"), ("2026-01-01T00:00:00Z", ""), ("2026-01-01T00:00:00Z", "2026-13-01T00:00:00Z")] {
+        assert answer(live.replace(bad.0, bad.1)).live() is .None
+    }
+
+    assert answer("{\"migrations\":[]}").migrations() is .Some(_) && answer("{\"migrations\":[\"a\"]}").migrations() is .Some(_)
+    for bad in ["{\"migrations\":[\"a\",\"\"]}", "{}"] { assert answer(bad).migrations() is .None }
+    assert answer("{\"deployments\":{\"web\":\"1\"}}").deployments() is .Some(_)
+    for bad in ["{\"deployments\":{\"web\":\"1\",\"api\":\"\"}}", "{}"] { assert answer(bad).deployments() is .None }
+    assert answer("{\"restored\":{\"web\":\"1\"}}").restored() is .Some(_)
+    for bad in ["{\"restored\":{\"web\":\"1\",\"api\":\"\"}}", "{}"] { assert answer(bad).restored() is .None }
+}
+
+priv fn keyed<T: std.Clone>(pairs: Vec<(str, T)>) -> Map<str, T> {
+    let m: Map<str, T> = Map.new()
+    for p in pairs { m.insert(p.0.clone(), p.1.clone()) }
+    m
+}
+
+priv fn live_at(name: str) -> Live { Live { services: keyed([("web", Service { commit: COMMIT, deployment: name.clone(), activated_at: "2026-01-01T00:00:00Z" })]) } }
+
+test "a rollback restored what was live before: every service of it, and no other" {
+    let point = Live { services: keyed([("web", Service { commit: "1", deployment: "a", activated_at: "" }), ("api", Service { commit: "2", deployment: "b", activated_at: "" })]) }
+    assert matches_point(Restored { restored: keyed([("api", "2"), ("web", "1")]) }, point)
+    let wrong: Vec<Vec<(str, str)>> = [[("web", "1")], [("web", "1"), ("api", "3")], [("web", "1"), ("db", "2")], [("web", "1"), ("api", "2"), ("db", "3")], []]
+    for w in wrong { assert !matches_point(Restored { restored: keyed(w) }, point) }
+}
+
+test "a step reads what the steps before it found, and the live state that is its concern" {
+    provide { std.sys.SystemFs } {
+        let line = std.sys.Fs.read_text("contract/node-records.jsonl")?.lines()[0].clone()
+        let r = std.json.decode<Record>(line)?
+        r.context = Context {
+            goal: r.context.goal, artifact: .Some(Artifact { commit: COMMIT, digest: "d", location: "l" }), plan: .Some(Plan { hash: "h", change: .Update, schema: .None })
+            migrate: .Some(Migrations { migrations: ["m"] }), upload: .Some(Deployments { deployments: keyed([("web", "u")]) }), verify: .Some(Checks { checks: Map.new() })
+            live: .Some(live_at("now")), rollback_point: .Some(live_at("before")), rehearsal_live: .Some(live_at("rehearsed"))
+        }
+        let issue: Option<Issue> = .Some(Issue { count: 2, at: Moment { ms: 0 }, on: .None, until: .None, ended: .None, evidence: "{\"id\":7}" })
+        let text = r.input(.Upload, 3, issue, false)
+        let artifact = "{\"commit\":\"$COMMIT\",\"digest\":\"d\",\"location\":\"l\"}"
+        assert text.ends_with("}\n") && text.lines().len() == 1
+        for part in [
+            "\"release\":\"${r.id}\"", "\"project\":\"${r.project}\"", "\"env\":\"${r.env}\"", "\"commit\":\"${r.commit}\"", "\"artifact\":$artifact", "\"identify\":$artifact"
+            "\"plan\":{\"hash\":\"h\",\"change\":\"update\"", "\"migrate\":{\"migrations\":[\"m\"]}", "\"upload\":{\"deployments\":{\"web\":\"u\"}}", "\"verify\":{\"checks\":{}}"
+            "\"issued\":{\"count\":2,\"at\":\"1970-01-01T00:00:00.000Z\",\"evidence\":{\"id\":7}}", "\"attempt\":3"
+        ] { assert text.contains(part) }
+        assert !text.contains("rehearsal") && r.input(.Upload, 1, .None, true).contains("\"rehearsal\":true") && !r.input(.Upload, 1, .None, true).contains("issued")
+
+        assert r.input(.Verify, 1, .None, false).contains("\"deployment\":\"now\"")
+        assert r.input(.Verify, 1, .None, true).contains("\"deployment\":\"before\"") && r.input(.Rollback, 1, .None, false).contains("\"deployment\":\"before\"")
+        // Outside any phase a step is told only which release asks, and what it deploys.
+        let bare = r.clone()
+        bare.context = Context { goal: r.context.goal, artifact: r.context.artifact.clone() }
+        assert r.bare_input(1) == bare.input(.ReadLive, 1, .None, false) && r.bare_input(3).contains("\"attempt\":3") && r.bare_input(1).contains("\"identify\":")
+        r.context.rollback_point = .None
+        assert r.input(.Upload, 1, .None, true).contains("\"deployment\":\"rehearsed\"")
+    }
+}
+
+priv fn said_as(line: str, step: Step) -> str { heard_as(interpret(step, .Exited { code: 0, said: heard(line) }, false)) }
+
+test "a check that is there twice, or a health that is, is no answer" {
+    let ok = "{\"done\":true,\"evidence\":{\"checks\":{\"a\":\"ok\",\"b\":\"ok\"}}}"
+    assert said_as(ok, .Verify) == "done"
+    for twice in ["{\"done\":true,\"evidence\":{\"checks\":{\"a\":\"failed\",\"a\":\"ok\"}}}", "{\"done\":true,\"evidence\":{\"checks\":{\"a\":\"failed\"},\"checks\":{\"a\":\"ok\"}}}", "{\"done\":true,\"evidence\":{\"checks\":{\"a\":\"failed\"}},\"evidence\":{\"checks\":{\"a\":\"ok\"}}}"] {
+        assert said_as(twice, .Verify) == "crashed -"
+        // The other steps are read as v1.3.5 read them: the last one counts.
+        assert said_as(twice, .Upload) == "done"
+    }
+}

@@ -1,0 +1,190 @@
+/// `trial check PROGRAM...`: every scenario must answer as v1.3.5 did.
+/// `trial record PROGRAM...`: writes down what a program answers, and `trial record-meant` only
+/// where `contract/meant.json` says that a difference is meant.
+/// `trial kill PROGRAM... [-- OTHER...]`: real kills at every stage, carried on by the same
+/// program or by the other one.
+/// `trial beside PROGRAM...`: what a rollback says and does beside v1.3.15, in every mixture. `trial
+/// record-beside OUT PROGRAM...` writes the answers of a program down.
+/// `trial front PROGRAM...`: the parts that only count when the built program uses them.
+/// `trial quick`: what comes before a merge. The checks, all tests of Blood, one short walk and `trial secrets`,
+/// which looks for credentials in the history.
+/// `trial prove [--old release.mjs] [--mistakes K/N]`: what comes before a release. Builds the program and runs
+/// everything, mixed with an earlier version if there is one, and with share K of N of the planted mistakes. `trial
+/// mistakes K/N` plants such a share alone.
+/// `--only TEXT` plays the cases with that in their names, and `--pin v1` tries a published version, through
+/// the launcher in PROGRAM.
+/// `trial project DIR`: leaves a throwaway project behind, for the workflows.
+/// `trial pack OUT PLATFORM=FILE...`: makes `release.mjs`.
+/// `trial publish SHA`: publishes a merged commit and moves `v1` to it.
+namespace trial
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() == 3 && args[0] == "step" { return step(args[1], args[2]) }
+        if args.len() == 3 && args[0] == "market" { return market_step(args[1], args[2]) }
+        if args.len() == 3 && args[0] == "later" {
+            provide { std.os.Libc } { later(std.num.parse_u64(args[1]) ?? 0, args[2]) }
+            return 0
+        }
+        if args.len() > 0 && (args[0] == "prove" || args[0] == "quick" || args[0] == "mistakes") {
+            let size = size_of(args, std.path.resolve(".") ?? return 1) ?? return usage()
+            let env = ["${v.0}=${v.1}" for v in std.sys.Env.vars()]
+            let at = own_folder() ?? return 1
+            let code = prove(size, env, at) ?? 1
+            let _ = try std.sys.Fs.remove_tree(at)
+            return code
+        }
+        if args.len() == 1 && args[0] == "secrets" {
+            let at = own_folder() ?? return 1
+            let code = secrets(at, ["${v.0}=${v.1}" for v in std.sys.Env.vars()]) ?? 1
+            let _ = try std.sys.Fs.remove_tree(at)
+            return code
+        }
+        if args.len() < 2 { return usage() }
+        if args[0] == "publish" {
+            let at = own_folder() ?? return 1
+            let code: u8 = provide { Forge.Live } { publish(args.slice(1, args.len()), at) ?? 1 }
+            let _ = try std.sys.Fs.remove_tree(at)
+            return code
+        }
+        // Options, not variables: a variable would reach a proof that somebody starts from the same shell.
+        let rest = args.slice(1, args.len())
+        let cases: Cases = if taken(mut rest, "--only") is .Some(text) { .Named(text) } else { .All }
+        let pin = taken(mut rest, "--pin")
+        if rest.is_empty() { return usage() }
+        // Each case runs in a folder of its own, so a path from here has to be a whole one.
+        for i in 0..rest.len() { if rest[i].contains("/") && !rest[i].starts_with("/") && (std.sys.Fs.exists(rest[i]) ?? false) { rest[i] = std.path.resolve(rest[i]) ?? rest[i].clone() } }
+        let base = own_folder() ?? return 1
+        let m = Machine { pin, home: std.sys.Env.var("HOME") ?? "", token: std.sys.Env.var("GH_TOKEN") ?? "", path: std.sys.Env.var("PATH") ?? "/usr/bin:/bin", host: std.sys.Env.hostname() ?? "", base: base.clone() }
+        let code: Option<u8> = try {
+            provide { std.os.Libc } { leave_files_open(m)? }
+            match args[0] {
+                "check" => check(rest, m, cases)?,
+                "record" => {
+                    std.sys.write_text(EXPECTED, "${std.text.join(play_all(rest, m, .All)?, "\n")}\n")?
+                    0
+                },
+                "record-meant" => record_meant(rest, m)?,
+                "project" => {
+                    let at = std.path.join(std.path.resolve(".")?, args[1])
+                    let _ = Project.make(Machine { base: std.path.parent(at) ?? "/", ..m }, std.path.file_name(at) ?? "project", [], true, "", "")?
+                    0
+                },
+                "pack" => pack(args[1], args.slice(2, args.len()))?,
+                "front" => front(rest, m, cases)?,
+                "beside" => beside(rest, m, cases)?,
+                "record-beside" => record_beside(rest[0], rest.slice(1, rest.len()), m)?,
+                "odd" => record_odd(rest, m)?,
+                "kill" => kill_all(rest, m, cases)?,
+                _ => usage(),
+            }
+        }
+        // A failure keeps its folder, so that it can be looked at.
+        if code == .Some(0) { let _ = try std.sys.Fs.remove_tree(base) } else { std.sys.Stdio.eprintln("kept: $base") }
+        code ?? 1
+    }
+}
+
+/// A folder that no other run of this program uses, also not one at the same moment in the same checkout.
+priv fn own_folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/estate-release-trial-${std.enc.hex_str(std.sys.Random.bytes(8) ?? [])}"
+    std.sys.Fs.make_dir_all(at)?
+    at
+}
+
+test "no two runs share a folder" {
+    provide { std.sys.Host } {
+        let one = own_folder()?
+        let two = own_folder()?
+        assert one != two && std.sys.Fs.exists(one)? && std.sys.Fs.exists(two)?
+        for at in [one, two] { std.sys.Fs.remove_tree(at)? }
+    }
+}
+
+/// How much `trial quick` or `trial prove` is asked to try.
+priv fn size_of(args: Vec<str>, here: str) -> Option<Size> {
+    let rest = args.slice(1, args.len())
+    if args[0] == "quick" { return if rest.is_empty() { .Some(.Quick) } else { .None } }
+    if args[0] == "mistakes" { return if rest.len() == 1 { .Some(.Planted { part: Share.parse(rest[0]) ?? return .None }) } else { .None } }
+    let old = if taken(mut rest, "--old") is .Some(file) { std.path.join(here, file) } else { "" }
+    let mistakes: Option<Share> = if taken(mut rest, "--mistakes") is .Some(share) { .Some(Share.parse(share) ?? return .None) } else { .None }
+    if rest.is_empty() { .Some(.Whole { old, mistakes }) } else { .None }
+}
+
+test "a proof tries what it is asked for, and a word that it does not know stops it" {
+    assert size_of(["quick"], "/here") is .Some(.Quick) && size_of(["prove"], "/here") is .Some(.Whole { old, mistakes }) && old.is_empty() && mistakes is .None
+    assert size_of(["prove", "--old", "a.mjs", "--mistakes", "2/9"], "/here") is .Some(.Whole { old, mistakes }) && old == "/here/a.mjs" && mistakes == .Some(Share { n: 2, of: 9 })
+    assert size_of(["mistakes", "2/9"], "/here") is .Some(.Planted { part }) && part == Share { n: 2, of: 9 }
+    for bad in ["mistakes", "mistakes 0/3", "mistakes 1/3 x", "quick --old a", "prove --changed", "prove --old", "prove --mistakes 9/2", "prove --mistakes", "prove x"] { assert size_of(bad.split(" "), "/here") is .None }
+}
+
+/// Takes an option and its value from the front of the words.
+priv fn taken(mut words: Vec<str>, name: str) -> Option<str> {
+    if words.len() < 2 || words[0] != name { return .None }
+    let value = words[1].clone()
+    words = words.slice(2, words.len())
+    .Some(value)
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: trial quick, or trial secrets, or trial prove [--old release.mjs] [--mistakes K/N], or trial mistakes K/N, or trial check|front|kill|beside [--only TEXT] [--pin REF] PROGRAM... [-- OTHER...], or trial record|record-meant|odd PROGRAM..., or trial project DIR, or trial pack OUT PLATFORM=FILE..., or trial publish SHA [--wait SECONDS]")
+    2
+}
+
+/// A difference from v1.3.5 that is meant, and why. Its answers are in `meant.jsonl`.
+@derive(std.Json) priv struct Meant { scenario: str, why: str }
+
+priv fn meant() -> Vec<Meant> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { std.json.decode<Vec<Meant>>(std.sys.Fs.read_text("contract/meant.json")?)? }
+
+/// Writes down what a program answers where it is meant to differ.
+priv fn record_meant(program: Vec<str>, m: Machine) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let names = [one.scenario.clone() for one in meant()?]
+    let lines = [line.clone() for line in play_all(program, m, .All)? if names.contains(text_of(line, "scenario"))]
+    std.sys.write_text("contract/meant.jsonl", "${std.text.join(lines, "\n")}\n")?
+    0
+}
+
+pub fn check(program: Vec<str>, m: Machine, cases: Cases) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let expected: Map<str, str> = Map.new()
+    for line in std.sys.Fs.read_text(EXPECTED)?.lines() { if !line.is_empty() { expected.insert(text_of(line, "scenario"), line.clone()) } }
+    // `node` is an earlier version, which has nothing of its own to mean.
+    let ours = is_ours(program, m)
+    if ours { for line in std.sys.Fs.read_text("contract/meant.jsonl")?.lines() { if !line.is_empty() { expected.insert(text_of(line, "scenario"), line.clone()) } } }
+    let wrong: u64 = 0
+    let answers = play_all(program, m, cases)?
+    for got in answers {
+        let name = text_of(got, "scenario")
+        let want = expected.get(name) ?? ""
+        if got != want {
+            wrong += 1
+            std.sys.Stdio.write_out("WRONG $name${difference(got, want)}\n")?
+        }
+    }
+    // One that nobody plays any more would not be missed otherwise.
+    if cases is .All {
+        for name in not_played([n.clone() for n in expected.keys_view()], answers) { wrong += 1; std.sys.Stdio.write_out("WRONG $name: it was not played\n")? }
+    }
+    let meant_here = if ours { [one.scenario.clone() for one in meant()? if answers.any({ a => text_of(a, "scenario") == one.scenario })].len() } else { 0 }
+    if meant_here > 0 { std.sys.Stdio.write_out("$meant_here scenarios are expected on purpose not to be as in v1.3.5\n")? }
+    let t = Tally { suite: .Scenarios, cases: cases.clone(), played: answers.len(), all: expected.len(), wrong }
+    std.sys.Stdio.write_out("${t.line()}\n")?
+    t.code()
+}
+
+/// The scenarios that an answer is expected of and none came.
+priv fn not_played(expected: Vec<str>, answers: Vec<str>) -> Vec<str> {
+    [name.clone() for name in expected if !answers.any({ a => text_of(a, "scenario") == name })]
+}
+
+test "a scenario that nobody plays any more is missed" {
+    let answers: Vec<str> = ["{\"scenario\":\"one\"}", "{\"scenario\":\"two\"}"]
+    assert not_played(["one", "two"], answers).is_empty() && not_played(["one", "two", "three"], answers) == ["three"] && not_played(["one"], []) == ["one"]
+    // Each one that is expected can be played.
+    provide { std.sys.SystemFs } {
+        let names = ["{\"scenario\":${std.json.encode(s.name)}}" for s in load()?]
+        let wanted: Vec<str> = []
+        for line in std.sys.Fs.read_text(EXPECTED)?.lines() { if !line.is_empty() { wanted.push(text_of(line, "scenario")) } }
+        assert wanted.len() == names.len() && not_played(wanted, names).is_empty()
+    }
+}

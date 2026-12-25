@@ -1,0 +1,406 @@
+/// Real kills. A step stops where it is told to, something is killed with SIGKILL, and the
+/// release is carried on, by the same program or by another version.
+namespace trial
+
+@derive(Copy, Eq, Show)
+priv enum Victims {
+    Release, ReleaseAndKeeper, ReleaseAndStep, All, Keeper, Step
+    /// The release is killed and the step never ends by itself.
+    ReleaseWhileHung
+    /// The same, with the keeper stopped as well, so that only a later release can end it.
+    ReleaseWhileFrozen
+    /// Only the keeper is stopped, and the release that waits for it goes on.
+    KeeperFrozen
+}
+
+/// With `again` that commit is live already, so the release only changes settings.
+/// `then` carries on with `resume`, or with a `rollback` that the old upload must not outlive.
+priv struct Kill { at: str, victims: Victims, command: str, then: str = "resume", ends: str, worker_seconds: u64 = 0, again: bool = false }
+
+/// Every state in which a step runs, and for writes also just before and just after the write.
+priv fn every_kill(first: Version, second: Version) -> Vec<Kill> {
+    let kills: Vec<Kill> = []
+    for at in [
+        "identifying read", "planning read", "readingRehearsalLive read", "checkingRehearsalMigrate check", "checkingRehearsalUpload check"
+        "checkingRehearsalRollback check", "readingRehearsalVerify read", "preparingPlan read", "preparingLive read", "migrating check"
+        "uploading check", "promoting read", "verifying read", "rollingBack check"
+    ] { kills.push(Kill.new(at, .Release)) }
+    for at in ["migrating do", "migrating did", "uploading do", "uploading did", "rollingBack do", "rollingBack did"] {
+        kills.push(Kill.new(at, .Release))
+        kills.push(Kill.new(at, .ReleaseAndStep))
+        kills.push(Kill.new(at, .Step))
+        if !(first is .Blood) { continue }
+        kills.push(Kill.new(at, .Keeper))
+        // Without its keeper an orphan cannot be seen by the Node version. That is a named exception.
+        if second is .Blood {
+            kills.push(Kill.new(at, .ReleaseAndKeeper))
+            kills.push(Kill.new(at, .All))
+        }
+    }
+    // Its upload lands after all, but the record does not say what it deployed. v1.3.11 and later take
+    // that for somebody else's and leave it alone.
+    let ends = if first is .Blood && second is .Guarded { looks: true } { "rollbackFailed" } else { "rolledBack" }
+    let back = Kill { then: "rollback", ends, ..Kill.new("uploading do", .Release) }
+    kills.push(back)
+    // The commit is the same before and after, so only the deployment tells one from the other.
+    for at in ["uploading check", "promoting read", "verifying read", "rollingBack check"] { kills.push(Kill { again: true, ..Kill.new(at, .Release) }) }
+    for at in ["uploading do", "uploading did", "rollingBack do", "rollingBack did"] {
+        for victims in [Victims.Release, .ReleaseAndStep, .Step] { kills.push(Kill { again: true, ..Kill.new(at, victims) }) }
+    }
+    if first is .Old { return kills }
+    kills.push(Kill.new("uploading do", .ReleaseWhileHung))
+    if first is .Guarded { .. } {
+        // Its supervisor waits for a worker of the killed step, and so does whoever carries on.
+        kills.push(Kill { worker_seconds: 5, ..Kill.new("uploading do", .ReleaseAndStep) })
+        // Without its supervisor nobody can tell, so nothing may be written or taken up. The time limit passes
+        // while the release waits, and then it says so and stops.
+        kills.push(Kill { ends: "failed", ..Kill.new("uploading do", .ReleaseAndKeeper) })
+    }
+    if !(first is .Blood) || !(second is .Blood) { return kills }
+    kills.push(Kill { then: "rollback", ends: "rolledBack", ..Kill.new("uploading do", .ReleaseAndKeeper) })
+    kills.push(Kill.new("uploading do", .ReleaseWhileFrozen))
+    kills.push(Kill.new("uploading do", .KeeperFrozen))
+    // A worker that let go of the lock: ended with a step that was stopped, whatever else it let
+    // go of, and still found when the keeper is gone as well, even past the time limit.
+    kills.push(Kill { worker_seconds: 10, ..Kill.new("uploading do", .Step) })
+    for worker_seconds in [5u64, 10] { kills.push(Kill { worker_seconds, ..Kill.new("uploading do", .All) }) }
+    kills
+}
+
+pub fn Kill.new(at: str, victims: Victims) -> Kill {
+    let after_live = at.starts_with("verifying") || at.starts_with("rollingBack")
+    let ends = if at.starts_with("rollingBack") { "rolledBack" } else if after_live { "verified" } else { "live" }
+    Kill { at: at.clone(), victims, command: if after_live { "verify" } else { "ship" }, ends }
+}
+
+priv fn parent_of(pid: u64) -> u64 needs { std.sys.Process } {
+    let command = std.sys.command("ps")
+    for a in ["-o", "ppid=", "-p", "$pid"] { std.sys.arg(mut command, a) }
+    let out = std.sys.run_bytes(command, 1000) catch { std.sys.IoError { .. } => return 0 }
+    std.num.parse_u64(std.text.from_utf8_lossy(out.stdout).trim()) ?? 0
+}
+
+priv fn end_now(pid: u64) needs { std.sys.Process } { if pid > 1 { let _ = try std.sys.Process.kill(pid, 9) } }
+
+pub fn Project.controls(p: Project, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text("${p.dir}/controls.json", text)? }
+
+/// Starts a command without waiting for it.
+priv fn Project.start(p: Project, program: Vec<str>, args: Vec<str>) -> std.sys.IoChild needs { Outside } fails { std.sys.IoError } {
+    let log = std.sys.Stream.File { path: "${p.dir}/run.log", append: true }
+    std.sys.spawn_io(p.command(program, args, Map.new()), .{ stdin: .Null, stdout: log, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })?
+}
+
+/// Whether the address that the Node version locks a route by is taken. Only Linux has such addresses.
+priv fn Project.route_is_closed_to_node(p: Project) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.os.target() is .Linux) { return true }
+    let key = "${std.path.resolve(p.dir)?}/.release-records/route/acme/web:test"
+    let name = "@estate-release-${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(key)))}"
+    // The kind counts too: 0001 is a stream, and a name of another kind would not be in its way.
+    std.text.from_utf8_lossy(std.sys.Fs.read("/proc/net/unix")?).lines().any({ l => l.ends_with(name) && l.contains(" 0001 ") })
+}
+
+/// How many [[others]] there are. If one is lost, the suite is not whole.
+priv const OTHERS: u64 = 7
+
+/// How the reason begins of a trial that did not get as far as its kill.
+priv const NOT_YET: str = "before the kill: "
+
+/// What went wrong, if anything did.
+pub fn Kill.act_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } {
+    // Steps have three seconds here, because some kills are only over when that time is. A slow machine may need more
+    // before anything is killed. Then nothing was tried, and it begins again.
+    let why: Option<str> = .None
+    for turn in 0u64..5 {
+        why = k.try_out(m, at + turn * 1000, first, second) catch { std.sys.IoError { kind, path } => .Some("the trial itself broke: $path: $kind") }
+        if !(why is .Some(w) && w.starts_with(NOT_YET)) { break }
+    }
+    why
+}
+
+pub fn Kill.try_out(k: Kill, m: Machine, at: u64, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let p = Project.make(m, "k$at", first, true, "\"step_timeout_seconds\":3,\"step_wait_seconds\":{\"upload\":8,\"migrate\":8,\"rollback\":8}", "")?
+    let health = if k.ends == "rolledBack" { "failed" } else { "ok" }
+    p.controls("{}")?
+    let words: Vec<str> = [k.command.clone()]
+    // What is live before the release that is killed: what there was before any, or an earlier one.
+    let before_it = "first"
+    let ships: u64 = (if k.again { 1 } else { 0 }) + (if k.command == "verify" { 1 } else { 0 })
+    for i in 0..ships {
+        let live = p.run(["ship"], Map.new())
+        if live.code != 0 { return .Some("${NOT_YET}an earlier ship did not go live: ${live.line}") }
+        let id = text_of(live.line, "release")
+        if i + 1 == ships && k.command == "verify" { words = ["verify", id] } else { before_it = id }
+    }
+    // Only Linux hands a keeper what its step left behind.
+    let unmarked = k.victims is .Step && std.os.target() is .Linux
+    p.controls("{\"pause\":\"${k.at}\",\"health\":\"$health\",\"worker_seconds\":${k.worker_seconds},\"worker_unmarked\":$unmarked}")?
+    let running = p.start(first, words)?
+    let step: u64 = 0
+    for _ in 0..3000 {
+        step = std.num.parse_u64((std.sys.Fs.read_text("${p.dir}/paused") ?? "").trim()) ?? 0
+        if step > 0 { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    if step == 0 {
+        std.sys.IoChild.abort(move running)
+        return .Some("${NOT_YET}never reached ${k.at}")
+    }
+    let keeper = parent_of(step)
+    let release = running.pid().to_u64()
+    let hangs = k.victims is .ReleaseWhileHung | .ReleaseWhileFrozen | .KeeperFrozen
+    if k.victims is .ReleaseWhileFrozen | .KeeperFrozen { let _ = try std.sys.Process.kill(keeper, if std.os.target() is .Linux { 19 } else { 17 }) }
+    if !(k.victims is .Keeper | .Step | .KeeperFrozen) { end_now(release) }
+    if k.victims is .Keeper | .ReleaseAndKeeper | .All { end_now(keeper) }
+    if k.victims is .Step | .ReleaseAndStep | .All { end_now(step) }
+    let before = p.lines("writes.log").len()
+    // Later calls do not stop. Only the one that hangs now waits for `go`.
+    let _ = try p.controls("{\"health\":\"$health\"}")
+    let orphan_alive = (k.at.ends_with(" do") || k.at.ends_with(" did")) && !(k.victims is .Step | .ReleaseAndStep | .All)
+    let killed_release = !(k.victims is .Keeper | .Step | .KeeperFrozen)
+
+    // Whoever carries on starts while the old step still hangs, and must not write beside it.
+    let id = p.ids()[p.ids().len() - 1].clone()
+    let carrying: std.sys.IoChild = if killed_release {
+        let _ = std.sys.IoChild.wait(move running)?
+        if orphan_alive && k.victims is .Release && !is_node(first) && !p.route_is_closed_to_node()? && parent_of(step) > 0 {
+            // Past its time limit the step would have been ended, and then the route is free.
+            return .Some("the Node version could have taken the route from a step that was still running")
+        }
+        p.start(second, [k.then.clone(), id.clone()])?
+    } else { move running }
+    std.sys.Clock.sleep(std.time.millis(700))
+    let beside = orphan_alive && p.lines("writes.log").len() > before
+    let went: Result<(), std.sys.IoError> = if hangs { .Ok(()) } else { try std.sys.write_text("${p.dir}/go", "") }
+    let ended = carrying.wait_within(600_000_000_000) catch { std.sys.IoError { .. } => .None }
+    if ended is .None {
+        std.sys.IoChild.abort(move carrying)
+        return .Some("the command never came back")
+    }
+    let exit = std.sys.IoChild.wait(move carrying)?
+    if went is .Err(_) { return .Some("could not let the step go on") }
+    if beside { return .Some("wrote beside a step that was still running") }
+    for _ in 0..24 {
+        if k.is_done(p, id) { break }
+        std.sys.Clock.sleep(std.time.millis(500))
+        let again = p.run_with(second, [k.then.clone(), id.clone()], Map.new())
+        if again.code >= 254 { return .Some("${k.then} did not end by itself: ${again.line}") }
+    }
+    let record = std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? ""
+    let state = text_of(record, "state")
+    if k.ends == "failed" {
+        // On a busy machine the limit may have passed before anybody carried on. Then it is refused, and
+        // nothing is saved.
+        let said = p.run_with(second, [k.then.clone(), id.clone()], Map.new())
+        if said.code != 10 || !said.line.contains("previous-write-not-cleared") { return .Some("it is not refused after that: ${said.line}") }
+        if (std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "") != record { return .Some("a refusal was saved") }
+        if !(state == "uploading" || state == "failed" && record.contains("previous-write-not-cleared")) { return .Some("ended $state after $exit") }
+    } else if state != k.ends { return .Some("ended $state after $exit") }
+    // Whatever the worker still means to do, it would have done by now.
+    if k.worker_seconds > 0 { std.sys.Clock.sleep(std.time.seconds(k.worker_seconds.to_i64())) }
+    let writes = p.lines("writes.log")
+    if k.again { writes = [w.clone() for w in writes if w.ends_with(id)] }
+    let late = writes.find_index({ w => w.starts_with("late") })
+    let last = writes.find_index({ w => w.starts_with("upload") })
+    if late is .Some(l) && last is .Some(u) && l > u { return .Some("a worker of the killed step wrote after the next write") }
+    if late is .Some(_) && k.victims is .Step { return .Some("a worker of a stopped step was left running") }
+    for name in ["migrate", "upload", "rollback"] {
+        let count = std.num.max([w.len() for w in writes if w.starts_with(name)].len(), p.written(id, name))
+        let expected: u64 = if name == "rollback" && k.ends != "rolledBack" { 0 } else { 1 }
+        if count != expected { return .Some("$name was written $count times") }
+    }
+    if writes.find({ w => !w.ends_with(id) && !w.starts_with("late") }) is .Some(other) { return .Some("the provider has a write that is not of $id: $other") }
+    // Cut off right after its write, the step has no line for it. Then what the provider serves says it, below.
+    let undone = writes.find_index({ w => w.starts_with("rollback") })
+    if k.ends == "rolledBack" && undone is .Some(u) && u + 1 != writes.len() { return .Some("an older write landed after the rollback") }
+    // And what the provider serves in the end is what the release says.
+    let serves = p.lives()
+    if k.ends == "live" || k.ends == "verified" { if serves != id { return .Some("it says ${k.ends}, and $serves is live") } }
+    if k.ends == "rolledBack" && serves != before_it { return .Some("it says rolledBack, and $serves is live, not $before_it") }
+    .None
+}
+
+/// How often the made-up provider has made this write for a release.
+priv fn Project.written(p: Project, id: str, name: str) -> u64 needs { std.sys.Fs } {
+    let count: Option<u64> = try { std.json.Cursor.new(std.sys.Fs.read_text("${p.dir}/provider.json")?).field("written")?.field("$id:$name")?.as_u64()? }
+    count ?? 0
+}
+
+/// The deployment that the made-up provider serves.
+pub fn Project.lives(p: Project) -> str needs { std.sys.Fs } {
+    let live: Option<str> = try { std.json.Cursor.new(std.sys.Fs.read_text("${p.dir}/provider.json")?).field("live")?.field("deployment")?.as_str()? }
+    live ?? "first"
+}
+
+priv fn Project.state_of(p: Project, id: str) -> str needs { std.sys.Fs } { text_of(std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "", "state") }
+
+priv fn Kill.is_done(k: Kill, p: Project, id: str) -> bool needs { std.sys.Fs } { p.state_of(id) == k.ends }
+
+/// Calls that were not given the files they should have. A `do` gets its call's lock and nothing
+/// more, whatever the release itself was started with: see [[leave_files_open]].
+priv fn Project.stray_files(p: Project) -> Vec<str> needs { std.sys.Fs } {
+    let stray: Vec<str> = []
+    for l in p.lines("calls.jsonl") {
+        let given = (try std.json.decode<Given>(l)).ok()
+        let allowed: Vec<str> = if text_of(l, "mode") == "do" { ["lock"] } else { [] }
+        if !(given is .Some(g) && g.files == allowed) { stray.push("${text_of(l, "step")} ${text_of(l, "mode")} was given ${if given is .Some(g) { std.text.join(g.files, ", ") } else { "what nobody can read" }}") }
+    }
+    stray
+}
+
+@derive(std.Json) priv struct Given { files: Vec<str> }
+
+/// Leaves two files open for every program started from now on, as a workflow runner does.
+pub fn leave_files_open(m: Machine) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    for name in ["of-the-caller", "of-the-caller-too"] {
+        let fd = std.os.into_raw(std.sys.Fs.open("${m.base}/$name", .ReadWriteCreate)?)
+        let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, 0) ?? 0
+    }
+}
+
+/// An old release has gone live, but its killed upload hangs and will write once more. The next
+/// release must not write before that.
+priv fn overtaken(m: Machine, first: Vec<str>, second: Vec<str>) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let p = Project.make(m, "overtaken", first, true, "\"step_timeout_seconds\":3,\"step_wait_seconds\":{\"upload\":8,\"migrate\":8}", "")?
+    p.controls("{\"pause\":\"uploading did\",\"again\":true}")?
+    let running = p.start(first, ["ship"])?
+    let step: u64 = 0
+    for _ in 0..3000 {
+        step = std.num.parse_u64((std.sys.Fs.read_text("${p.dir}/paused") ?? "").trim()) ?? 0
+        if step > 0 { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    end_now(running.pid().to_u64())
+    end_now(parent_of(step))
+    let changed = try p.controls("{}")
+    let _ = std.sys.IoChild.wait(move running)?
+    changed?
+    let old = p.ids()[0].clone()
+    let resumed = p.run_with(second, ["resume", old.clone()], Map.new())
+    for _ in 0..24 { if text_of(resumed.line, "state") == "live" { break }; resumed = p.run_with(second, ["resume", old.clone()], Map.new()) }
+    if text_of(resumed.line, "state") != "live" { return .Some("the old release did not go live: ${resumed.line}") }
+    let _ = p.commit()
+    let shipping = p.start(second, ["ship"])?
+    std.sys.Clock.sleep(std.time.millis(1500))
+    let went = try std.sys.write_text("${p.dir}/go", "")
+    let shipped = std.sys.IoChild.wait(move shipping)?
+    went?
+    if !(shipped is .Code { code: 0 | 75 }) { return .Some("the new release ended with $shipped") }
+    let newer = p.ids()[p.ids().len() - 1].clone()
+    for _ in 0..24 {
+        if p.state_of(newer) == "live" { break }
+        std.sys.Clock.sleep(std.time.millis(500))
+        let _ = p.run_with(second, ["resume", newer.clone()], Map.new())
+    }
+    if newer == old || p.state_of(newer) != "live" { return .Some("the new release did not go live: ${p.state_of(newer)}") }
+    let writes = p.lines("writes.log")
+    for id in [old.clone(), newer.clone()] { for name in ["migrate", "upload"] { if [w.len() for w in writes if w == "$name $id"].len() != 1 { return .Some("$name was not written once for $id: ${std.text.join(writes, ", ")}") } } }
+    let late = writes.find_index({ w => w == "late upload $old" })
+    let first_new = writes.find_index({ w => w.ends_with(newer) }) ?? return .Some("the new release never wrote")
+    if late is .Some(l) && l > first_new { return .Some("the old upload landed on the new release") }
+    .None
+}
+
+/// Hands the real keeper an order whose call is in the given state. It may run the step only when
+/// that very intent is in the saved record, nothing has been written about the call, and its limit
+/// has not passed.
+priv fn held_back(m: Machine, program: Vec<str>, name: str, saved: str, reply: str, until: str, runs: bool) -> Option<str> needs { Outside } fails { std.sys.IoError } {
+    let dir = "${m.base}/$name"
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/step", "#!/bin/sh\ncat > /dev/null\necho ran >> ran\necho '{\"done\":true,\"evidence\":{}}'\n")?
+    make_executable("$dir/step")?
+    let line = (std.sys.Fs.read_text(RECORDS) ?? "").lines().find({ l => text_of(l, "state") == "uploading" }) ?? return .Some("no record to try it with")
+    let id = text_of(line, "id")
+    let at = std.text.find(line, "\"upload\":{\"count\":1,") catch { NotFound {} => return .Some("no intent to try it with") }
+    if saved != "missing" { std.sys.write_text("$dir/$id.json", "${line[0..at + 10].clone()}\"until\":\"$saved\",${line[at + 10..line.len()].clone()}")? }
+    let call = "$id.upload.1"
+    std.sys.write_text("$dir/.$call.lock", "")?
+    if !reply.is_empty() { std.sys.write_text("$dir/.$call.reply", reply)? }
+    let command = std.sys.command(program[0])
+    std.sys.arg(mut command, "--keep")
+    std.sys.in_dir(mut command, dir)
+    let keeper = std.sys.spawn_io(command, .{ stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    let order = "{\"journal\":\"$dir\",\"release\":\"$id\",\"step\":\"upload\",\"count\":1,\"call\":\"$call\",\"checkout\":\"$dir\",\"program\":\"step\",\"input\":\"{}\",\"until\":\"$until\",\"hidden\":[],\"address\":null}"
+    let sent = try keeper.write_all(std.bytes.of_str(order))
+    keeper.close_stdin()
+    let ended = std.sys.IoChild.wait(move keeper)?
+    sent?
+    if !(ended is .Code { code: 0 }) { return .Some("the keeper ended with $ended") }
+    let ran = std.sys.Fs.exists("$dir/ran")?
+    if ran == runs { .None } else { .Some(if ran { "ran its step" } else { "did not run its step" }) }
+}
+
+/// Records that v1.3.5 saved, one for each state.
+priv const RECORDS: str = "contract/node-records.jsonl"
+priv const LONG_AGO: str = "2026-01-01T00:00:00.000Z"
+priv const FAR_OFF: str = "2100-01-01T00:00:00.000Z"
+
+/// The trials that are not a matter of one kill, by name.
+priv fn others(m: Machine, first: Vec<str>, second: Vec<str>) -> Vec<(str, Option<str>)> needs { Outside } {
+    let list: Vec<(str, Option<str>)> = []
+    let tell = Option<str>.Some("the trial itself broke")
+    list.push(("a new release after an old one whose upload still hangs", overtaken(m, first, second) catch { std.sys.IoError { .. } => tell.clone() }))
+    list.push(("a keeper in time", held_back(m, first, "in-time", FAR_OFF, "", FAR_OFF, true) catch { std.sys.IoError { .. } => tell.clone() }))
+    for saved in [("a keeper without a saved record", "missing"), ("a keeper whose intent was saved with another limit", "2099-01-01T00:00:00.000Z")] {
+        list.push((saved.0.clone(), held_back(m, first, saved.0.replace(" ", "-"), saved.1, "", FAR_OFF, false) catch { std.sys.IoError { .. } => tell.clone() }))
+    }
+    list.push(("a keeper after the time limit", held_back(m, first, "too-late", LONG_AGO, "", LONG_AGO, false) catch { std.sys.IoError { .. } => tell.clone() }))
+    for state in [("a keeper of a call that was closed", "{\"Closed\":{\"at\":\"$LONG_AGO\"}}"), ("a keeper of a call that already ran", "\"Running\"")] {
+        list.push((state.0.clone(), held_back(m, first, state.0.replace(" ", "-"), FAR_OFF, state.1, FAR_OFF, false) catch { std.sys.IoError { .. } => tell.clone() }))
+    }
+    list
+}
+
+priv fn is_node(program: Vec<str>) -> bool { program[0].ends_with("node") }
+
+@derive(Copy)
+priv enum Version {
+    /// v1.3.7 and before.
+    Old
+    /// v1.3.8 and later: a supervisor, and a file that says when nothing of a `do` is left. `looks` from
+    /// v1.3.11 on: a rollback first looks at what is live.
+    Guarded { looks: bool }
+    Blood
+}
+
+priv fn version_of(program: Vec<str>) -> Version needs { std.sys.Fs } {
+    if !is_node(program) { return .Blood }
+    let text = std.sys.Fs.read_text(program[program.len() - 1]) ?? ""
+    if text.contains("previous-write-not-cleared") { .Guarded { looks: text.contains("live-version-changed-elsewhere") } } else { .Old }
+}
+
+pub fn kill_all(programs: Vec<str>, m: Machine, cases: Cases) -> u8 needs { Outside, std.tasks.Tasks } fails { std.sys.IoError } {
+    let split = programs.find_index({ a => a == "--" }) ?? programs.len()
+    let first = programs.slice(0, split)
+    let second = if split < programs.len() { programs.slice(split + 1, programs.len()) } else { first.clone() }
+    let every = every_kill(version_of(first), version_of(second))
+    let all = [k.clone() for k in every if cases.has("${k.at} ${k.victims} ${k.then}${if k.again { " again" } else { "" }}")]
+    let results = in_order(std.tasks.run_workers(AT_ONCE, { w => [all[i].act_out(m, i, first, second) for i in 0..all.len() if i % AT_ONCE == w] }))
+    let wrong: u64 = 0
+    for i in 0..results.len() {
+        if results[i] is .Some(why) {
+            wrong += 1
+            std.sys.Stdio.write_out("WRONG k$i ${all[i].at}, ${all[i].victims}, then ${all[i].then}${if all[i].again { ", the same commit again" } else { "" }}: $why\n")?
+        } else if !is_node(first) && !is_node(second) {
+            let stray = Project { dir: "${m.base}/k$i", machine: m.clone(), program: [], github: true }.stray_files()
+            if stray.len() > 0 {
+                wrong += 1
+                std.sys.Stdio.write_out("WRONG k$i ${all[i].at}: ${stray[0]}\n")?
+            }
+        }
+    }
+    // These are of another kind and have no such name, so a selection leaves them out.
+    let more: u64 = if is_node(first) || is_node(second) { 0 } else { OTHERS }
+    let played = all.len()
+    if cases is .All && more > 0 {
+        for o in others(m, first, second) {
+            played += 1
+            if o.1 is .Some(why) {
+                wrong += 1
+                std.sys.Stdio.write_out("WRONG ${o.0}: $why\n")?
+            }
+        }
+    }
+    let t = Tally { suite: .Kills, cases: cases.clone(), played, all: every.len() + more, wrong }
+    std.sys.Stdio.write_out("${t.line()}\n")?
+    t.code()
+}

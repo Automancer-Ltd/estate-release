@@ -1,0 +1,98 @@
+/// What is written down about a `do`, and what may be concluded from it. The keeper and every
+/// later release decide here, from facts alone; `call` only gathers the facts.
+namespace release
+
+/// The last thing saved about a call, by its keeper or by a later release.
+@derive(Copy, Eq, Hash, Show)
+pub enum Word {
+    /// Its keeper started the step.
+    Running
+    /// The step ended. `certain` when nothing it started can still be running, or it answered.
+    Ended { at: i64, certain: bool }
+    /// A release found it unstarted. No keeper may start it now.
+    Closed { at: i64 }
+    /// Its keeper was killed, and nothing of it was found at `at`.
+    Gone { at: i64 }
+}
+
+/// What a keeper that holds its call's lock does next.
+@derive(Copy, Eq, Show)
+pub enum Start {
+    Run
+    /// It came after the time limit, so it closes the call instead.
+    Close
+    /// The call was closed or has already run.
+    Leave
+}
+
+/// The limit counts from the saved intent, not from here: a release may have counted on it.
+pub fn may_start(word: Option<Word>, now: i64, until: i64) -> Start {
+    if word is .Some(_) { return .Leave }
+    if now >= until { .Close } else { .Run }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Lock { Missing, Held, Free }
+
+/// What came of looking for processes of the call.
+@derive(Copy, Eq, Hash, Show)
+pub enum Search {
+    NotMade
+    Found
+    Nothing
+    /// The system would not say. That is no sign that there are none.
+    Failed
+}
+
+/// All that a release can find out about a call.
+@derive(Copy)
+pub struct Facts {
+    pub now: i64
+    /// The time limit saved with the intent.
+    pub until: i64
+    pub word: Option<Word>
+    /// The call was made from this journal, on this running system.
+    pub here: bool
+    pub lock: Lock
+    pub search: Search
+    /// When a release first could not tell.
+    pub looked: Option<i64>
+    /// When it was made, if the version that made it vouches for its end: see [[Made.vouched]].
+    pub vouched: Option<i64> = .None
+}
+
+/// A conclusion, and what must be saved before anybody acts on it.
+@derive(Copy)
+pub struct Judged { pub fate: Fate, pub write: Option<Word> = .None, pub note_look: bool = false }
+
+/// After this, a call whose end nobody saw is history. It is the longest time limit there is.
+pub const LONG_PAST_MS: i64 = 600_000
+
+/// What a word says of a call whose time limit is `until`.
+priv fn Word.means(w: Word, until: i64) -> Fate {
+    match w {
+        .Running => .Running(until),
+        .Closed { at } | .Ended { at, certain: true } => .Ended { at },
+        .Gone { at } | .Ended { at, certain: false } => .Unknown(std.num.max(until, at)),
+    }
+}
+
+/// A new word, which means the same now as when it is read again.
+priv fn Judged.of(w: Word, until: i64) -> Judged { Judged { fate: w.means(until), write: .Some(w) } }
+
+pub fn judge(f: Facts) -> Judged {
+    // What a keeper wrote stays true wherever the journal goes.
+    if f.word is .Some(w) && !(w is .Running) { return Judged { fate: w.means(f.until) } }
+    // Whoever sees the lock held, sees a keeper or a step that lives, from another container too.
+    if f.lock is .Held || f.search is .Found { return Judged { fate: .Running(f.until) } }
+    if f.here && f.lock is .Free {
+        // Its keeper would have had to take the lock that is free, and will now find it closed.
+        if f.word is .None { return Judged.of(.Closed(f.now), f.until) }
+        if f.search is .Nothing { return Judged.of(.Gone(f.now), f.until) }
+    }
+    if f.vouched is .Some(at) && f.lock is .Missing && f.word is .None { return Judged { fate: .Ended { at } } }
+    // Nobody here can tell, so the settle time counts from the limit, or from the first look if
+    // that is later. The look is saved, so that resuming again does not start the wait again.
+    if f.until + LONG_PAST_MS < f.now { return Judged { fate: .Unknown(f.until) } }
+    Judged { fate: .Unknown(std.num.max(f.until, f.looked ?? f.now)), note_look: f.looked is .None }
+}

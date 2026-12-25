@@ -1,0 +1,10 @@
+[
+  {
+    "scenario": "migration: failed with a reason, then mended",
+    "why": "A migration that failed before it wrote anything is resumed by reading the plan and the live state again, because both may have changed. v1.3.5 went straight on."
+  },
+  {
+    "scenario": "migration: crash, then mended",
+    "why": "A migration that failed before it wrote anything is resumed by reading the plan and the live state again, because both may have changed. v1.3.5 went straight on."
+  }
+]

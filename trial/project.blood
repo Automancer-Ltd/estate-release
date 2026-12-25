@@ -1,0 +1,129 @@
+/// A throwaway project in a folder of its own, and the release program under trial.
+namespace trial
+
+/// How much goes on at once. A trial mostly waits for its steps, so it can be more than there are
+/// processors. Worker `w` does every `AT_ONCE`-th piece from `w` on.
+pub const AT_ONCE: u64 = 16
+
+/// Puts together what the workers did, in the order of the pieces.
+pub fn in_order<T: std.Clone>(shares: Vec<Vec<T>>) -> Vec<T> {
+    let all: Vec<T> = []
+    for i in 0..shares[0].len() { for share in shares { if i < share.len() { all.push(share[i].clone()) } } }
+    all
+}
+
+/// Everything a trial touches.
+bundle Outside = { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+
+/// What the trials need to know of the machine they run on.
+pub struct Machine { path: str, host: str, base: str, pin: Option<str>, home: str, token: str }
+
+
+pub struct Project { dir: str, machine: Machine, program: Vec<str>, github: bool }
+
+/// What one command did.
+pub struct Ran { code: u8, line: str }
+
+pub const STEPS: [str; 7] = ["identify", "plan", "migrate", "upload", "read_live", "verify", "rollback"]
+
+/// `release` is laid over the project's release block, key by key, as JSON.
+pub fn Project.make(m: Machine, name: str, program: Vec<str>, github: bool, release: str, whole: str) -> Project needs { Outside } fails { std.sys.IoError } {
+    let dir = "${m.base}/$name"
+    std.sys.Fs.make_dir_all(dir)?
+    let me = std.sys.Process.self_path()?
+    for step in STEPS {
+        std.sys.write_text("$dir/$step", "#!/bin/sh\nexec '$me' step $step \"$$1\"\n")?
+        make_executable("$dir/$step")?
+    }
+    std.sys.write_text("$dir/notify", "#!/bin/sh\ncat >> notices.jsonl\necho '{\"done\":true,\"evidence\":{}}'\n")?
+    std.sys.write_text("$dir/detach", "#!/bin/sh\necho launched >> launched.log\nexec \"$$@\"\n")?
+    make_executable("$dir/notify")?
+    make_executable("$dir/detach")?
+    std.sys.write_text("$dir/broken-detach", "#!/bin/sh\necho launched >> launched.log\nexit 1\n")?
+    make_executable("$dir/broken-detach")?
+    let place = if github { "github-actions" } else { "fleet" }
+    let extra = if release.is_empty() { "" } else { ",$release" }
+    let block = "\"machine\":\"v1\",\"route\":\"acme/web:test\",\"runs_in\":\"$place\",\"verify_minutes\":1,\"step_timeout_seconds\":15,\"retry_delay_ms\":25,\"write_settle_ms\":300$extra"
+    let steps = "\"steps\":{\"identify\":\"identify\",\"plan\":\"plan\",\"migrate\":\"migrate\",\"upload\":\"upload\",\"read_live\":\"read_live\",\"verify\":\"verify\",\"rollback\":\"rollback\"}"
+    let deploy = if whole.is_empty() { "{\"project\":\"acme/web\",\"environment\":\"test\",\"release\":{$block,$steps}}" } else { whole.replace("BLOCK", "$block,$steps") }
+    std.sys.write_text("$dir/deploy.json", deploy)?
+    let p = Project { dir, machine: m.clone(), program: program.clone(), github }
+    p.git(["init", "--quiet", "--template="])
+    p.commit()
+    p
+}
+
+pub fn make_executable(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o755)?
+}
+
+pub fn Project.git(p: Project, args: Vec<str>) -> str needs { std.sys.Process } {
+    let command = std.sys.command("git")
+    for a in ["-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.com"] { std.sys.arg(mut command, a) }
+    for a in args { std.sys.arg(mut command, a) }
+    std.sys.in_dir(mut command, p.dir)
+    let out = std.sys.run_bytes(command, 65_536) catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(out.stdout).trim()
+}
+
+pub fn Project.commit(p: Project) -> str needs { std.sys.Process } {
+    let _ = p.git(["commit", "--quiet", "--allow-empty", "-m", "Fixture commit"])
+    p.git(["rev-parse", "HEAD"])
+}
+
+/// The command that runs the release program here, with an environment that owes nothing to ours.
+pub fn Project.command(p: Project, program: Vec<str>, args: Vec<str>, env: Map<str, str>) -> std.sys.Command {
+    let command = std.sys.command(program[0])
+    for a in program.slice(1, program.len()) { std.sys.arg(mut command, a) }
+    for a in args { std.sys.arg(mut command, a) }
+    std.sys.in_dir(mut command, p.dir)
+    let usual: Vec<str> = [
+        "PATH=${p.machine.path}", "GITHUB_ACTIONS=${p.github}", "RELEASE_JOURNAL_DIR=.release-records"
+        "GITHUB_RUN_ID=1234", "CI=true", "ACME_TOKEN=synthetic-listed-value", "ACME_FLEET_VALUE=synthetic-fleet-value"
+        "GITHUB_TOKEN=synthetic-unlisted-token", "PRIVATE_MARKER=synthetic-private-value", "XDG_RUNTIME_DIR=/fixture/runtime"
+        "GIT_CONFIG_PARAMETERS='synthetic.helper=value'"
+    ]
+    let all = [u.clone() for u in usual if !env.contains(u.split("=")[0])]
+    if p.machine.pin is .Some(pin) {
+        for v in ["RELEASE_MACHINE_REF=$pin", "HOME=${p.machine.home}", "ESTATE_RELEASE_GH_TOKEN=${p.machine.token}"] { all.push(v.clone()) }
+    } else { for v in ["ESTATE_RELEASE_CHOSEN=1", "HOME=${p.dir}/home"] { all.push(v.clone()) } }
+    for e in env.entries() { all.push("${e.0}=${e.1}") }
+    command.env = .Some(all)
+    command
+}
+
+pub fn Project.run(p: Project, args: Vec<str>, env: Map<str, str>) -> Ran needs { Outside } { p.run_with(p.program, args, env) }
+
+pub fn Project.run_with(p: Project, program: Vec<str>, args: Vec<str>, env: Map<str, str>) -> Ran needs { Outside } {
+    let command = p.command(program, args, env)
+    // Only for what hangs. No trial counts on it.
+    std.sys.timeout(mut command, 600_000_000_000)
+    let out = std.sys.run_bytes(command, 1_000_000) catch { std.sys.IoError { .. } => return Ran { code: 255, line: "did not start" } }
+    let _: Option<()> = try { std.sys.write_text("${p.dir}/stderr.log", "${std.sys.Fs.read_text("${p.dir}/stderr.log") ?? ""}${std.text.from_utf8_lossy(out.stderr)}")? }
+    let code: u8 = match out.status { .Code { code } => code, _ => 254 }
+    Ran { code, line: std.text.from_utf8_lossy(out.stdout).trim_end() }
+}
+
+/// Release IDs in the order they were made.
+pub fn Project.ids(p: Project) -> Vec<str> needs { Outside } {
+    let found: Vec<(str, str)> = []
+    for entry in std.sys.Fs.list("${p.dir}/.release-records") ?? [] {
+        if !entry.name.starts_with("rel_") || !entry.name.ends_with(".json") { continue }
+        let made: Option<str> = try { std.json.Cursor.new(std.sys.Fs.read_text("${p.dir}/.release-records/${entry.name}")?).field("createdAt")?.as_str()? }
+        found.push((made ?? "", entry.name[0..40].clone()))
+    }
+    found.sort_by { a, b => a.0.cmp(b.0) }
+    [f.1.clone() for f in found]
+}
+
+pub fn Project.lines(p: Project, name: str) -> Vec<str> needs { std.sys.Fs } {
+    [l.clone() for l in (std.sys.Fs.read_text("${p.dir}/$name") ?? "").lines() if !l.is_empty()]
+}
+
+/// A field of a one-line JSON object, as text.
+pub fn text_of(line: str, key: str) -> str {
+    let value: Option<str> = try { std.json.Cursor.new(line).field(key)?.as_str()? }
+    value ?? ""
+}

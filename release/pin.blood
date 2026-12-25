@@ -1,0 +1,196 @@
+/// The program is its own launcher. Whatever version is installed, it finds the one the project
+/// pins, checks who built it, keeps it, and becomes it.
+namespace release
+
+/// Set for a program that has already been chosen: by this one, by the bridge, by the action.
+pub const CHOSEN: str = "ESTATE_RELEASE_CHOSEN"
+
+/// What to run: this program, another one, or nothing.
+pub enum Choice {
+    Stay
+    Become { path: str, args: Vec<str> }
+}
+
+/// Releases from before build attestations are known by their hashes.
+priv const UNATTESTED: [(str, str); 3] = [
+    ("v0.1.0", "a0c867ca102d98b2b91b0352412a87e332cff35222fbc2d6ee60434ddd451563")
+    ("v0.2.0", "371beb64aca5937ffa2f703cd20ccb0b228cebc4c72490476f8226cf4c738ca1")
+    ("v0.3.0", "26b6b3999b70173f57cc49b8ef654e6260d2b6e1093f3320826685ceb1794e20")
+]
+
+priv const BRIDGE: str = "release.mjs"
+
+/// Asks GitHub's own verifier who built a file.
+pub service Provenance {
+    /// Whether this repository's publish workflow built `path` from `tag` on GitHub's machines.
+    fn is_ours(path: str, tag: str) -> bool;
+    /// Whether Node 24 or later is here, for versions from before 1.4.0.
+    fn has_node() -> bool;
+}
+
+/// Asks the programs `gh` and `node`, by these names or paths.
+pub layer Provenance.Live(move gh: str, move node: str): Provenance needs { std.sys.Process, std.sys.Env } {
+    fn is_ours(path: str, tag: str) -> bool {
+        let command = std.sys.command(gh)
+        for a in [
+            "attestation", "verify", path.clone(), "--repo", REPOSITORY, "--signer-workflow", "$REPOSITORY/.github/workflows/release.yml", "--source-ref", "refs/tags/$tag", "--deny-self-hosted-runners"
+        ] {
+            std.sys.arg(mut command, a)
+        }
+        command.env = .Some(gh_environment())
+        std.sys.timeout(mut command, 60_000_000_000)
+        said_well(command) is .Some(_)
+    }
+    fn has_node() -> bool {
+        let command = std.sys.command(node)
+        std.sys.arg(mut command, "--version")
+        std.sys.timeout(mut command, 10_000_000_000)
+        let said = std.text.from_utf8_lossy(said_well(command) ?? return false)
+        said.starts_with("v") && (std.num.parse_u64(said[1..said.len()].clone().split(".")[0]) ?? 0) >= 24
+    }
+}
+
+/// This program's environment, with the token that is meant for `gh` in place of the project's own.
+/// Only one may be passed on: programs differ in which of two they take.
+priv fn gh_environment() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = ["GH_PROMPT_DISABLED=1"]
+    let own = variable("ESTATE_RELEASE_GH_TOKEN")
+    for v in variables() { if !(v.0 == "GH_TOKEN" && own is .Some(_)) { env.push("${v.0}=${v.1}") } }
+    if own is .Some(t) { env.push("GH_TOKEN=$t") }
+    env
+}
+
+/// What a program printed, if it ended with exit 0 in time.
+priv fn said_well(command: std.sys.Command) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let out = std.sys.run_bytes(command, 1_000_000) catch { std.sys.IoError { .. } => return .None }
+    if out.status is .Code { code: 0 } { .Some(out.stdout.clone()) } else { .None }
+}
+
+/// `linux-x64`, `linux-arm64` or `darwin-arm64`: the name this program is published under.
+pub fn platform() -> str needs { std.sys.Env } {
+    let system = if std.os.target() is .MacOs { "darwin" } else { "linux" }
+    "$system-${if std.os.host_arch() is .Some(.Aarch64) { "arm64" } else { "x64" }}"
+}
+
+/// The version to run for these arguments. Any problem with the pin itself is left to the chosen
+/// program to report, so that one place decides what a bad `deploy.json` means.
+pub fn choose(argv: Vec<str>, folder: str, journal: Journal) -> Choice
+    needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refusal } {
+    if variable(CHOSEN) is .Some(_) { return .Stay }
+    let .Some(pin) = pin_for(argv, folder, journal) else { return .Stay }
+    check_pin(pin)?
+    let cache = std.path.join(variable("HOME") ?? "/", ".cache/estate-release")
+    let tag = tag_for(pin, cache)?
+    if tag == "v$VERSION" { return .Stay }
+    let folder_of = "$cache/$tag"
+    if is_kept(folder_of, "release") { return .Become { path: "$folder_of/release", args: argv.clone() } }
+    if !is_kept(folder_of, BRIDGE) && get(tag, cache)? { return .Become { path: "$folder_of/release", args: argv.clone() } }
+    if !Provenance.has_node() { fail Refusal.new("node-24-required", "Install Node.js 24 or later and rerun release.") }
+    let args: Vec<str> = ["node", "$folder_of/$BRIDGE"]
+    for a in argv { args.push(a.clone()) }
+    .Become { path: "/usr/bin/env", args }
+}
+
+priv fn check_pin(pin: str) fails { Refusal } {
+    if pin == "v1" || numbered(pin) is .Some(_) || (pin.len() == 40 && std.enc.is_lower_hex(pin)) { return }
+    fail Refusal.new("invalid-machine-ref", "Set machine to v1, a numbered release tag or a full commit SHA in the selected release config.")
+}
+
+/// Fetches, checks and keeps the published file that a pin stands for now, and answers its path. This
+/// never answers with the program that is asked, or from memory, so that what was published can be
+/// tried by the very version that was published.
+pub fn fetch_published(pin: str) -> str needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refusal } {
+    check_pin(pin)?
+    let all = tags() catch { u => fail unavailable(u.told("the list of releases")) }
+    let tag = if numbered(pin) is .Some(_) { pin.clone() } else { numbered_tag(all, pin) ?? fail unavailable("no published release is at $pin") }
+    let cache = std.path.join(variable("HOME") ?? "/", ".cache/estate-release")
+    for name in ["release", BRIDGE] { if is_kept("$cache/$tag", name) { return "$cache/$tag/$name" } }
+    "$cache/$tag/${if get(tag, cache)? { "release" } else { BRIDGE }}"
+}
+
+/// The pin that applies: the override, or the one in the chosen environment of `deploy.json`.
+priv fn pin_for(argv: Vec<str>, folder: str, journal: Journal) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("RELEASE_MACHINE_REF") is .Some(pin) { return .Some(pin) }
+    let deploy = Deploy.parse(deploy_text(folder))?
+    let wanted = Wanted.parse(argv)?
+    let env = wanted.env.clone()
+    if deploy.environments is .Some(_) && wanted.command.id() is .Some(id) {
+        let saved: Option<Option<Record>> = try { journal.read(id)? }
+        if saved is .Some(.Some(r)) { env = .Some(r.env.clone()) }
+    }
+    let chosen: Option<Chosen> = try { deploy.choose(wanted.command.name(), env)? }
+    .Some(chosen?.config.machine.clone())
+}
+
+/// The numbered tag a pin stands for now, or stood for when GitHub was last reached.
+priv fn tag_for(pin: str, cache: str) -> str needs { http.Client, std.sys.Fs, std.sys.Stdio } fails { Refusal } {
+    if numbered(pin) is .Some(_) { return pin.clone() }
+    let note_path = "$cache/$pin.tag"
+    let why = ""
+    match (try tags()) {
+        .Ok(all) => {
+            let tag = numbered_tag(all, pin) ?? fail unavailable("no published release is at $pin")
+            keep_file(cache, "$pin.tag", std.bytes.of_str(tag))?
+            return tag
+        },
+        .Err(u) => why = u.told("the list of releases"),
+    }
+    let known = std.sys.Fs.read_text(note_path) ?? ""
+    if numbered(known) is .None { fail unavailable(why) }
+    complain("release: $why. Going on with $known, which $pin stood for when that last worked.\n")
+    known
+}
+
+/// Says on stderr what went wrong, because the refusal is the same for all of it.
+priv fn unavailable(why: str) -> Refusal needs { std.sys.Stdio } {
+    complain("release: $why.\n")
+    Refusal.new("release-assets-unavailable", "Go online and use a published release ref.")
+}
+
+priv fn is_unattested(tag: str, digest: str) -> bool { UNATTESTED.any({ u => u.0 == tag && u.1 == digest }) }
+
+/// Whether a file is here and is still the one that was checked.
+priv fn is_kept(folder: str, name: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read("$folder/$name") catch { std.sys.IoError { .. } => return false }
+    (std.sys.Fs.read_text("$folder/$name.sha256") ?? "") == std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+/// Fetches and checks a version. Answers whether it is a program; the older ones are a bridge.
+priv fn get(tag: str, cache: str) -> bool needs { http.Client, Provenance, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refusal } {
+    let folder = "$cache/$tag"
+    // Only a release that has no program is an older one. Any other failure is no sign of that.
+    let program: Option<Vec<u8>> = .None
+    match (try release_file(tag, "release-${platform()}")) {
+        .Ok(bytes) => program = .Some(bytes.clone()),
+        .Err(.NotThere) => (),
+        .Err(u) => fail unavailable(u.told("the program of $tag")),
+    }
+    let name = if program is .Some(_) { "release" } else { BRIDGE }
+    let bytes = program ?? release_file(tag, BRIDGE) catch { u => fail unavailable(u.told("$BRIDGE of $tag")) }
+    let digest = std.enc.hex_32(std.crypto.sha256(bytes))
+    if name == BRIDGE {
+        let sums = std.text.from_utf8_lossy(release_file(tag, "SHA256SUMS") catch { u => fail unavailable(u.told("SHA256SUMS of $tag")) })
+        if sums.trim() != "$digest  $BRIDGE" { fail Refusal.new("release-hash-mismatch", "Use a published release ref with matching release.mjs and SHA256SUMS assets.") }
+    }
+    // Checked under a name of its own, and given its real name only once it has passed.
+    let candidate = ".$name-${std.sys.Clock.wall().ns}-${std.enc.hex_str(std.sys.Random.bytes(6) ?? [])}"
+    keep_file(folder, candidate, bytes)?
+    let passed = is_unattested(tag, digest) || Provenance.is_ours("$folder/$candidate", tag)
+    remove_quiet("$folder/$candidate")
+    if !passed {
+        fail Refusal.new("release-provenance-unverified", "Sign in with gh auth login or set GH_TOKEN and rerun release. If it still refuses, the program was not built by the estate-release publish workflow: do not run it.")
+    }
+    keep_file(folder, name, bytes)?
+    keep_file(folder, "$name.sha256", std.bytes.of_str(digest))?
+    name == "release"
+}
+
+priv fn keep_file(folder: str, name: str, bytes: [u8]) needs { std.sys.Fs } fails { Refusal } {
+    let written: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.make_dir_all(folder)?
+        let file = std.sys.AtomicFile.create("$folder/$name", 0o700)?
+        file.write_all(bytes) catch { e => { std.sys.AtomicFile.abort(move file); fail e } }
+        std.sys.AtomicFile.commit_durable(move file, .Stable)?
+    }
+    if written is .Err(_) { fail Refusal.new("cache-unavailable", "Make the estate-release cache writable and rerun release.") }
+}

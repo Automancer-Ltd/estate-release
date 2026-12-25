@@ -1,0 +1,326 @@
+/// Watches one `do` from start to end, and tells a later release what became of it.
+///
+/// A `do` runs under a keeper: this program again, in a session of its own, so that it outlives a
+/// killed release. The keeper holds the call's lock, keeps to the time limit in the journal, saves
+/// what the step said, and leaves nothing of a failed step running.
+///
+/// Hidden files beside the record hold what is known. For the call `ID.STEP.COUNT`: `.CALL.lock`,
+/// made before the intent is saved; `.CALL.reply`, how far it got; and `.CALL.looked`, when a
+/// release first found that it could not tell.
+namespace release
+
+/// How far a call got.
+@derive(std.Json)
+pub enum Progress {
+    Running
+    /// `certain` when nothing the step started can still be running, or the step answered.
+    Ended { at: Moment, ending: Ending, certain: bool }
+    /// A later release found it unstarted. No keeper may start it now.
+    Closed { at: Moment }
+    /// Its keeper was killed, and what it had started was gone by `at`.
+    Gone { at: Moment }
+}
+
+/// What a keeper is told, on its stdin.
+@derive(std.Json)
+pub struct Order {
+    pub journal: str
+    /// The saved intent that this call is: see [[Order.is_intended]].
+    pub release: str
+    pub step: WritingStep
+    pub count: u64
+    pub call: str
+    pub checkout: str
+    pub program: str
+    /// What is in that file. If it is something else when the keeper is about to start it, it is not started.
+    pub digest: str = ""
+    pub input: str
+    pub until: Moment
+    /// The variables whose values must not be written anywhere.
+    pub hidden: Vec<str>
+    /// A descriptor of the Node version's route lock, held for as long as the call runs.
+    pub address: Option<i32>
+}
+
+/// Runs a call under a keeper and returns when that keeper has ended, or should have.
+pub service Keeper {
+    fn run(move intent: permit.Intent, environment: StepEnvironment);
+}
+
+pub fn call_name(id: str, step: WritingStep, count: u64) -> str { "$id.${step.name()}.$count" }
+
+pub fn lock_of(journal: str, call: str) -> str { "$journal/.$call.lock" }
+pub fn reply_of(journal: str, call: str) -> str { "$journal/.$call.reply" }
+priv fn looked_of(journal: str, call: str) -> str { "$journal/.$call.looked" }
+
+/// Where calls made now are made from. Empty when the system will not say, which no call matches.
+pub fn place(journal: str) -> str needs { keep.Keep } {
+    let here = keep.Keep.here()
+    if here.is_empty() { "" } else { "$here:$journal" }
+}
+
+/// The last word about a call. Only a file that is proven missing means that there is none: one that
+/// cannot be read might say that a write is going on.
+pub fn progress(journal: str, call: str) -> Option<Progress> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    let path = reply_of(journal, call)
+    let text = read_if_there(path)? ?? return .None
+    .Some(std.json.decode<Progress>(text) catch { std.json.Bad { .. } => fail Unreadable { path } })
+}
+
+/// What is in a file of the journal, or nothing if there is no such file. Whatever else has that name is
+/// not opened: reading a named pipe would wait for ever for somebody to write.
+pub fn read_if_there(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    if (try std.sys.Fs.stat(path)) is .Ok(s) && !(s.kind is .File) { fail Unreadable { path: path.clone() } }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.Malformed { .. } => fail Unreadable { path: path.clone() },
+        std.sys.IoError { kind, path: at } => fail std.sys.IoError { kind, path: at },
+    }
+    .Some(text)
+}
+
+/// The same, without what the step said.
+priv fn Progress.word(p: Progress) -> Word {
+    match p {
+        .Running => .Running,
+        .Ended { at, certain, .. } => .Ended { at: at.ms, certain },
+        .Closed { at } => .Closed(at.ms),
+        .Gone { at } => .Gone(at.ms),
+    }
+}
+
+/// Whoever has this has tried the call's lock. Its keeper may end or start until then, so the word is read
+/// only afterwards.
+@derive(Copy)
+priv struct Tried { lock: Lock }
+
+priv fn word_of(_after: Tried, journal: str, call: str) -> Option<Word> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    if progress(journal, call)? is .Some(p) { .Some(p.word()) } else { .None }
+}
+
+pub fn note(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    file.write_all(std.bytes.of_str(text)) catch { e => { std.sys.AtomicFile.abort(move file); fail e } }
+    std.sys.AtomicFile.commit_durable(move file, .Stable)?
+}
+
+priv fn save_progress(journal: str, call: str, p: Progress) needs { std.sys.Fs } fails { std.sys.IoError } {
+    note(reply_of(journal, call), std.json.encode(p))?
+}
+
+/// Takes a lock if it is free. The descriptor closes on exec, so no child inherits it.
+pub fn try_lock(path: str, how: std.sys.OpenHow) -> Option<std.os.Fd> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, 0o600)?
+    let held: Result<(), std.sys.IoError> = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+    if held is .Ok(_) { return .Some(move fd) }
+    std.sys.Fs.close_quiet(move fd)
+    if held is .Err(e) && !(e.kind is .WouldBlock) { fail e }
+    .None
+}
+
+/// Made before the intent is saved, so that afterwards a missing lock means "cannot tell".
+pub fn prepare_call(journal: str, call: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(lock_of(journal, call)), .ReadWriteCreateNoFollow, 0o600)?
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// What the step of an ended call said.
+pub fn heard_from(journal: str, call: str) -> Option<Ending> needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    if progress(journal, call)? is .Some(.Ended { ending, .. }) { .Some(ending) } else { .None }
+}
+
+priv fn look_for(call: str, lock: str) -> Search needs { keep.Keep } {
+    let found = keep.Keep.survivors(call, lock) catch { keep.Unseen {} => return .Failed }
+    if found.is_empty() { .Nothing } else { .Found }
+}
+
+/// What this machine can know of a call. `limit_ms` is the time limit of a call that names none.
+pub fn fate(journal: str, call: str, made: Made, limit_ms: u64) -> Fate
+    needs { std.sys.Fs, std.sys.Clock, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
+    if made.ended is .Some(at) { return .Ended(at.ms) }
+    let here = place(journal)
+    let f = Facts {
+        now: Moment.now().ms, until: if made.until is .Some(m) { m.ms } else { made.at.ms + limit_ms.to_i64() }
+        word: .None, here: !here.is_empty() && made.on == .Some(here), lock: .Missing, search: .NotMade
+        looked: first_look(journal, call), vouched: if made.vouched && !std.sys.Fs.exists(marker_of(journal, call))? { .Some(made.at.ms) } else { .None }
+    }
+    let path = lock_of(journal, call)
+    if std.sys.Fs.exists(path)? {
+        if move try_lock(path, .ReadWriteNoFollow)? is .Some(held) {
+            defer std.sys.Fs.close_quiet(move held)
+            return f.finish(Tried { lock: .Free }, journal, call, path)?
+        }
+        return f.finish(Tried { lock: .Held }, journal, call, path)?
+    }
+    f.finish(Tried { lock: .Missing }, journal, call, path)?
+}
+
+/// Finds out the rest, and concludes.
+priv fn Facts.finish(mut f: Facts, tried: Tried, journal: str, call: str, path: str) -> Fate needs { std.sys.Fs, keep.Keep } fails { std.sys.IoError, Unreadable, Refusal } {
+    f.lock = tried.lock
+    f.word = word_of(tried, journal, call)?
+    let closed = f.here && f.lock is .Free
+    if !(f.lock is .Held) && (f.word is .Some(.Running) || (f.word is .None && !closed)) {
+        f.search = if f.word is .None && left_by_node(journal, call, f)? { .Found } else { look_for(call, path) }
+    }
+    conclude(journal, call, f)?
+}
+
+/// What v1.3.8 or later keeps while a `do` of its own may still run.
+priv fn marker_of(journal: str, call: str) -> str { "$journal/.${call.split(".")[0]}.writing" }
+
+/// Whether a `do` of v1.3.8 or later may still run. That version keeps `.ID.writing` until nothing of
+/// the call is left, and adds a word when only a helper of an answered step is. Nobody else may
+/// remove it, so past the time limit only a person can say.
+priv fn left_by_node(journal: str, call: str, f: Facts) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Unreadable, Refusal } {
+    let id = call.split(".")[0].clone()
+    let text = read_if_there(marker_of(journal, call))? ?? return false
+    if text.ends_with(" answered") { return false }
+    if f.now >= f.until {
+        fail Refusal { reason: "previous-write-not-cleared", next: "Wait for or stop the previous step, workers and helpers. Only if all have exited and the guard remains, remove $journal/.$id.writing. Then run release resume $id" }
+    }
+    true
+}
+
+/// When a release first could not tell. A note that cannot be read is written again, which only makes
+/// the wait longer.
+priv fn first_look(journal: str, call: str) -> Option<i64> needs { std.sys.Fs } {
+    let at: Option<Moment> = try { Moment.parse(std.sys.Fs.read_text(looked_of(journal, call))?)? }
+    if at is .Some(m) { .Some(m.ms) } else { .None }
+}
+
+/// Saves what [[judge]] wants on record before anybody acts on its answer.
+priv fn conclude(journal: str, call: str, f: Facts) -> Fate needs { std.sys.Fs } fails { std.sys.IoError } {
+    let j = judge(f)
+    match j.write {
+        .Some(.Closed { at }) => save_progress(journal, call, .Closed(Moment { ms: at }))?,
+        .Some(.Gone { at }) => save_progress(journal, call, .Gone(Moment { ms: at }))?,
+        _ => (),
+    }
+    if j.note_look { note(looked_of(journal, call), Moment { ms: f.now }.text())? }
+    if f.word is .Some(.Gone { at }) && std.num.max(at, f.until) + LONG_PAST_MS < f.now { forget_call(journal, call) }
+    j.fate
+}
+
+/// Ends whatever still holds a call that is past its limit. What is left then, [[fate]] finds out.
+pub fn end_call(journal: str, call: str) needs { keep.Keep } { let _ = keep.Keep.end_all(call, lock_of(journal, call)) }
+
+/// Removes a file that is no longer needed. If it stays, it does no harm.
+pub fn remove_quiet(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+
+/// Forgets a call once the journal itself holds its reply and its end.
+pub fn forget_call(journal: str, call: str) needs { std.sys.Fs } {
+    for path in [lock_of(journal, call), reply_of(journal, call), looked_of(journal, call)] {
+        remove_quiet(path)
+    }
+}
+
+pub layer Keeper.Live: Keeper needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, keep.Keep } {
+    fn run(move intent: permit.Intent, environment: StepEnvironment) {
+        let order = permit.Intent.spend(move intent)
+        let command = std.sys.command(std.sys.Process.self_path() catch { std.sys.IoError { .. } => return })
+        std.sys.arg(mut command, KEEP)
+        command.env = .Some(environment.entries.clone())
+        share_address(order.address, true)
+        let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true, detached: true }
+        let started = try std.sys.spawn_io(command, options)
+        share_address(order.address, false)
+        if move started is .Ok(keeper) { wait_for(move keeper, order) }
+    }
+}
+
+/// The hidden command that makes this program a keeper.
+pub const KEEP: str = "--keep"
+
+priv fn share_address(address: Option<i32>, with_children: bool) needs { keep.Keep } {
+    if address is .Some(raw) { keep.Keep.share(raw, with_children) }
+}
+
+/// Passes on what the keeper writes until it ends, but no longer than the call may take.
+priv fn wait_for(move keeper: std.sys.IoChild, order: Order) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    // A keeper that is already gone leaves its lock free, and the release finds that out.
+    let feed = Feed.of(std.json.encode(order))
+    let allowed = std.num.max(order.until.ms - Moment.now().ms, 0).to_u64() + GRACE_MS
+    let until = std.sys.Clock.now() + allowed * 1_000_000
+    let exited = false
+    while !exited && std.sys.Clock.now() < until {
+        feed.push(mut keeper)
+        let piece = std.bytes.Bytes.new()
+        let more = keeper.read_stderr_within(mut piece, 50_000_000) catch { std.sys.IoError { .. } => 0 }
+        if more > 0 { complain(std.text.from_utf8_lossy(piece)) } else {
+            exited = (keeper.wait_within(50_000_000) catch { std.sys.IoError { .. } => .None }) is .Some(_)
+        }
+    }
+    // It may have written and ended in the same moment. What is still there is all that will come.
+    let last: u64 = 0
+    while last < LAST_WORDS {
+        let piece = std.bytes.Bytes.new()
+        let more = keeper.read_stderr_within(mut piece, 0) catch { std.sys.IoError { .. } => 0 }
+        if more == 0 { break }
+        last += more
+        complain(std.text.from_utf8_lossy(piece))
+    }
+    let_go(move keeper)
+}
+
+/// Stops watching a child without ending it.
+pub fn let_go(move watched: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move watched) {
+        .Ok(_) => (),
+        .Err(std.sys.IoDetachError { child, error: _ }) => std.sys.IoChild.abort(move child),
+    }
+}
+
+/// How long a keeper gets to clear up after its step's time limit.
+pub const GRACE_MS: u64 = 5000
+
+/// Whether the record on the disk holds this very intent. The release saves it first, but a keeper
+/// is another process, and takes nobody's word for that.
+pub fn Order.is_intended(o: Order) -> bool needs { std.sys.Fs } {
+    let saved: Option<Option<Record>> = try { Journal { dir: o.journal.clone(), github: false }.read(o.release)? }
+    saved is .Some(.Some(r)) && r.last_call(o.step) is .Some(c) && c.count == o.count && c.made.until == .Some(o.until) && o.call == c.name
+}
+
+/// What is in a file of the project. Anything else of that name, such as a named pipe, is not opened, because
+/// reading it might never end.
+pub fn read_plain(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.sys.Fs.stat(path)?.kind is .File) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "$path, which is no file" } }
+    std.sys.Fs.read(path)?
+}
+
+/// Stands for what is in a file, or nothing if it cannot be read.
+pub fn digest_of(path: str) -> str needs { std.sys.Fs } {
+    let bytes = read_plain(path) catch { std.sys.IoError { .. } => return "" }
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+/// A keeper's whole life.
+pub fn keep_watch(order: Order) needs { Steps, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable } {
+    share_address(order.address, false)
+    let adopted = keep.Keep.adopt_orphans()
+    let path = lock_of(order.journal, order.call)
+    let .Some(lock) = try_lock(path, .ReadWriteNoFollow)? else { return }
+    defer std.sys.Fs.close_quiet(move lock)
+    let now = Moment.now()
+    let start = may_start(word_of(Tried { lock: .Held }, order.journal, order.call)?, now.ms, order.until.ms)
+    match if start is .Run && !order.is_intended() { Start.Close } else { start } {
+        .Run => (),
+        .Close => return save_progress(order.journal, order.call, .Closed(now))?,
+        .Leave => return,
+    }
+    save_progress(order.journal, order.call, .Running)?
+
+    let environment = StepEnvironment { entries: ["${v.0}=${v.1}" for v in variables()], hidden: order.hidden.clone() }
+    let ending = if order.digest.is_empty() || digest_of(std.path.join(order.checkout, order.program)) == order.digest {
+        Steps.write(order, order.until.after(Moment.now()), environment, lock.borrow().raw_fd())
+    } else {
+        complain("release: ${order.program} has changed in the moment before it was to write, so it was not started.\n")
+        Ending.NotStarted
+    }
+    // A step that succeeded may leave helpers. After any other end, what is left could still write.
+    let certain = match ending {
+        .Exited { code: 0, .. } | .NotStarted => true,
+        _ => keep.Keep.end_all(order.call, path) is .All && adopted,
+    }
+    save_progress(order.journal, order.call, .Ended { at: Moment.now(), ending, certain })?
+}
