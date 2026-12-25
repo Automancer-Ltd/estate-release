@@ -145,7 +145,6 @@ pub fn Record.advance(mut r: Record, now: Moment) -> bool {
         .Uploaded => .Doing(.Promoting),
         _ => return false,
     }
-    r.context.failure = .None
     if to is .Admitted { r.context.admission = .Some("file-only") }
     r.enter(to, now)
     true

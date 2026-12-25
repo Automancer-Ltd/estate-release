@@ -281,7 +281,7 @@ priv fn Site.write(s: Site, route: permit.Route, mut right: permit.Right, mut r:
                 // Before the first write everything was tried, and a way back is never refused.
                 if right is .Going { .. } && !(step is .Rollback) {
                     let from = std.sys.Clock.now()
-                    match s.try_changed(mut r, step, mut run_now)? {
+                    match s.try_changed(mut r, step, mut run_now) {
                         .Ok(true) => { tries.until += std.sys.Clock.now() - from; continue },
                         .Ok(false) => (),
                         .Err(stop) => return .Err(stop.clone()),
@@ -349,7 +349,6 @@ priv fn Site.make_call(s: Site, route: permit.Route, p: permit.Permit, mut r: Re
 priv fn Site.recover_reply(s: Site, mut r: Record, step: WritingStep) -> Option<Ending>
     needs { keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy, Refusal } {
     let .Some(last) = r.last_call(step) else { return .None }
-    if last.made.ended is .Some(_) { return .None }
     let .Some(ending) = heard_from(s.journal.dir, last.name)? else { return .None }
     let ended: Option<Moment> = if s.fate_of(last)? is .Ended { at } { .Some(Moment { ms: at }) } else { .None }
     let evidence: Option<str> = if interpret(step.step(), ending, false) is .Ok(reply) { .Some(reply.evidence.clone()) } else { .None }
@@ -612,8 +611,8 @@ priv fn Site.go_forward(s: Site, route: permit.Route, mut r: Record, step: permi
 /// Takes the release back to where it began, and believes it only from a readback of all of it.
 priv fn Site.go_back(s: Site, route: permit.Route, mut r: Record) -> Result<(), Stop>
     needs { Steps, Keeper, keep.Keep, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Unreadable, Busy, Refusal } {
-    if r.context.rehearsed_on is .Some(then) && !s.here.is_empty() && then != s.here {
-        complain("release: a step, the checkout or the system is not the one of the rehearsal. The way back is checked now, and then taken all the same.\n")
+    if r.context.rehearsed_on is .Some(then) && then != s.here {
+        complain("release: a step, the checkout or the system is not known to be the one of the rehearsal. The way back is checked now, and then taken all the same.\n")
     }
     let back = permit.Right.back(route, r) catch { why => fail refuse_inconsistent(r, why) }
     let right = back ?? return .Err(.Crashed { reason: .None })
@@ -683,14 +682,13 @@ pub fn Site.is_fresh(s: Site, r: Record, step: Step, run_now: Vec<Step>, now: Op
 /// release that has written already writes again. `run_now` lists those this command has tried. Answers
 /// whether anything was tried.
 priv fn Site.try_changed(s: Site, mut r: Record, ahead: WritingStep, mut run_now: Vec<Step>) -> Result<bool, Stop>
-    needs { Steps, std.sys.Fs, std.sys.Clock, std.sys.Stdio, keep.Keep } fails { std.sys.IoError, Unreadable, Busy } {
+    needs { Steps, std.sys.Clock, std.sys.Stdio } {
     let tried = false
     for row in PROBES {
         let step = row.1
         if (step is .Migrate && !(ahead is .Migrate)) || s.is_fresh(r, step, run_now, .None) { continue }
         complain("release: ${step.name()} is not known to be the step that was rehearsed, so it is tried before the next write.\n")
         let result = s.run_probe(mut r, step)
-        s.save(mut r)?
         if result is .Err(stop) { return .Err(stop.clone()) }
         run_now.push(step)
         tried = true
@@ -700,7 +698,6 @@ priv fn Site.try_changed(s: Site, mut r: Record, ahead: WritingStep, mut run_now
 
 /// Reads the artifact and the plan, and keeps no record.
 pub fn Site.plan(s: Site, mut r: Record) needs { Steps, std.sys.Clock } {
-    let _ = r.advance(Moment.now())
     match s.identify(mut r) { .Ok(_) => r.complete(.Identifying, Moment.now()), .Err(stop) => { s.stopped(mut r, .Identifying, stop); return } }
     match s.rehearse(mut r, .Plan) { .Ok(_) => r.complete(.Planning, Moment.now()), .Err(stop) => s.stopped(mut r, .Planning, stop) }
 }

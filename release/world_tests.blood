@@ -176,6 +176,7 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "is not heard after going back" => a.mute = true,
                 "is heard again" => a.mute = false,
                 "slow to verify" => a.verify_ms = 70_000,
+                "very slow to verify" => a.verify_ms = 200_000,
                 "very slow to check" => a.check_ms = 90_000,
                 "plan changes later" => a.plans_left = 2,
                 "slow to show" => a.lag_ms = 10_000,
@@ -1445,6 +1446,16 @@ test "promotion and verification end when their time is up" {
         let a = command(["verify", saved_id() ?? ""])
         assert a.code == 3 && Moment.now().ms - from == 60_000
     }
+    // Also where it may take longer than a call of any other step.
+    provide { World } {
+        set_up()?
+        std.sys.write_text("$FOLDER/deploy.json", DEPLOY.replace("\"verify_minutes\":1", "\"verify_minutes\":3"))?
+        assert command(["ship"]).output.state == "live"
+        Acme.set("very slow to verify")
+        let from = Moment.now().ms
+        let a = command(["verify", saved_id() ?? ""])
+        assert a.code == 3 && a.output.reason is .Some(why) && why == "verify-deadline-expired" && Moment.now().ms - from == 180_000
+    }
 }
 
 test "a first write needs every one of the four steps to have been tried" {
@@ -1576,7 +1587,7 @@ test "what writes is what was rehearsed, up to the last moment, and what goes ba
             std.sys.write_text("$FOLDER/rollback", "a mended program")?
             provide { std.sys.Stdio.Capture } {
                 assert command([how.clone(), id]).output.state == "rolledBack"
-                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("release: a step, the checkout or the system is not the one of the rehearsal.")
+                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("release: a step, the checkout or the system is not known to be the one of the rehearsal.")
             }
         }
     }
@@ -1666,6 +1677,20 @@ test "a rollback that the Node version was rehearsing for ends as any other" {
         // It is back, so there is nothing left to do.
         let calls = Acme.look().calls.len()
         assert command(["resume", id]).output.state == "rolledBack" && Acme.look().calls.len() == calls
+    }
+}
+
+test "a rollback says where its way back is not known to be the one that was rehearsed" {
+    for c in [("", false), ("another system", true), ("a system without a name", true)] {
+        provide { World } {
+            set_up()?
+            let id = command(["ship"]).output.release ?? ""
+            Acme.set(c.0)
+            provide { std.sys.Stdio.Capture } {
+                assert command(["rollback", id]).output.state == "rolledBack"
+                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("release: a step, the checkout or the system is not known to be the one of the rehearsal.") == c.1
+            }
+        }
     }
 }
 

@@ -606,7 +606,7 @@ priv fn Redactor.Stream.pass(mut s: Redactor.Stream, r: Redactor, end: u64, tail
     let text = std.text.from_utf8_lossy(s.held.view_of()[0..end])
     let spotted = r.spotted(text, true)
     let bytes = std.bytes.of_str(text)
-    let cut = text.floor_char_boundary(text.len() - std.num.min(text.len(), tail))
+    let cut = text.len() - std.num.min(text.len(), tail)
     // Whole lines stay together, unless there is none.
     if spotted.open is .Some(at) && at < cut { cut = if tail == 0 { end_of_line(bytes[0..at]) } else { at } }
     for i in 0..spotted.places.len() {
@@ -619,7 +619,7 @@ priv fn Redactor.Stream.pass(mut s: Redactor.Stream, r: Redactor, end: u64, tail
         for place in spotted.places { if place.0 <= cut { cut = std.num.max(cut, place.1) } }
         s.within = cut == text.len()
         // Or only a few letters that a key might go on after, with nothing but blanks since.
-        if cut == 0 { cut = text.floor_char_boundary(text.len() - tail) }
+        if cut == 0 { cut = text.len() - tail }
         // A header that is longer than all that is kept goes as well, and so does what is still to come of it.
         if spotted.places.any({ p => p.2 == r.secrets.len() && p.0 < cut && p.1 == text.len() }) {
             cut = text.len()
@@ -627,7 +627,7 @@ priv fn Redactor.Stream.pass(mut s: Redactor.Stream, r: Redactor, end: u64, tail
         }
     }
     // A place found inside an encoding may lie within a letter of the text itself, and none may be cut there.
-    if text.floor_char_boundary(cut) != cut { cut = text.floor_char_boundary(cut) }
+    cut = text.floor_char_boundary(cut)
     let rest = std.bytes.Bytes.new()
     rest.push_str(text[cut..text.len()].clone())
     rest.push_bytes(s.held.view_of()[end..s.held.len()])

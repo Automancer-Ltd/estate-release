@@ -549,8 +549,8 @@
 {"name": "written breaks in the listed one", "file": "release/key.blood", "was": ".replace(\"\\\\n\", \"\\n\")", "now": ""}
 {"name": "first place in the key only", "file": "release/key.blood", "was": "if part.count > best.count {", "now": "if best.count == 0 {"}
 {"name": "open is not told", "file": "release/key.blood", "was": "if part.open { seen.opens(from) }", "now": "if false { seen.opens(from) }"}
-{"name": "no tail", "file": "release/redact.blood", "was": "text.floor_char_boundary(text.len() - std.num.min(text.len(), tail))\n    // Whole", "now": "text.len()\n    // Whole"}
-{"name": "cut inside a letter", "file": "release/redact.blood", "was": "let cut = text.floor_char_boundary(text.len() - std.num.min(text.len(), tail))", "now": "let cut = text.len() - std.num.min(text.len(), tail)"}
+{"name": "no tail", "file": "release/redact.blood", "was": "let cut = text.len() - std.num.min(text.len(), tail)\n", "now": "let cut = text.len()\n"}
+{"name": "cut inside a letter", "file": "release/redact.blood", "was": "    cut = text.floor_char_boundary(cut)\n", "now": ""}
 {"name": "rest of the word shown", "file": "release/redact.blood", "was": "        s.within = cut == text.len()\n", "now": ""}
 {"name": "within for ever", "file": "release/redact.blood", "was": "else { s.within = false }", "now": "else { return [] }"}
 {"name": "giant word cut", "file": "release/redact.blood", "was": "        for place in spotted.places { if place.0 <= cut { cut = std.num.max(cut, place.1) } }\n", "now": ""}
@@ -736,7 +736,7 @@
 {"name": "not looked at again", "file": "release/drive.blood", "was": "                if steps_now != steps_seen {", "now": "                if false {"}
 {"name": "keeper does not look", "file": "release/call.blood", "was": "if order.digest.is_empty() || digest_of(std.path.join(order.checkout, order.program)) == order.digest {", "now": "if true {"}
 {"name": "keeper is not told", "file": "release/drive.blood", "was": "digest: digest_of(std.path.join(s.checkout, s.program(step.step())))", "now": "digest: \"\""}
-{"name": "mended way back not told", "file": "release/drive.blood", "was": "if r.context.rehearsed_on is .Some(then) && !s.here.is_empty() && then != s.here {", "now": "if false {"}
+{"name": "mended way back not told", "file": "release/drive.blood", "was": "if r.context.rehearsed_on is .Some(then) && then != s.here {", "now": "if false {"}
 {"name": "seen only once", "file": "release/drive.blood", "was": "        if step is .Rollback { steps_seen = s.steps_now() }\n", "now": ""}
 {"name": "not read through", "file": "release/redact.blood", "was": "                inside.push(within)\n", "now": ""}
 {"name": "one deeper lost", "file": "release/redact.blood", "was": "            r.look_in(seen, mut spotted, mut next)\n", "now": "            { let gone: Vec<Reading> = []; r.look_in(seen, mut spotted, mut gone) }\n"}
@@ -835,7 +835,7 @@
 {"name": "readback-after-saved", "file": "release/drive.blood", "was": "    s.see_it_back(r, until)?\n    r.context.rollback = .Some(d)\n", "now": "    r.context.rollback = .Some(d)\n    s.see_it_back(r, until)?\n"}
 {"name": "steps-seen-once", "file": "release/drive.blood", "was": "        if step is .Rollback { steps_seen = s.steps_now() }\n", "now": ""}
 {"name": "step changed is told each time", "file": "release/drive.blood", "was": "                    told_changed = true\n", "now": ""}
-{"name": "changed step is not tried", "file": "release/drive.blood", "was": "                    match s.try_changed(mut r, step, mut run_now)? {", "now": "                    match Result<bool, Stop>.Ok(false) {"}
+{"name": "changed step is not tried", "file": "release/drive.blood", "was": "                    match s.try_changed(mut r, step, mut run_now) {", "now": "                    match Result<bool, Stop>.Ok(false) {"}
 {"name": "trying takes the time of the phase", "file": "release/drive.blood", "was": ".Ok(true) => { tries.until += std.sys.Clock.now() - from; continue },", "now": ".Ok(true) => continue,"}
 {"name": "a changed step that fails goes on", "file": "release/drive.blood", "was": "        if result is .Err(stop) { return .Err(stop.clone()) }\n        run_now", "now": "        run_now"}
 {"name": "a migration is tried after it is done", "file": "release/drive.blood", "was": "(step is .Migrate && !(ahead is .Migrate)) || ", "now": ""}
@@ -884,10 +884,6 @@
 {"name": "foreign after nothing of ours is a failure", "file": "release/drive.blood", "was": ".Err(if r.taken_back(live) is .Not { .. } { .Outside { reason, next } } else { .Replaced { reason, next } })", "now": ".Err(.Outside { reason, next })"}
 {"name": "foreign never holds a release that is still live", "file": "release/drive.blood", "was": ".Err(if r.taken_back(live) is .Not { .. } { .Outside { reason, next } } else { .Replaced { reason, next } })", "now": ".Err(.Replaced { reason, next })"}
 {"name": "rollback gone after its check", "file": "release/drive.blood", "was": "if step is .Rollback && s.is_away(step.step()) {", "now": "if false {"}
-{"name": "same name not told", "file": "release/drive.blood", "was": "if whose(r.facts_of(one.0, now)) is .BeforeAndOurs {", "now": "if false {"}
-{"name": "no answer is success", "file": "release/drive.blood", "was": "        if last is .Temporary { .. } { complain(", "now": "        if last is .Temporary { .. } { return .Ok(()) }\n        if last is .Temporary { .. } { complain("}
-{"name": "supersede: live need not descend", "file": "release/session.blood", "was": "if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {", "now": "if false {"}
-{"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}
 {"name": "waiting needs an attempt", "file": "release/drive.blood", "was": "(!waiting && t.attempt", "now": "(t.attempt"}
 {"name": "verify that is late fails", "file": "release/drive.blood", "was": "step is .Verify || limit < s.call_ms())\n        }", "now": "limit < s.call_ms())\n        }"}
 {"name": "reading that is late fails", "file": "release/drive.blood", "was": "step is .Verify || limit < s.call_ms())\n        }", "now": "step is .Verify)\n        }"}
@@ -903,7 +899,6 @@
 {"name": "any place can be verified", "file": "release/journey.blood", "was": "r.state is .Held && place is .Serving", "now": "place is .Serving"}
 {"name": "begins with the old failure", "file": "release/journey.blood", "was": "pub fn Record.begin(mut r: Record, phase: Phase, now: Moment) {\n    r.context.failure = .None\n", "now": "pub fn Record.begin(mut r: Record, phase: Phase, now: Moment) {\n"}
 {"name": "rehearses on the way back", "file": "release/journey.blood", "was": "    if phase is .RollingBack { r.context.preflight_rollback = .None }\n", "now": ""}
-{"name": "advances with the old failure", "file": "release/journey.blood", "was": "    r.context.failure = .None\n    if to is .Admitted { r.context.admission", "now": "    if to is .Admitted { r.context.admission"}
 {"name": "admission not named", "file": "release/journey.blood", "was": "    if to is .Admitted { r.context.admission = .Some(\"file-only\") }\n", "now": ""}
 {"name": "completes with the old failure", "file": "release/journey.blood", "was": "    r.context.failure = .None\n    r.enter(after(phase), now)", "now": "    r.enter(after(phase), now)"}
 {"name": "times not kept", "file": "release/journey.blood", "was": "    r.timings_ms.insert(r.state.name(), std.num.min(spent, MOST) + now.after(r.state_at))\n", "now": ""}
@@ -927,3 +922,7 @@
 {"name": "refusal: asked of the state before", "file": "release/session.blood", "was": "may_go_on(moved)?", "now": "may_go_on(r)?"}
 {"name": "refusal: a verification goes on", "file": "release/session.blood", "was": "Refusal { reason, next } => .Some((reason, next)), _ => ? }", "now": "Refusal { .. } => .None, _ => ? }"}
 {"name": "refusal: on the way without a next", "file": "release/drive.blood", "was": "reason, next: .Some(next), pending: false })),\n            _ => ?", "now": "reason, next: .None, pending: false })),\n            _ => ?"}
+{"name": "same name not told", "file": "release/drive.blood", "was": "if whose(r.facts_of(one.0, now)) is .BeforeAndOurs {", "now": "if false {"}
+{"name": "no answer is success", "file": "release/drive.blood", "was": "        if last is .Temporary { .. } { complain(", "now": "        if last is .Temporary { .. } { return .Ok(()) }\n        if last is .Temporary { .. } { complain("}
+{"name": "supersede: live need not descend", "file": "release/session.blood", "was": "if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {", "now": "if false {"}
+{"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}
