@@ -61,6 +61,7 @@ struct Acme.State {
     crashes: u64 = 0
     uploaded: bool = false
     half_read: bool = false
+    uploads_nothing: bool = false
     /// The file of the rollback is there again from then on, after somebody took it away.
     saved_again_at: i64 = 0
     /// This step fails whatever it is asked, but for a `do`.
@@ -145,6 +146,7 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "cleared up" => { a.cleared += 1; a.orphan = false },
                 "hangs" => a.hangs = true,
                 "loses its migration" => a.migrated = false,
+                "uploads nothing" => a.uploads_nothing = true,
                 "has not read all" => a.half_read = true,
                 "has read all" => a.half_read = false,
                 "is uploaded already" => a.uploaded = true,
@@ -243,7 +245,7 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
         "identify" => say_done(true, "{\"commit\":\"${if a.wrong_artifact { BEFORE } else { commit_named(a.commit) }}\",\"digest\":\"sha256:1\",\"location\":\"./artifact\"}"),
         "plan" => say_done(true, "{\"hash\":\"${a.plan}\",\"change\":\"${a.change}\",\"schema\":\"${a.schema}\"}"),
         "migrate" => say_done(a.migrated, "{\"migrations\":[\"one\"]}"),
-        "upload" => say_done(a.uploaded || a.live == release && !release.is_empty(), "{\"deployments\":{\"web\":\"${if a.named.is_empty() { release.clone() } else { a.named.clone() }}\"}}"),
+        "upload" => say_done(a.uploaded || a.live == release && !release.is_empty(), if a.uploads_nothing { "{\"deployments\":{}}" } else { "{\"deployments\":{\"web\":\"${if a.named.is_empty() { release.clone() } else { a.named.clone() }}\"}}" }),
         "read_live" if a.half_read => say_done(false, services(commit_named(3), "not yet sure")),
         "read_live" if a.mute && a.rolled_back => .Exited { code: 75, said: heard("") },
         "read_live" if a.rolled_back && now < a.landed_at + a.back_lag_ms => say_done(true, services(a.live_commit, a.was_live)),
@@ -439,8 +441,10 @@ test "a ship goes live, writes each step once, and says so" {
             "migrate check", "plan read", "migrate do", "migrate check", "upload check", "upload do", "upload check", "read_live read"
         ]
         let id = saved_id() ?? ""
-        assert Acme.look().writes == ["migrate", "upload"] && Acme.look().writers == [id.clone(), id]
+        assert Acme.look().writes == ["migrate", "upload"] && Acme.look().writers == [id.clone(), id.clone()]
         assert command(["status"]).output.state == "live"
+        // One save for each move and each word about a write, and none that says nothing new.
+        assert saved(id)?.seq == 23
     }
 }
 
@@ -1739,6 +1743,20 @@ test "a migration that has to be written again is tried before, if its file has 
     assert checks[1] == checks[0] + 2
 }
 
+test "a rehearsal that has grown old begins anew, and does not first go on where it stopped" {
+    provide { World } {
+        set_up()?
+        Acme.set("breaks rollback")
+        assert command(["ship"]).output.failed_at == .Some(.CheckingRehearsalRollback)
+        Acme.set("nothing is broken")
+        std.sys.Clock.TestControl.advance(std.time.seconds(100_000))
+        let from = [count_calls("migrate check"), count_calls("rollback check"), count_calls("verify read")]
+        assert command(["resume", saved_id() ?? ""]).output.state == "live"
+        // Migrating asks twice more.
+        assert [count_calls("migrate check"), count_calls("rollback check"), count_calls("verify read")] == [from[0] + 3, from[1] + 1, from[2] + 1]
+    }
+}
+
 test "a rehearsal from the future counts for nothing" {
     provide { World } {
         set_up()?
@@ -1765,6 +1783,29 @@ test "a rollback that has written and is stopped then has failed, and nobody shi
         let a = command(["rollback", id.clone()])
         assert "${a.code} ${a.output.state} ${a.output.reason ?? ""}" == "4 rollbackFailed live-version-changed-elsewhere: api=${commit_named(3)} (theirs)"
         assert saved(id)?.interrupted()
+    }
+}
+
+test "an upload that names no deployment does not count as live" {
+    provide { World } {
+        set_up()?
+        Acme.set("uploads nothing")
+        let a = command(["ship"])
+        assert a.code == 1 && a.output.failed_at == .Some(.Promoting) && a.output.reason == .Some("no-deployments-to-promote")
+    }
+}
+
+test "a write that never shows is given up after three, however often it is asked" {
+    provide { World } {
+        set_up()?
+        let id = command(["ship"]).output.release ?? ""
+        Acme.set("loses its rollback")
+        let last = ""
+        for _ in 0..6 {
+            last = command(["rollback", id.clone()]).output.reason ?? ""
+            std.sys.Clock.TestControl.advance(std.time.seconds(1000))
+        }
+        assert last == "rollback-write-not-visible" && Acme.look().writes == ["migrate", "upload", "rollback", "rollback", "rollback"]
     }
 }
 
@@ -2066,6 +2107,22 @@ test "where the step finds nothing to take back, somebody else's version is told
         let a = command(["rollback", id])
         assert a.code == 3 && a.output.reason == .Some("live-version-changed-elsewhere: web=${commit_named(3)} (theirs)")
         assert Acme.look().writes == ["migrate", "upload"] && Moment.now().ms == from
+    }
+}
+
+test "a release that never was live and was taken over is still one to take back, and not to judge" {
+    provide { World } {
+        set_up()?
+        Acme.set("upload fails")
+        let id = command(["ship"]).output.release ?? ""
+        Acme.set("deployed by ")
+        Acme.set("says live ${services(commit_named(3), "theirs")}")
+        std.sys.Clock.TestControl.advance(std.time.seconds(300))
+        for words in ["rollback $id", "resume $id", "rollback $id"] {
+            let a = command([w.clone() for w in words.split(" ")])
+            assert "$words: ${a.code} ${a.output.reason ?? ""}" == "$words: 3 live-version-changed-elsewhere: web=${commit_named(3)} (theirs)"
+        }
+        assert command(["verify", id]).code == 10 && Acme.look().writes == ["migrate", "upload"]
     }
 }
 
