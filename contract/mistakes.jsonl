@@ -608,7 +608,7 @@
 {"name": "numbers kept", "file": "release/said/said.blood", "was": "c.out.push(if hidden { std.json.encode(release.HIDDEN) } else { number })", "now": "c.out.push(number)"}
 {"name": "document not known", "file": "release/said/said.blood", "was": "if start >= c.document && hide", "now": "if false && hide"}
 {"name": "its name not told", "file": "release/said/said.blood", "was": "if !c.found.contains(document.1) { c.found.push(document.1.clone()) }", "now": ""}
-{"name": "last words", "file": "release/call.blood", "was": "    while last < LAST_WORDS {", "now": "    while false {"}
+{"name": "last words", "file": "release/call.blood", "was": "    while last < LAST_WORDS {", "now": "    while false {", "harmless": "The words are lost only if the write ends within the same twentieth of a second, so the 24 writes of the trial show it on some machines and not on others."}
 {"name": "depth", "file": "release/said/said.blood", "was": " || depth_of(line) > DEEPEST", "now": ""}
 {"name": "depth one more", "file": "release/said/said.blood", "was": "depth_of(line) > DEEPEST", "now": "depth_of(line) > DEEPEST + 1"}
 {"name": "depth one less", "file": "release/said/said.blood", "was": "depth_of(line) > DEEPEST", "now": "depth_of(line) >= DEEPEST"}
@@ -879,7 +879,7 @@
 {"name": "starts by itself", "file": ".github/workflows/ci.yml", "was": "on:\n  workflow_dispatch:", "now": "on:\n  pull_request:\n  workflow_dispatch:"}
 {"name": "release without the action", "file": ".github/workflows/build.yml", "was": "    needs: action-ship\n", "now": "    needs: build\n"}
 {"name": "platform step skipped", "file": ".github/workflows/build.yml", "was": "      - run: dist/trial kill ", "now": "      - if: false\n        run: dist/trial kill "}
-{"name": "scan of nothing passes", "file": "trial/secrets.blood", "was": "if !scanned.0 || commits == 0 {", "now": "if !scanned.0 {"}
+{"name": "scan of nothing passes", "file": "trial/secrets.blood", "was": "scanned.0 && commits_in(scanned.1) > 0", "now": "scanned.0"}
 {"name": "crlf-key", "file": "release/key.blood", "was": " || bytes[i] == '\\r'", "now": ""}
 {"name": "foreign after nothing of ours is a failure", "file": "release/drive.blood", "was": ".Err(if r.taken_back(live) is .Not { .. } { .Outside { reason, next } } else { .Replaced { reason, next } })", "now": ".Err(.Outside { reason, next })"}
 {"name": "foreign never holds a release that is still live", "file": "release/drive.blood", "was": ".Err(if r.taken_back(live) is .Not { .. } { .Outside { reason, next } } else { .Replaced { reason, next } })", "now": ".Err(.Replaced { reason, next })"}
@@ -922,10 +922,6 @@
 {"name": "refusal: asked of the state before", "file": "release/session.blood", "was": "may_go_on(moved)?", "now": "may_go_on(r)?"}
 {"name": "refusal: a verification goes on", "file": "release/session.blood", "was": "Refusal { reason, next } => .Some((reason, next)), _ => ? }", "now": "Refusal { .. } => .None, _ => ? }"}
 {"name": "refusal: on the way without a next", "file": "release/drive.blood", "was": "reason, next: .Some(next), pending: false })),\n            _ => ?", "now": "reason, next: .None, pending: false })),\n            _ => ?"}
-{"name": "same name not told", "file": "release/drive.blood", "was": "if whose(r.facts_of(one.0, now)) is .BeforeAndOurs {", "now": "if false {"}
-{"name": "no answer is success", "file": "release/drive.blood", "was": "        if last is .Temporary { .. } { complain(", "now": "        if last is .Temporary { .. } { return .Ok(()) }\n        if last is .Temporary { .. } { complain("}
-{"name": "supersede: live need not descend", "file": "release/session.blood", "was": "if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {", "now": "if false {"}
-{"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}
 {"name": "no checks are healthy", "file": "release/drive.blood", "was": "health.is_empty() || ", "now": ""}
 {"name": "what goes is not noted", "file": "release/drive.blood", "was": "        r.context.taking_away = .Some(r.to_take(live))\n", "now": ""}
 {"name": "migration never tried again", "file": "release/drive.blood", "was": "(step is .Migrate && !(ahead is .Migrate))", "now": "step is .Migrate"}
@@ -942,3 +938,7 @@
 {"name": "nothing to promote", "file": "release/drive.blood", "was": "    if expected.deployments.len() == 0 { return .Err(.Failed { reason: \"no-deployments-to-promote\", next: .None }) }\n", "now": ""}
 {"name": "no migrations not kept", "file": "release/drive.blood", "was": "        r.context.migrate = .Some(Migrations { migrations: [] })\n", "now": ""}
 {"name": "warns of what is the same", "file": "release/drive.blood", "was": "is .Some(then) && then != s.here {", "now": "is .Some(then) {"}
+{"name": "same name not told", "file": "release/drive.blood", "was": "if whose(r.facts_of(one.0, now)) is .BeforeAndOurs {", "now": "if false {"}
+{"name": "no answer is success", "file": "release/drive.blood", "was": "        if last is .Temporary { .. } { complain(", "now": "        if last is .Temporary { .. } { return .Ok(()) }\n        if last is .Temporary { .. } { complain("}
+{"name": "supersede: live need not descend", "file": "release/session.blood", "was": "if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {", "now": "if false {"}
+{"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}

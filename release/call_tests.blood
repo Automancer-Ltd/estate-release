@@ -87,6 +87,16 @@ test "what v1.3.8 has not cleared is running until its limit, and refused after 
     }
 }
 
+test "a confirmed write of v1.3.8 has ended, unless its guard says that a helper of it is left" {
+    provide { Quiet } {
+        std.sys.Fs.make_dir_all(AT)?
+        let vouched = Made { at: Moment { ms: 1000 }, on: .None, until: .None, ended: .None, vouched: true }
+        assert fate(AT, NAME, vouched, 120_000)? == .Ended(1000)
+        std.sys.write_text("$AT/.rel_1.writing", "upload answered")?
+        assert fate(AT, NAME, vouched, 120_000)? is .Unknown { .. }
+    }
+}
+
 test "a held lock is a running call; a keeper's word outlives the lock and the folder" {
     provide { Quiet } {
         std.sys.Fs.make_dir_all(AT)?

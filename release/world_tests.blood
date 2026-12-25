@@ -1756,6 +1756,11 @@ test "only a confirmed write of a version that waits for all of it is known to h
         r.context.upload = if c.1 { .Some(Deployments { deployments: Map.new() }) } else { .None }
         assert r.last_call(.Upload) is .Some(call) && call.made.vouched == c.2
     }
+    // One that names a time limit comes from a version that also says when it ended.
+    r.machine_version = "1.3.14"
+    r.context.upload = .Some(Deployments { deployments: Map.new() })
+    r.set_issue(.Upload, Issue { count: 1, at: Moment { ms: 0 }, on: .None, until: .Some(Moment { ms: 9 }), ended: .None })
+    assert r.last_call(.Upload) is .Some(call) && !call.made.vouched
 }
 
 test "a release is flagged only when it took longer than the ceiling" {

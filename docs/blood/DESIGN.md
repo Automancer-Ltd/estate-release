@@ -438,7 +438,7 @@ P5 has been taken out, one at a time, to see something fail. The same was done w
 in `redact`, `key`, `inside`, `said`, `protocol`, `config`, `pin`, `github`, `checkout` and `steps`, and with every rule of `trial publish`. A new
 guard needs the same, and a warning from the linter does not count as noticing.
 
-On 24 December 2026 that was 805 mistakes, each planted alone. A test or trial noticed 799, and one of these, git's part in
+On 25 December 2026 that was 944 mistakes, each planted alone. A test or trial noticed 938, and one of these, git's part in
 a reftable repository, only where git is 2.45 or later. The other six change nothing that can be seen:
 
 - The age of a rehearsal compared in milliseconds and not in seconds: the largest age that `deploy.json` takes still fits.
@@ -564,7 +564,8 @@ nothing starts by itself** but the publishing of a numbered tag.
   `--mistakes K/N` plants share K of N of the mistakes in `contract/mistakes.jsonl`, each alone in a copy of the checkout, and
   each has to be noticed by a test or trial that names what failed. One machine needs a night for all of them; N machines
   with a share each need as much less: `dist/trial mistakes K/N`. A trial that fails has to fail again before that counts as noticing,
-  because a busy machine can run out of time. Without the two options it takes about four minutes.
+  because a busy machine can run out of time. The test that every mistake still has its place in the source is left out there:
+  it fails for each of them, and that proves nothing. Without the two options it takes about four minutes.
 - **A candidate on GitHub**, started by hand once before a tag, builds and drives macOS and Linux arm64 as well, and the
   action. Only GitHub can do that.
 
@@ -586,7 +587,7 @@ had, a warning or a line that is missing makes the proof fail. Both commands end
 | `trial front`, 36 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | | Yes | Yes |
 | `trial kill`, 81 kills | P1, P5 with real processes | | Yes | Yes |
 | Mixed with v1.3.14, 56 and 52 kills | Going back and forth | | `--old` | |
-| 890 planted mistakes | That the proofs would notice | | `--mistakes` | |
+| 944 planted mistakes | That the proofs would notice | | `--mistakes` | |
 | `trial secrets` | Nothing private in a public repository | Yes | Yes | |
 | The action: ship, then verify and resume in another job from the uploaded journals | W2, W3 | | No, only GitHub can | Yes, Linux x86-64 |
 | `published=REF` | The published file, how it is fetched and checked, and `v1` | | `release --fetch v1`, then `trial check` with that file | After publishing |

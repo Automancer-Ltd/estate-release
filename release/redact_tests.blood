@@ -478,3 +478,23 @@ test "whatever follows Authorization is hidden, listed or not, as curl and JSON 
     let answer = said.hear("{\"evidence\":{\"Authorization\":\"a b\",\"list\":[{\"authorization\":\"[redacted]\"}],\"note\":\"Authorization: Bearer x\"}}", r)
     assert answer.said.object() == .Some("{\"evidence\":{\"Authorization\":\"[redacted]\",\"list\":[{\"authorization\":\"[redacted]\"}],\"note\":\"Authorization: Bearer [redacted]\"}}") && answer.found == ["an Authorization header"]
 }
+
+test "a line too long to wait for keeps its letters, wherever the pieces of it end" {
+    for letter in ["\u{e9}", "\u{20ac}", "\u{1f600}"] {
+        let line = std.text.repeat(letter, 90_000)
+        let bytes = std.bytes.of_str(line)
+        for size in [65_535u64, 65_537] {
+            let stream = Redactor.Stream.new()
+            let r = Redactor.new([])
+            let out: Vec<str> = []
+            let at: u64 = 0
+            while at < bytes.len() {
+                let end = std.num.min(at + size, bytes.len())
+                out.push(stream.push(r, bytes[at..end]))
+                at = end
+            }
+            out.push(stream.finish(r))
+            assert std.text.join(out, "") == line
+        }
+    }
+}
