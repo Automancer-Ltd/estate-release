@@ -143,6 +143,7 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "deployed elsewhere" => a.elsewhere = true,
                 "cleared up" => { a.cleared += 1; a.orphan = false },
                 "hangs" => a.hangs = true,
+                "loses its migration" => a.migrated = false,
                 "is uploaded already" => a.uploaded = true,
                 "its rollback crashes" => a.crashes = 9,
                 "its rollback crashes once" => a.crashes = 1,
@@ -1707,6 +1708,29 @@ test "a migration that is done is not tried again, whatever becomes of its file"
     }
 }
 
+test "a migration that has to be written again is tried before, if its file has changed" {
+    let checks: Vec<u64> = []
+    for changed in [false, true] {
+        provide { World } {
+            set_up()?
+            Acme.set("keeper dies")
+            Acme.set("slow to show")
+            allow("\"migrate\":1")?
+            assert command(["ship"]).code == 75 && Acme.look().writes == ["migrate"]
+            Acme.set("keeper lives")
+            Acme.set("loses its migration")
+            std.sys.Clock.TestControl.advance(std.time.seconds(1000))
+            allow("\"migrate\":300")?
+            if changed { std.sys.write_text("$FOLDER/migrate", "another program")? }
+            let from = count_calls("migrate check")
+            assert command(["resume", saved_id() ?? ""]).output.state == "live" && Acme.look().writes == ["migrate", "migrate", "upload"]
+            checks.push(count_calls("migrate check") - from)
+        }
+    }
+    // The trial, and what `check` says after it.
+    assert checks[1] == checks[0] + 2
+}
+
 test "a rehearsal from the future counts for nothing" {
     provide { World } {
         set_up()?
@@ -1769,6 +1793,13 @@ test "each state is given its own time, from when it began" {
     assert r.state is .Uploaded && r.state_at == Moment { ms: 100 } && r.advance(Moment { ms: 150 })
     r.complete(.Promoting, Moment { ms: 157 })
     assert [r.timings_ms.lookup("uploading"), r.timings_ms.lookup("uploaded"), r.timings_ms.lookup("promoting")] == [Option<u64>.Some(100), .Some(50), .Some(7)]
+}
+
+test "a phase that has done its work leaves no old failure behind" {
+    let r = a_record("rel_00000000-0000-4000-8000-00000000000d")
+    r.context.failure = .Some(Failure { kind: .Failed, at: .Uploading, reason: "no", next: "no" })
+    r.complete(.Uploading, Moment { ms: 1 })
+    assert r.context.failure is .None
 }
 
 test "a release is flagged only when it took longer than the ceiling" {
