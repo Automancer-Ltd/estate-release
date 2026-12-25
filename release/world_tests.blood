@@ -57,7 +57,8 @@ struct Acme.State {
     /// How long a `check` takes to give its answer, which holds for when it began.
     check_ms: i64 = 0
     hook_fails: bool = false
-    crashes: bool = false
+    /// How many more checks of the rollback crash.
+    crashes: u64 = 0
     uploaded: bool = false
     /// The file of the rollback is there again from then on, after somebody took it away.
     saved_again_at: i64 = 0
@@ -143,7 +144,8 @@ layer Acme.Memory: Acme needs { std.sys.Clock } {
                 "cleared up" => { a.cleared += 1; a.orphan = false },
                 "hangs" => a.hangs = true,
                 "is uploaded already" => a.uploaded = true,
-                "its rollback crashes" => a.crashes = true,
+                "its rollback crashes" => a.crashes = 9,
+                "its rollback crashes once" => a.crashes = 1,
                 "is hanging" => { a.hangs = false; a.orphan = true },
                 "leaves an orphan" => a.orphan = true,
                 "wrong artifact" => a.wrong_artifact = true,
@@ -217,7 +219,7 @@ fn Acme.State.answer(mut a: Acme.State, step: str, mode: str, release: str, now:
         if step == "upload" && a.upload_code != 0 { return .Exited { code: a.upload_code, said: heard("{\"reason\":\"provider-error\",\"fix\":\"release resume\"}\n") } }
         return say_done(true, "{\"operation\":\"${a.writes.len()}\"}")
     }
-    if step == "rollback" && a.crashes { return .Signalled }
+    if step == "rollback" && a.crashes > 0 { a.crashes -= 1; return .Signalled }
     if step == a.broken { return .Exited { code: 1, said: heard("{\"reason\":\"it-is-broken\",\"fix\":\"mend it\"}\n") } }
     if step == "plan" && a.plans_left > 0 {
         let answer = say_done(true, "{\"hash\":\"same\",\"change\":\"update\",\"schema\":\"additive\"}")
@@ -1642,6 +1644,28 @@ test "a rollback that crashes while nobody changes its file is asked once" {
         let asked = count_calls("rollback check")
         assert command(["rollback", id]).output.state == "rollbackCrashed"
         assert count_calls("rollback check") == asked + 1 && Moment.now().ms == from
+    }
+}
+
+test "a rollback that crashes while its file is being written is asked again" {
+    provide { World } {
+        set_up()?
+        let id = command(["ship"]).output.release ?? ""
+        Acme.set("its rollback crashes once")
+        Acme.set("swaps rollback rollback check ${count_calls("rollback check") + 1}")
+        assert command(["rollback", id]).output.state == "rolledBack" && Acme.look().writes == ["migrate", "upload", "rollback"]
+    }
+}
+
+test "a rollback that the Node version was rehearsing for ends as any other" {
+    provide { World } {
+        set_up()?
+        let id = command(["ship"]).output.release ?? ""
+        let _ = rewrite({ mut r => { r.context.preflight_rollback = .Some(true); r.state = .Doing(.ReadingRehearsalLive) } })?
+        assert command(["resume", id.clone()]).output.state == "rolledBack" && saved(id)?.context.preflight_rollback is .None
+        // It is back, so there is nothing left to do.
+        let calls = Acme.look().calls.len()
+        assert command(["resume", id]).output.state == "rolledBack" && Acme.look().calls.len() == calls
     }
 }
 
