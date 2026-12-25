@@ -1613,8 +1613,8 @@ test "what writes is what was rehearsed, up to the last moment, and what goes ba
             set_up()?
             let id = command(["ship"]).output.release ?? ""
             if how == "verify" { Acme.set("unhealthy") }
-            // Somebody who asks for it is asked first whether it may begin.
-            Acme.set("swaps rollback read_live read ${count_calls("read_live read") + if how == "rollback" { 2u64 } else { 1 }}")
+            // Before anything is saved there is one look more.
+            Acme.set("swaps rollback read_live read ${count_calls("read_live read") + 2}")
             let checks = count_calls("rollback check")
             provide { std.sys.Stdio.Capture } {
                 assert command([how.clone(), id]).output.state == "rolledBack" && count_calls("rollback check") == checks + 3
@@ -2139,12 +2139,14 @@ test "a rollback that is written again looks again, and holds nobody up where no
 test "where the step finds nothing to take back, somebody else's version is told at once" {
     provide { World } {
         set_up()?
+        // It never went live, so nobody can hold it before the step is asked.
+        Acme.set("upload fails")
         let id = command(["ship"]).output.release ?? ""
         Acme.set("deployed by ")
         Acme.set("says live ${services(commit_named(3), "theirs")}")
-        Acme.set("unhealthy")
+        std.sys.Clock.TestControl.advance(std.time.seconds(300))
         let from = Moment.now().ms
-        let a = command(["verify", id])
+        let a = command(["rollback", id])
         assert a.code == 3 && a.output.reason == .Some("live-version-changed-elsewhere: web=${commit_named(3)} (theirs)")
         assert Acme.look().writes == ["migrate", "upload"] && Moment.now().ms == from
     }
@@ -2362,6 +2364,20 @@ test "a service that a release brought in is gone only if it was seen to go" {
     r.context.live = .None
     r.context.taking_away = .None
     assert read_off(r, empty) == "back"
+}
+
+test "an interrupted release that is still live is refused as well, because holding it would free nobody" {
+    provide { World } {
+        set_up()?
+        Acme.set("upload fails")
+        let id = command(["ship"]).output.release ?? ""
+        std.sys.Clock.TestControl.advance(std.time.seconds(300))
+        Acme.set("says live ${web_and_api((commit_named(1), id.clone()), (commit_named(3), "theirs"))}")
+        let before = files_in(JOURNAL)?
+        let a = command(["rollback", id.clone()])
+        assert a.code == 10 && a.output.reason == .Some("live-version-changed-elsewhere: api=${commit_named(3)} (theirs)") && files_in(JOURNAL)? == before
+        assert command(["rollback", id, "--take-away", "theirs"]).output.state == "rolledBack"
+    }
 }
 
 test "each version of somebody else has to be named" {

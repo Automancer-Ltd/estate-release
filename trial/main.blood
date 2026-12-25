@@ -3,7 +3,7 @@
 /// where `contract/meant.json` says that a difference is meant.
 /// `trial kill PROGRAM... [-- OTHER...]`: real kills at every stage, carried on by the same
 /// program or by the other one.
-/// `trial beside PROGRAM...`: what a rollback says and does beside v1.3.14, in every mixture. `trial
+/// `trial beside PROGRAM...`: what a rollback says and does beside v1.3.15, in every mixture. `trial
 /// record-beside OUT PROGRAM...` writes the answers of a program down.
 /// `trial front PROGRAM...`: the parts that only count when the built program uses them.
 /// `trial quick`: what comes before a merge. The checks, all tests of Blood, one short walk and `trial secrets`,

@@ -188,7 +188,7 @@ pub fn prove(size: Size, env: Vec<str>, at: str) -> u8 needs { Outside, std.task
         left_out.push("the action, which only GitHub can run")
         if old.is_empty() { left_out.push("a release that another version carries on (--old)") }
         if mistakes is .None { left_out.push("the planted mistakes (--mistakes)") }
-    } else { left_out.push("every scenario but one, the front trials, the kills, the comparison with v1.3.14 and the optimised build, which `trial prove` runs") }
+    } else { left_out.push("every scenario but one, the front trials, the kills, the comparison with v1.3.15 and the optimised build, which `trial prove` runs") }
     std.sys.Stdio.write_out("not tried here: ${std.text.join(left_out, "; ")}\n")?
     std.sys.Stdio.write_out("${if !ok { "NOT PROVED" } else if quick { "good enough to merge" } else { "proved" }} in ${seconds_since(from)}\n")?
     if ok { 0 } else { 1 }

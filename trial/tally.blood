@@ -15,7 +15,7 @@ pub struct Tally { pub suite: Suite, pub cases: Cases, pub played: u64, pub all:
 @derive(Copy, Eq, Show)
 pub enum Suite { Tests, Scenarios, Front, Kills, Beside }
 
-pub fn Suite.name(s: Suite) -> str { match s { .Tests => "tests", .Scenarios => "scenarios", .Front => "front", .Kills => "kills", .Beside => "beside v1.3.14" } }
+pub fn Suite.name(s: Suite) -> str { match s { .Tests => "tests", .Scenarios => "scenarios", .Front => "front", .Kills => "kills", .Beside => "beside v1.3.15" } }
 
 /// That every case of a suite was played and none went wrong. Only this file can say so.
 @derive(Copy)

@@ -1,8 +1,10 @@
 # Hand-over
 
-**Estate Release in Blood, version 1.4.0, is finished on the branch `blood`, and nothing of it is live.** Projects that pin
-`v1` still run v1.3.14 until a person publishes 1.4.0. The full run on GitHub for macOS, Linux arm64 and the action was green
-on commit `99302b0`. What came after it is one change of the time limit in `release/drive.blood`, proved on Linux x86-64.
+**Estate Release in Blood, version 1.4.0, is finished on the branch `blood`, and nothing of it is live.** A project gets it
+by changing its number, once a person has published it: README.md, "Move from v1.1.0 or v1.3.4 to 1.4.0", says what it notices.
+The full run on GitHub for macOS, Linux arm64 and the action was green on commit `99302b0`. What came after it was proved on Linux
+x86-64: a time limit that a resumed release could outlive, and v1.3.15's rule that a rollback over somebody else's version is
+refused before anything is saved.
 
 What it does beside today's version, line by line, is in [BESIDE-TODAY.md](BESIDE-TODAY.md). How it is built, and why, is in
 [DESIGN.md](DESIGN.md). What is known and was left is in [KNOWN.md](KNOWN.md).
@@ -11,7 +13,7 @@ What it does beside today's version, line by line, is in [BESIDE-TODAY.md](BESID
 
 ```sh
 sh -c "$(cat .proved)"                         # the short check of each commit
-dist/trial prove --old release.mjs            # everything, also mixed with a published v1.3.14
+dist/trial prove --old release.mjs            # everything, also mixed with a published v1.3.15
 ```
 
 ## The five points of the second grading
@@ -35,9 +37,9 @@ dist/trial prove --old release.mjs            # everything, also mixed with a pu
 ## What each layer of tests found that the compiler had not
 
 - **Tests on a made-up world, seconds:** two different ideas of what a release's own version is, and a text cut inside a letter.
-- **`trial beside`, a minute or more:** 1,392 mixtures of who deployed what, played with v1.3.14 beside. Somebody else's version was called our failed
+- **`trial beside`, a minute or more:** 1,392 mixtures of who deployed what, played with v1.3.15 beside. Somebody else's version was called our failed
   rollback. The 118 scenarios and 81 kills had not seen it.
-- **Kills mixed with v1.3.14:** what is saved when that version left its guard behind.
+- **Kills mixed with v1.3.15:** what is saved when that version left its guard behind.
 - **Strangers who used it for an afternoon:** the outside world: lost replies, lists that are late, files that go away for a moment.
 - **Planted mistakes:** guards that nobody would have missed. The planting itself had a fault: the test that compares the list with the source
   failed for each of them, and counted as noticing.

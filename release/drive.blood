@@ -493,13 +493,14 @@ priv fn Site.foreign_stop(s: Site, r: Record, live: Live) -> Option<Refusal> {
     .Some(Refusal { reason, next: "$seen, which this release did not deploy. Nothing was changed. To take it away all the same: release rollback ${r.id} $names" })
 }
 
-/// Refuses a rollback that somebody asks for while somebody else's version is live. This comes before the first
-/// save, so the release stays as it was. A release that was interrupted is not refused: it would hold up every
-/// other one, and [[Site.look_outside]] can let it go. If nobody can say what is live, that look says so.
+/// Refuses a rollback while somebody else's version is live. This comes before the first save, so the release
+/// stays as it was. Only one that was interrupted, and of which nothing is live, is not refused: it would hold up
+/// every other release, and [[Site.look_outside]] can let it go. If nobody can say what is live, that look says so.
 pub fn Site.may_go_back(s: Site, r: Record) needs { Steps } fails { Refusal } {
-    if r.interrupted() || r.has_issued(.Rollback) { return }
+    if r.has_issued(.Rollback) { return }
     let .Some(said) = s.read_live_now(r) else { return }
     let .Some(live) = said.live() else { return }
+    if r.interrupted() && !(r.taken_back(live) is .Not { .. }) { return }
     if s.foreign_stop(r, live) is .Some(why) { fail why.clone() }
 }
 

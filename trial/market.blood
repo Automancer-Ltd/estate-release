@@ -1,8 +1,8 @@
-/// `trial beside PROGRAM...`: what a rollback says and does, beside v1.3.14, in every mixture of several
+/// `trial beside PROGRAM...`: what a rollback says and does, beside v1.3.15, in every mixture of several
 /// services, somebody else who deploys at any moment, an upload that gives no clear answer, and a rollback
 /// step that is right, careless or lazy.
 ///
-/// `contract/beside.jsonl` keeps what v1.3.14 answered to each, and, where this version is meant to answer
+/// `contract/beside.jsonl` keeps what v1.3.15 answered to each, and, where this version is meant to answer
 /// something else, that and why. Beside that, no answer of this version may contradict the made-up provider,
 /// which knows who deployed what.
 namespace trial
@@ -231,7 +231,7 @@ priv fn Mix.play(x: Mix, m: Machine, at: u64, program: Vec<str>) -> Outcome need
 @derive(std.Json)
 priv struct Beside {
     mix: str
-    /// What v1.3.14 answers, and what this version answers if that is something else.
+    /// What v1.3.15 answers, and what this version answers if that is something else.
     old: str
     @std.Json(omit_empty: true) new: str = ""
     /// A name in `beside-why.json`.
@@ -272,7 +272,7 @@ pub fn beside(program: Vec<str>, m: Machine, cases: Cases) -> u8 needs { Outside
         }
         if got.answer == expected && !unexplained && (!ours || got.against.is_empty()) { continue }
         wrong += 1
-        std.sys.Stdio.write_out("WRONG $name\n    wanted $expected\n    got    ${got.answer}${if ours && !got.against.is_empty() { "\n    but ${got.against}" } else { "" }}${if unexplained { "\n    and nobody says why it differs from v1.3.14" } else { "" }}\n")?
+        std.sys.Stdio.write_out("WRONG $name\n    wanted $expected\n    got    ${got.answer}${if ours && !got.against.is_empty() { "\n    but ${got.against}" } else { "" }}${if unexplained { "\n    and nobody says why it differs from v1.3.15" } else { "" }}\n")?
     }
     if again > 0 { std.sys.Stdio.write_out("what ran out of time among the others was played again alone, $again times in all\n")? }
     let t = Tally { suite: .Beside, cases: cases.clone(), played: picked.len(), all: if kept.len() == all.len() { all.len() } else { 0 }, wrong }
@@ -290,7 +290,7 @@ pub fn record_beside(out: str, program: Vec<str>, m: Machine) -> u8 needs { Outs
     0
 }
 
-test "every mixture has a name of its own, what v1.3.14 answers, and a reason for each difference" {
+test "every mixture has a name of its own, what v1.3.15 answers, and a reason for each difference" {
     provide { std.sys.SystemFs } {
         let kept = [std.json.decode<Beside>(l)? for l in std.sys.Fs.read_text(BESIDE)?.lines() if !l.is_empty()]
         let whys = std.json.decode<Map<str, str>>(std.sys.Fs.read_text(REASONS)?)?

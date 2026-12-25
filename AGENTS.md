@@ -18,7 +18,7 @@ The repository is public, so keep client details and credentials out of it.
   break, unless `contract/meant.json` says why it is meant.
 - A saved intent comes before its `do`, and evidence comes from the step's `check`. Resume depends on both.
 - What a rollback may take away, and what counts as taken back, is decided by one function, `whose` in `release/whose.blood`. Ask it, and
-  compare no commits or deployments anywhere else. `contract/beside.jsonl` holds what v1.3.14 answers in 1,392 mixtures.
+  compare no commits or deployments anywhere else. `contract/beside.jsonl` holds what v1.3.15 answers in 1,392 mixtures.
 - Records stay readable by v1.3.5 throughout major version 1. New fields must be optional, and safe to lose.
 
 ## Production

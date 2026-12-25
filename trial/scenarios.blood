@@ -99,7 +99,7 @@ priv fn without_new_looks(calls: Vec<str>) -> Vec<str> {
         }
         if step == "read_live" && state == "rollingBack" { looked = true; continue }
         // And once before anything is saved, because it may be refused then.
-        if step == "read_live" && ["live", "verified", "held"].any({ s => s == state }) && i + 1 < calls.len() && text_of(calls[i + 1], "step") == "rollback" { continue }
+        if step == "read_live" && ["live", "verified", "held", "verifying"].any({ s => s == state }) && i + 1 < calls.len() && text_of(calls[i + 1], "step") == "rollback" { continue }
         if step == "rollback" && mode == "do" {
             if !looked { rest.push("\"a rollback that did not look\"") }
             looked = false

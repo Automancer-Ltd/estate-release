@@ -521,7 +521,7 @@ pub fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Wor
         let site = s.site(p, "release resume ${r.id}")
         if last is .Release { id } && id == r.id {
             // What the verification found is kept, even if its rollback may not begin.
-            held = try { site.may_go_on(r)?; Option<(str, str)>.None } catch { Refusal { reason, next } => .Some((reason, next)), _ => ? }
+            held = try { site.may_go_on(r)?; site.may_go_back(verifying)?; Option<(str, str)>.None } catch { Refusal { reason, next } => .Some((reason, next)), _ => ? }
             refused = held is .Some(_)
             if !refused {
                 s.save(r)?

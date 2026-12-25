@@ -1,6 +1,6 @@
 # Beside today's version
 
-Everything that a person, a project or a workflow can use or see in v1.3.14, taken from its source: `src/cli.ts`,
+Everything that a person, a project or a workflow can use or see in v1.3.15, taken from its source: `src/cli.ts`,
 `contract.ts`, `steps.ts`, `store.ts`, `launcher/release`, `action.yml`, `scripts/` and the workflows. A line counts only if
 something reaches it in the built program. The last column says what: `check`, `front` and `kill` are the three trials of
 `trial prove`, with the names of their cases; a test is one that `blood test -k` finds; a job is one of `ci.yml`.
@@ -9,17 +9,17 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## Commands and options
 
-| v1.3.14 | 1.4.0 | | Reached by |
+| v1.3.15 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `plan`, `rehearse`, `status`, `supersede ID` | Same | Same | `check`: "plan prints the plan", "rehearse, and resume it", "ship, status and verify", "supersede" |
 | `ship` | Same. The approval is read once more right before the first write | Better | `front`: "an approval is withdrawn" |
 | `resume ID` | Same. Before the first write it also rehearses again if the system, the checkout or a step's file has changed | Better | `front`: "a rehearsal of another checkout"; `check`: "migration: crash, then mended" |
 | `verify ID` | Same. A failed check does not take away a version that somebody else made live | Same | `check`: "a newer release takes over"; `front`: "somebody else's version is live" |
-| `rollback [ID]` | Same. It looks at what is live first, as there, and once more right before the write. If it would take away somebody else's version, the reason is the same (`live-version-changed-elsewhere: ...`) and names only that version. The release is held (exit 3), holds up nobody, and can go on later; there it is `rollbackFailed` (exit 4), and refuses every new release. It is that here as well only while something of a release that never got to live is still there | Better | `beside`; `front`: "somebody else's version is live" |
+| `rollback [ID]` | Same. It looks at what is live first, as there, and once more right before the write. If it would take away somebody else's version, the reason is the same (`live-version-changed-elsewhere: ...`) and names only that version. Both refuse with exit 10 and save nothing. After an upload that was interrupted or never confirmed, and of which nothing is live any more, that refusal leaves every new release blocked there; here the release is held (exit 3) and holds up nobody | Better | `beside`; `front`: "somebody else's version is live" |
 | A rollback after an upload that nobody confirmed stops, because it takes its own deployment for somebody else's | Its own is what its upload named, or what appeared since, and is taken back | Better | `beside`: "upload named", "upload silent" |
 | Somebody else deploys while a rollback runs: `rolledBack`, and that version may be gone | Named, and never taken away without being asked | Better | `beside`: "asking to go back", "going back" |
 | A rollback is `rolledBack` as soon as the step says so and names the old commits, whatever is live | Only if `read_live` shows it, by commit and by deployment. Otherwise `rollbackFailed`: exit 4 with `still-live-after-rollback`, or exit 75 with `live-state-unreadable`. A project whose `rollback` says done too early gets this where it got `rolledBack` | Different on purpose | `front`: "a change of settings only"; README, "What counts as back" |
-| A release of the commit that is live already, as for a change of settings, and its rollback | Same | Same | `check`: "the same commit again, ..."; `kill`: "the same commit again", also with v1.3.14 first and second |
+| A release of the commit that is live already, as for a change of settings, and its rollback | Same | Same | `check`: "the same commit again, ..."; `kill`: "the same commit again", also with v1.3.15 first and second |
 | A step file that changes between its rehearsal and the write does the write | Refused as `step-changed`, exit 10; `resume` rehearses it before it writes, also after the first write. A `rollback` is checked again and goes on, and one whose file is missing for a moment is looked for again | Better | Test "what writes is what was rehearsed" |
 | None | `rollback ID --take-away DEPLOYMENT`: replaces somebody else's version, by name | Better | `front`: "somebody else's version is live" |
 | `--env NAME`, `--route`, `--wait SECONDS`, `--instruction-ref`, `--instruction-at`, `--detach` | Same | Same | `check`: "options in any order", "one environment, named", "instruction reference and time", "fleet: detached ship" |
@@ -29,15 +29,15 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## Results
 
-| v1.3.14 | 1.4.0 | | Reached by |
+| v1.3.15 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | One line of JSON with its 19 fields, in their order | Same | Same | every one of the 118 in `check` |
 | Exit codes 0, 1, 2, 3, 4, 5, 10, 75 | Same | Same | `check`: 0, 1, 2, 3, 5, 10 and 75; 4 in "rollback that restores something else" |
 | 38 state names | Same | Same | `check` compares each logged state |
 | Reasons of a refusal, a stop or a crash | Same, but for the lines below | Same | `check`: by name of the reason |
 | `release-order-unknown` when two releases cannot be ordered: a failed `verify` holds | Same, and it is far rarer, because this version keeps the order in a file. A `rollback` of the release that is live still works | Better | `front`: "the clock went back between two releases" |
-| `previous-write-not-cleared`: a person has to remove a file | Only for a release that v1.3.8 to v1.3.14 began. Otherwise `STEP-still-running`, and the wait ends by itself | Better | `kill`: with v1.3.14 first |
-| That refusal is saved in the release: a `rollback` of a live release leaves it `rollbackFailed`, and no other release may start | It comes before anything is saved. The release stays `live`, and exit is 10. A `ship` is refused before it rehearses, and leaves no release. A `verify` that finds the release unhealthy holds it, with what it found | Better | Tests "a refusal saves nothing", "a release whose rollback may not begin" |
+| `previous-write-not-cleared`: a person has to remove a file | Only for a release that v1.3.8 to v1.3.15 began. Otherwise `STEP-still-running`, and the wait ends by itself | Better | `kill`: with v1.3.15 first |
+| It comes before anything is saved: exit 10, and the release stays as it was. A `verify` whose rollback may not begin holds, exit 3, with what it found | Same | Same | Tests "a refusal saves nothing", "a release whose rollback may not begin" |
 | `required-tools-missing`: `timeout` or `sha256sum` is not there | Never: neither is needed | Better | `front`: "what only this version has", with an empty path |
 | `node-24-required` | Only for a pin before 1.4.0 | Better | tests "without Node 24 or a writable cache", "Node is new enough" |
 | None | `release-record-inconsistent`, `unsupported-platform` | Better | `front`: "what only this version has"; `unsupported-platform` by hand on such a machine |
@@ -48,7 +48,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## What goes to stderr
 
-| v1.3.14 | 1.4.0 | | Reached by |
+| v1.3.15 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `RELEASE_RECORD_JSON=` for each save on GitHub | Same | Same | `check`: compares each logged record |
 | What a step writes, without listed values | Same | Same | `check`: "a credential in every output" |
@@ -61,7 +61,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 | A credential of which a stopped step had written all but the end is readable | Hidden from 8 characters on | Better | Test "a value that a stopped step had begun to write" |
 | A setting in `deploy.json` that does not exist is ignored in silence | Ignored, and named on stderr. It is not refused, because a project that has one today must still release | Better | Test "a setting that nobody reads is named" |
 | A listed private key, or one in a listed key file: each whole line of it is hidden. Broken into other lines, in part, or in Base64, it stays readable | Any 16 letters in a row of it are hidden, also in Base64, and each whole line | Better | `front`: "a private key in every layout", with the key listed and with its file listed |
-| Every text in a listed JSON document is hidden wherever it stands alone, so a project's name or an account's e-mail is lost from the evidence | All of that is hidden as well, but for an identifier under 8 harmless names, such as `project_id`, and an ordinary word or an open address under 11 others, such as `region` | Better | `front`: "a listed document with odd names, against what v1.3.14 hides of it" |
+| Every text in a listed JSON document is hidden wherever it stands alone, so a project's name or an account's e-mail is lost from the evidence | All of that is hidden as well, but for an identifier under 8 harmless names, such as `project_id`, and an ordinary word or an open address under 11 others, such as `region` | Better | `front`: "a listed document with odd names, against what v1.3.15 hides of it" |
 | Every hidden name or ID reads `[redacted]`, so two services or two deployments with listed IDs look like one | Which variable it was, and where in it: `[redacted] SETTINGS.API_KEY`. It is the same after a restart, elsewhere, and with other secrets | Better | `front`: "a release knows its own version after a restart, elsewhere, and with other secrets" |
 | The secret alone is readable if it is a part of the listed value: a line `TOKEN=...` in a settings file, a password in an address, a document with a comma too many, a name | Hidden | Better | `front`: "a secret alone, listed in settings, an address or a damaged document" |
 | A listed value that is a name of the protocol, such as `location`, or a commit, breaks the answer: the release crashes, or cannot go back | No listed value changes the form of an answer | Better | `front`: "listed values that are pieces of an answer" |
@@ -72,19 +72,19 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## `deploy.json`
 
-| v1.3.14 | 1.4.0 | | Reached by |
+| v1.3.15 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `project`, `environment`, `release`, `environments` | Same | Same | `check`: "named environments", "deploy.json: ..." |
 | `machine`, `route`, `runs_in`, `verify_minutes`, `rehearsal_max_age_seconds`, `notify`, `detach`, `step_timeout_seconds`, `step_wait_seconds`, `write_settle_ms`, `write_attempt_limit`, `retry_delay_ms`, `pass_env`, `pass_env_prefixes`, `steps` | Same names, limits and defaults. A number may be written `20`, `20.0` or `2e1`, and up to 9007199254740991 where it has no limit of its own | Same | `check`: "deploy.json: ..."; tests "each number is taken", "a whole number may be written" |
 
 ## Steps and hooks
 
-| v1.3.14 | 1.4.0 | | Reached by |
+| v1.3.15 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `read`, `check`, `do`; one JSON object in, one out, also over several lines if a credential is listed; 64 KiB; exits 0, 10, 75 and others | Same, and over several lines in any case | Same | `check`: "two lines", "too much output", and four endings of every step; `front`: "what only this version has" |
 | JSON nested as deep as fits in 64 KiB | At most 100 levels; a deeper answer counts as malformed, and stderr says so. A record holds the answer a few levels down and is read to 128 | Poorer, on purpose: every level is a call on the stack, and a limit that is known is safer than one that depends on the machine. Nothing that a provider answers comes near it | Test "what is no line with an object" |
 | A check that `verify` names twice: the last one counts, so `failed` and then `ok` goes live | Neither counts. It is no answer: the release ends as crashed with exit 5 and does not roll back, because a contradiction is no measured failure | Different on purpose | `front`: "a check that is named twice counts for nothing" |
-| `step_wait_seconds` limits a whole phase | Same. It covers the last look at the plan and at what is live as well, which v1.3.14 does not take right before a write | Same | Test "a writing phase ends when its time is up" |
+| `step_wait_seconds` limits a whole phase | Same. It covers the last look at the plan and at what is live as well, which v1.3.15 does not take right before a write | Same | Test "a writing phase ends when its time is up" |
 | A step that does not read its input can hold the command past its time limit | It is inside the time limit like everything else (test "the time limit counts from the start") | Better | `front`: "what only this version has" |
 | The variables a step sees | Same, and `do` sees `ESTATE_RELEASE_CALL` instead of `ESTATE_RELEASE_OWNER` and `LC_CTYPE` | Same | `check`: "ship, status and verify", "fleet: ship, then checks after live" |
 | Files that the caller had open do not reach a step | Same | Same | `kill`: each step says what it was given |
@@ -93,7 +93,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## Environment
 
-| v1.3.14 | 1.4.0 | | Reached by |
+| v1.3.15 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `RELEASE_JOURNAL_DIR`, `RELEASE_MACHINE_REF`, `GITHUB_ACTIONS` | Same | Same | `check`: all; "a bad environment is refused"; `trial check --pin v1` |
 | `ESTATE_RELEASE_GH_TOKEN`, `GH_TOKEN` for `gh` | Same | Same | `front`: "the action goes on"; the job `candidate-fetch` |
@@ -102,17 +102,17 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## Files
 
-| v1.3.14 | 1.4.0 | | Reached by |
+| v1.3.15 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `ID.json`, private, replaced whole, numbered | Same, with a few more optional fields | Same | `check`: compares every final record and its rights |
 | `ID.run.log`, `ID.verify.log` | Same | Same | `check`: "fleet: detached ship" |
 | `.ID.writing` while a write may run | Hidden files for each call, which nobody has to remove | Better | `kill`: all 65, which leave no hidden file behind |
-| `writeSeq` in the record | Same, and `writers-….json` with the order of a route | Better | `front`: "the clock went back"; `kill`: with v1.3.14 second |
+| `writeSeq` in the record | Same, and `writers-….json` with the order of a route | Better | `front`: "the clock went back"; `kill`: with v1.3.15 second |
 | `~/.cache/estate-release/TAG/` with a checked copy | Same place, and it is checked against its hash each time | Same | the job `candidate-fetch`, with a changed copy |
 
 ## On a machine
 
-| v1.3.14 | 1.4.0 | | Reached by |
+| v1.3.15 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | Needs Node 24, Bash, `timeout`, `sha256sum`, `git`, `gh` | `gh` for the first run of a version. `git` only for repositories that `pkg/git` cannot read | Better | `front`: "what only this version has", with an empty path; test "what is checked out" |
 | Linux | Linux on x86-64 and arm64, macOS on Apple silicon | Better | `trial prove` on each. Linux arm64 and macOS: see [Not shown](DESIGN.md#not-shown) |
@@ -121,7 +121,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## The GitHub action
 
-| v1.3.14 | 1.4.0 | | Reached by |
+| v1.3.15 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | Its nine inputs | Same | Same | the jobs `action-ship`, `action-continue` |
 | Outputs `json`, `exit-code` | Same | Same | `front`: "the action goes on" |
@@ -134,7 +134,7 @@ well. One line is left, with its reason: how deep JSON may be nested.
 
 ## For maintainers
 
-| v1.3.14 | 1.4.0 | | Reached by |
+| v1.3.15 | 1.4.0 | | Reached by |
 |---|---|---|---|
 | `node scripts/publish.ts SHA [--wait SECONDS]`, exits 0, 1, 75 | `trial publish SHA [--wait SECONDS]`, the same exits | Same | `front`: "a commit is published with real git" |
 | What is published is downloaded for the check into a new folder for each run | Same, so two runs at the same moment do not check each other's files | Same | `front`: "a commit is published with real git" |

@@ -77,13 +77,14 @@ the release ID from the ship step's `json` output. See
 | `release status [ID \| --route ROUTE] [--wait SECONDS]` | Reads a saved release. Without an argument it reads the latest record for the configured route. |
 | `release resume ID [--detach]` | Continues from the saved checkpoint. A writing step starts with `check` again. If the checkpoint is `prepared`, it refreshes the plan and rollback point. |
 | `release supersede ID` | Frees the route from a failed write that a newer release has overtaken. Only a conclusive failure at `migrating`, `uploading`, `promoting` or `rollingBack` that is the latest writer qualifies, and only when every service `read_live` reports now serves a strict descendant of the failed commit (`git merge-base --is-ancestor`, run in the checkout). After a rollback that has ended and left something live, what is live may be anything, as long as the checkout is on a commit that descends from the failed one: so a mended release can go over it. A write still running, crashed, held, temporary or with an uncertain dispatch is refused, so it keeps blocking `ship`. The record, its dispatch files and logs are kept; it gains `context.supersededBy`, and `resume`, `rollback` and `verify` on it are refused as `release-superseded`. Status on it reports reason `superseded`, `retrySafe: false` and next `release ship`. The checkout may be on any commit. It never writes to the provider. |
-| `release rollback [ID] [--detach] [--take-away DEPLOYMENT]` | Restores the rollback point for the most recently started deployment. It first reads what is live. If it would take away what somebody else deployed, it changes nothing, stops with `live-version-changed-elsewhere` and says what is live; name that deployment with `--take-away` to replace it. The release is held then, or `rollbackFailed` if it never got to live and something of it still is. It reports success only once `read_live` shows that the old version is back: see [Going back](#what-counts-as-back). |
-| `release verify ID` | Runs post-deploy checks. `verified` says how those went, and not whose version is live by now. Measured failure triggers rollback while this release still owns the route. An unknown result holds the release. A version that somebody else made live is left alone in the same way. |
+| `release rollback [ID] [--detach] [--take-away DEPLOYMENT]` | Restores the rollback point for the most recently started deployment. It first reads what is live. If it would take away what somebody else deployed, it changes nothing and is refused with `live-version-changed-elsewhere`, exit 10. The saved release stays as it was. The answer says what is live; name that deployment with `--take-away` to replace it. Only a release that was interrupted, and of which nothing is live, is held instead, exit 3, so that it does not hold up the next one. It reports success only once `read_live` shows that the old version is back: see [Going back](#what-counts-as-back). |
+| `release verify ID` | Runs post-deploy checks. `verified` says how those went, and not whose version is live by now. Measured failure triggers rollback while this release still owns the route. An unknown result holds the release. If that rollback may not begin, because a version of somebody else is live or an earlier write has not cleared, the release is held with what the checks found, exit 3, and blocks no later release. |
 
 Every command accepts `--env NAME`. When a rollback hits its wait deadline or
 exhausts temporary retries, the command running it exits 75 and saves
-`rollbackFailed`. A named failure, refusal, or readback mismatch during
-rollback saves `rollbackFailed` and the command exits 4. This applies to
+`rollbackFailed`. A named failure, a refusal by the step, or a readback
+mismatch during rollback saves `rollbackFailed` and the command exits 4. A
+refusal that comes before anything is saved exits 10. This applies to
 `rollback`, a resumed rollback, and `verify` when verification triggers rollback.
 Both `release rollback ID` and `release resume ID` continue the rollback
 from a fresh `check` with the saved write evidence, and look at what is live
@@ -491,7 +492,7 @@ that is resumed or rolled back still knows its own version. Two cases remain, an
 
 - **That very value is changed, moved to another place, or no longer listed while a release is on its way.** Then nobody can
   tell whether the version is its own. The release does not go live, writes nothing again and says what to run. List the
-  value as before, and `resume` goes on. The same holds for a release that v1.3.14 or earlier began with such an ID.
+  value as before, and `resume` goes on. The same holds for a release that v1.3.15 or earlier began with such an ID.
 - **Another ID takes its place in the same variable.** The two read the same, and only the commit tells them apart. So do
   not list deployment IDs as credentials.
 
@@ -624,6 +625,49 @@ A runner that dies before its artifact is uploaded takes the journal with it.
 The log keeps every saved record, but a new `ship` then has only `check` to
 tell it what the lost one did.
 
+## Move from v1.1.0 or v1.3.4 to 1.4.0
+
+Finish or roll back what is under way first, then change the number. `deploy.json`, the step protocol, the commands, the
+exit codes and the fields of the result are the same, and no setting that those versions take is refused.
+
+**On a machine, with the copied launcher**
+
+| | From v1.1.0 | From v1.3.4 |
+| --- | --- | --- |
+| Set `machine` to `v1.4.0`, and keep the launcher | Works. Each result says `"launcher": "outdated"`, and stderr says where the new one is, because this launcher runs its cache unchecked: replace it | Works, and says nothing |
+| Fetch the launcher at the new number, `contents/launcher/release?ref=v1.4.0` | **Not found. There is no shell launcher from 1.4.0 on.** An install script that does this has to change: leave its `ref` where it is, or [install the program](#on-a-machine) | The same |
+| What the machine needs | With the old launcher the same as before: Node.js 24, `gh` signed in, `timeout`, `sha256sum`. With the program itself only `git`, and `gh` to check what it fetches | The same |
+| Platforms | Linux on x86-64 and arm64, and macOS on Apple silicon. An Intel Mac is refused with `unsupported-platform` | The same |
+| First run | Fetches about 7 MB, where it was 1.3 MB. The old launcher allows 20 seconds for that, then 40 more through `gh` | The same |
+| `supersede ID` with several `environments` | The old launcher asks for `--env NAME`. The program itself finds it in the record | The same |
+
+**In a workflow, with `Automancer-Ltd/estate-release@v1.1.0`**
+
+| | What changes at `@v1.4.0` |
+| --- | --- |
+| Inputs, outputs, exit codes | Nothing |
+| The artifact | It is named `release-record-ID-...`, one for each run of a command, and no longer `release-record`. A step of your own that downloads it by name has to change. The action finds both |
+| Permissions | `record-run-id` needs `actions: read` in a private repository also for a handoff within one run. That used to work without |
+| The runner | Needs no Node.js. Linux arm64 and Apple silicon work as well |
+
+**What becomes of old records:** they stay where they are and are read as they are. A release that went live with v1.1.0 or v1.3.4 can
+be verified and rolled back. One that was stopped half-way can be finished too, but a release belongs to its commit, and the new
+number is another commit. So check out the old one: `RELEASE_MACHINE_REF=v1.4.0 release resume ID`, or plain `release resume ID`
+to finish it with the old version. Until then `ship` is refused with `resume-interrupted-release`, as before.
+
+**What behaves differently, from both:**
+
+| | Now |
+| --- | --- |
+| `rollback` while somebody else's version is live | Refused with `live-version-changed-elsewhere`, exit 10, and nothing is saved. It used to take that version away. A failed `verify` holds, exit 3 |
+| `rolledBack` | Only once `read_live` shows it. A `rollback` step that says done too early now ends as `rollbackFailed`, exit 4 or 75: see [What counts as back](#what-counts-as-back) |
+| A step's file changes between its rehearsal and the write | Refused as `step-changed`, exit 10. `next` is `release resume ID`, which rehearses it |
+| After a kill, `resume`, `rollback` and the next `ship` | Wait until the write that broke off can no longer land, up to its time limit and `write_settle_ms`. They can exit 75 with `STEP-still-running` |
+| Steps | `do` sees one more variable, `ESTATE_RELEASE_CALL`. What a failed `do` left running is ended |
+| Credentials in what a step writes | From v1.1.0: the value of each variable in `pass_env` and `pass_env_prefixes` becomes `[redacted]`, also in the evidence that later steps read. So a step has to read a credential from the environment. From v1.3.4: the same in more forms, and whatever follows `Authorization:`: see [What is hidden](#what-is-hidden-and-what-is-not) |
+| The notify hook | From v1.1.0: it also gets `command` and `origin`, and `resume` begins with `cd` to the checkout. From v1.3.4: nothing |
+| New | `supersede` (from v1.1.0), `rollback --take-away`, `--help`, `--version` |
+
 ## Go back to an earlier version
 
 Set `machine` to the earlier tag, or `uses:` in a workflow. Versions within major version 1 read each other's records, so
@@ -662,7 +706,7 @@ The program is written in [Blood](https://blood-lang.org) and pinned to one comp
   spelling (it needs `jq`), damaged journals, an approval that is withdrawn or a record that is saved by somebody else in
   the middle of a release, a journal restored through `curl`, and publishing with real `git`.
 - `dist/trial beside "$PWD/dist/release"` plays 1,392 rollbacks with several services, in which somebody else deploys at every
-  moment and uploads go unconfirmed. It compares each answer with what v1.3.14 gave ([beside.jsonl](contract/beside.jsonl)),
+  moment and uploads go unconfirmed. It compares each answer with what v1.3.15 gave ([beside.jsonl](contract/beside.jsonl)),
   and each difference needs its reason in [beside-why.json](contract/beside-why.json).
 - `dist/trial secrets` looks for credentials in every commit, with a pinned `gitleaks`. In a copy without history it fetches
   the published one, and it fails if there is nothing to scan.

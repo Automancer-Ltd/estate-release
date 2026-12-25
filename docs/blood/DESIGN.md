@@ -87,7 +87,8 @@ No rule here helps with:
 Step 2 is what keeps a killed upload from landing after a rollback. It covers `rollback`, `verify` rolling back, and a
 new `ship`. `supersede` writes nothing, but it frees the route, so it refuses while a call is not clear.
 
-**A refusal saves nothing.** Whatever can refuse is asked before the first save of a command (`Site.may_go_on`), so
+**A refusal saves nothing.** Whatever can refuse is asked before the first save of a command (`Site.may_go_on`, and
+`Site.may_go_back` for somebody else's version), so
 the journal is the same before and after, byte for byte, and the refused release stands in nobody's way. `Site.drive`,
 which saves every move, cannot refuse: its type has no refusal. What turns up only on the way, such as a time limit that
 passes meanwhile, is a stop. It is saved with its reason, and the next command reads it. Two notes may stay after a
@@ -143,14 +144,14 @@ A `read` or a `check` cannot become a write: `Steps.ask` takes a `Question`, whi
   `read_live` has to show it, by commit and by deployment (`Record.taken_back`, `Site.see_it_back`). Where two deployments
   read the same, or a third one of the same commit is live, stderr says what nobody can know. Until late in the making of this
   version the look before the write compared only the commit and could answer for the step. So a release that changed only
-  settings was "rolled back" without a write, while the version that had failed stayed live. v1.3.13 and v1.3.14 do this right. The
+  settings was "rolled back" without a write, while the version that had failed stayed live. v1.3.13 to v1.3.15 do this right. The
   comparison missed it because every scenario and every kill made a new commit for each release; three scenarios and 16 kills
   now release the same commit again, and every kill compares the end with what the provider serves.
 - **Neither the scenarios nor the kills saw five more faults of that kind,** because each had one service, nobody else who
   deployed in the middle, and an upload that was confirmed or never landed. `trial beside` plays what they lacked, in every
   mixture: six sets of services, somebody else deploying the commit from before, ours or a third one at five moments, uploads
   that are confirmed, named or silent, and providers that point back, deploy again or say done too early. Each answer is held against what
-  v1.3.14 says and what the made-up provider then serves. In 86 of the 1,392, what v1.3.14 says or does is contradicted by the provider, and here in
+  v1.3.15 says and what the made-up provider then serves. In 86 of the 1,392, what v1.3.15 says or does is contradicted by the provider, and here in
   none. Every difference has a written reason (`contract/beside-why.json`).
 - **There is always a way on.** A service that this release brought in and that is still live after the rollback is
   `rollbackFailed`, which blocks the route. `next` names two ways out, and a test walks both: mend it and `resume`, or ship a
@@ -386,7 +387,7 @@ These behave differently on purpose:
 - **Part-way through a release:** stop the command, then `RELEASE_MACHINE_REF=v1.3.8 release resume ID`. If a `do` is
   still running, the Node version answers `release-journal-busy` until it ends, because the keeper holds its lock too.
 - **Two exceptions.** If the keeper was killed as well, Node cannot see the orphan. Wait out the step's time limit first.
-  And v1.3.11 to v1.3.14 do not roll back a release that was killed during an upload which landed all the same: they take
+  And v1.3.11 to v1.3.15 do not roll back a release that was killed during an upload which landed all the same: they take
   it for somebody else's, and stop with `rollbackFailed`. Nothing is lost: run `resume` with them, or `rollback` with 1.4.0.
 
 The same moves work forwards. `trial kill` stops a release at every stage with one version and finishes it with the other,
@@ -407,9 +408,9 @@ in both directions.
 | W3: restoring | Every way that GitHub can fail to answer; journals that lag, contradict or hold another release; a cut at every disk operation | Nothing here is lost, and each failure is told apart |
 | P2, P3, P4: what changes while a release is stopped | A simulated ship, killed after each of its 22 saves. Then the hash, the approval, the schema, the live version, the system, a step's file or the hour changes, and it is resumed | 176 cases: before the first write it reads again, after it keeps its way back |
 | P1, P5: real processes | `trial kill`: release, keeper and step killed at every stage, hung, frozen or held back, or not told the truth; workers that let go of the lock; a new release on an old orphan; the Node version's lock while a step still runs | 81 of 81 |
-| Going back and forth | `trial kill` with v1.3.14, and before it v1.3.13, v1.3.12, v1.3.10 and v1.3.8, finishing what this began, and the other way round | 56 of 56, 52 of 52 |
+| Going back and forth | `trial kill` with v1.3.15, and before it v1.3.14, v1.3.13, v1.3.12, v1.3.10 and v1.3.8, finishing what this began, and the other way round | 56 of 56, 52 of 52 |
 | | The same with v1.3.5 | 40 of 40, 33 of 33 |
-| Only what this release did is undone | `trial beside`: 1,392 mixtures of several services, somebody else's deployments and unconfirmed uploads, beside v1.3.14 | 1,392 of 1,392, each difference with its reason |
+| Only what this release did is undone | `trial beside`: 1,392 mixtures of several services, somebody else's deployments and unconfirmed uploads, beside v1.3.15 | 1,392 of 1,392, each difference with its reason |
 | The contract | `trial check`: 118 scenarios, compared with what v1.3.5 answered | 118 of 118, two of them on purpose different |
 | P6 | Properties: no listed value survives in any form, split at any byte. 288 spellings of 8 values, written by Python, Node, jq, Perl and OpenSSL. Numbers that were rounded or have an exponent. Key files in other layouts, cut at every byte. Values of several lines, longer than what is held back, and across the cut in a very long line | None shown |
 | Each part is used | `trial front`: 36 trials, of which most break something from outside while the built program runs. See [below](#each-part-is-joined) | 36 of 36 |
@@ -589,7 +590,7 @@ had, a warning or a line that is missing makes the proof fail. Both commands end
 | `trial beside`, 1,392 mixtures | That a rollback undoes only its own release, and says what is so | | Yes | Yes, Linux x86-64: these are rules, and no matter of the system |
 | `trial front`, 36 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | | Yes | Yes |
 | `trial kill`, 81 kills | P1, P5 with real processes | | Yes | Yes |
-| Mixed with v1.3.14, 56 and 52 kills | Going back and forth | | `--old` | |
+| Mixed with v1.3.15, 56 and 52 kills | Going back and forth | | `--old` | |
 | 943 planted mistakes | That the proofs would notice | | `--mistakes` | |
 | `trial secrets` | Nothing private in a public repository | Yes | Yes | |
 | The action: ship, then verify and resume in another job from the uploaded journals | W2, W3 | | No, only GitHub can | Yes, Linux x86-64 |
