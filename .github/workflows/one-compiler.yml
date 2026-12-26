@@ -1,0 +1,26 @@
+name: Trial of the one compiler
+# Only for this branch, which is never merged: what a GitHub runner makes of it.
+on:
+  push:
+    branches: [one-compiler-runner]
+permissions:
+  contents: read
+concurrency:
+  group: one-compiler-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  runner:
+    runs-on: ${{ matrix.on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-24.04, ubuntu-22.04]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
+      - run: ls -d /usr/bin/clang-* /usr/bin/ld.lld* /usr/bin/wasm-ld* 2>/dev/null; ldd --version | head -1; ls -a ~/.blood/toolchains/*
+      - run: compiler/trial.sh
+      - run: compiler/build.sh --from dist/release --to "$RUNNER_TEMP/out" . HEAD~0 -- sh -c 'mkdir -p dist && blood build release.main --release --target x86_64-unknown-linux-musl -o dist/release'
