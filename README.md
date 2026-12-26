@@ -11,6 +11,9 @@ can no longer have any effect, says that nothing was started. So two things are 
 tell must answer pending, and a `do` should send the release ID to the provider as a request key when the provider takes
 one. [What it can and cannot know](docs/blood/DESIGN.md#what-can-be-promised) has the exact terms.
 
+**Built the same everywhere.** [compiler/](compiler/README.md) is a thing of its own beside the program: one compiler in one folder, and one
+script that builds a commit of a Blood project so that every machine gets the same bytes. A release can refuse any other than those that were proved.
+
 ## Use it in a project
 
 Add the [release block](#configure-a-project) to `deploy.json` and make each
