@@ -25,12 +25,12 @@ Each was seen with Blood 0.0.20 and clang 21.1.8.
 | The age of the machine's glibc | From 2.36 on Blood packs a native program's relocations more tightly. Such a program does not start on an older one | `BLOOD_NO_RELR=1` |
 | Your surroundings | `BLOOD_CPU`, `BLOOD_LTO`, `CFLAGS` and so on | The build gets none of them. `--cpu` sets the first on purpose |
 
-glibc is the oldest one with which Blood 0.0.20 links: it wants the thread functions in `libc` itself. A program made here runs on any Linux with 2.34 or later. Blood builds for `x86-64-v3` unless `--cpu` says otherwise. That setting is for native programs only: with `--cpu generic` a Worker did not build.
+glibc is the oldest one with which Blood 0.0.20 links: it wants the thread functions in `libc` itself. **A native program made here runs on any Linux with glibc 2.34 or later**: Ubuntu 22.04, Debian 12, Red Hat 9. **A static one asks for no C library at all.** Blood builds for `x86-64-v3` unless `--cpu` says otherwise. That setting is for native programs only: with `--cpu generic` a Worker did not build.
 
 ## Who linked it
 
 - **A native program says so itself**: `Linker: LLD 21.1.8 (https://github.com/conda-forge/…`. `build.sh` looks for exactly that.
-- **A Worker's file cannot say it**: Blood leaves no section that names a maker, stripped or not. So `bin/wasm-ld` in the folder is a small script. It calls the real one and writes down the sum of what came out, and `build.sh` refuses a `.wasm` whose sum is not on that list. That proves the linker, not each compiled piece. For those there are the sum of the folder, checked before every build, and the sum of the result.
+- **A Worker's file cannot say it**: Blood leaves no section that names a maker, stripped or not. So `bin/wasm-ld` in the folder is a small script. It calls the real one and writes down the sum of what came out, and `build.sh` refuses a `.wasm` whose sum is not on that list. That list belongs to one build: it is made anew in a folder that no other build knows, and a list that you name is not taken. So neither an earlier build nor one beside it can vouch for a file. The project's own build could write into it, for it has to be able to call the linker: this finds mistakes, and not somebody who means to deceive. It proves the linker, not each compiled piece. For those there are the sum of the folder, checked before every build, and the sum of the result.
 - A program that lies in the commit to the byte was made by nobody here, and is let through.
 
 ## What it does not do
@@ -39,6 +39,21 @@ glibc is the oldest one with which Blood 0.0.20 links: it wants the thread funct
 - It fetches Blood's packages anew for each build, by the sums in `package.lock`.
 - `clang` for a Mac or for arm64 is not here.
 - Whoever can write to the folder can change it. Every build checks its sum first, which takes about a second.
+
+## If your project takes it up
+
+- Its build is called through `compiler/build.sh --from … --to … CHECKOUT COMMIT -- YOUR COMMAND`, by the proof and by the release, and the release adds `--expect` with the sum that was proved.
+- **Its bytes change once**, because the compiler comes from another place. So it goes with the project's next version, and never into a commit that is already judged or proved.
+- Whatever your build sets for itself has to let the compiler through: `BLOOD_CC`, `WASM_LD` and `PATH` as it finds them.
+
+## Where the start files come from
+
+| Part | Package | SHA-256 |
+|---|---|---|
+| glibc 2.34: `crt1.o`, `crti.o`, `crtn.o`, `libc` and headers. conda-forge takes them out of Red Hat 9's own | conda-forge `noarch/sysroot_linux-64-2.34-h087de78_3` | `08c50c314b331730eeb8f87c39a45e5426a5463e078392ab283e2552d753443e` |
+| Linux headers 5.14 | conda-forge `noarch/kernel-headers_linux-64-5.14.0-he073ed8_3` | `c4d973dd80ab10028b3e4c58c1c6d8f437bfeaf6069dafb1130dabc550e9caf4` |
+| gcc 15.3.0: `crtbegin.o`, `crtend.o`, `libgcc.a`, for both kinds of program | conda-forge `noarch/libgcc-devel_linux-64-15.3.0-h8150cd1_10` | `2cc1f36fec8bca0a093a3fcfed437637e5fc873ddb91938ed679214407700bcb` |
+| musl 1.2.4: `crt1.o`, `crti.o`, `crtn.o`, `libc.a` | Ubuntu 24.04 `musl-dev_1.2.4-2_amd64.deb`, from its snapshot of 24 December 2026 | `4b451ecb6a0f8469883058cf22a807f3bd9cc16d115cc08b7efc35fe8eb44db2` |
 
 ## Change it
 
