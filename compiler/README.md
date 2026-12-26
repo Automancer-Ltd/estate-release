@@ -20,7 +20,7 @@ Each was seen with Blood 0.0.20 and clang 21.1.8.
 | The real folder of the compiler | Blood names what it compiles after it, links followed. The names decide the order of linking | One real folder everywhere. A link in its place is refused |
 | Who packed the compiler | The same version from two places makes different programs | Packages of conda-forge, each by its sum, and one sum over the finished folder |
 | Another linker on the machine | For a native program Blood looks for `ld.lld-23`, then `-22`, then `-21` in every folder of `PATH`, and only then for a plain `ld.lld`. There is no setting for it. It remembers the find in the home folder | The folder is first on `PATH` and has all these names |
-| Earlier builds | Blood divides a program as it did before, and remembers that in the project's `.blood` and in the home folder | A clean copy, and an empty home folder |
+| Earlier builds | Blood divides a program as it did before, and remembers that in the project's store, `.blood`: after another version of the same project the same commit gives another file. The home folder alone did not do it | A clean copy with an empty store, and an empty home folder |
 | The machine's C library | A native program holds start files of the machine's glibc and gcc, a static one those of its musl and gcc | glibc 2.34, musl 1.2.4 and gcc's part 15.3.0 are in the folder; two settings files beside clang name them |
 | The age of the machine's glibc | From 2.36 on Blood packs a native program's relocations more tightly. Such a program does not start on an older one | `BLOOD_NO_RELR=1` |
 | Your surroundings | `BLOOD_CPU`, `BLOOD_LTO`, `CFLAGS` and so on | The build gets none of them. `--cpu` sets the first on purpose |

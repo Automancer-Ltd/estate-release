@@ -35,8 +35,7 @@ blood=$HOME/.blood/toolchains/v$version; [ -x "$blood/blood" ] || die "Blood $ve
 wanted=$(sed -n "s/^$version  *//p" "$HERE/blood-sums.txt"); [ -n "$wanted" ] || die "blood-sums.txt has no sum for Blood $version"
 [ "$("$HERE/sum.sh" "$blood" --but .archive-sha256 --but .source-repo)" = "$wanted" ] || die "the Blood in $blood is not the one that was published"
 
-# Blood divides a program as it did in earlier builds, and remembers that in the project's .blood and in the home folder; in the home folder it also
-# remembers which linker it found. So neither may bring anything along. Asked once more right before the build, whatever was done above.
+# Blood divides a program as it did in earlier builds, and remembers that in the project's .blood; in the home folder it remembers which linker it found. So neither may bring anything along. Asked once more right before the build, whatever was done above.
 [ -z "$(ls -A "$home")" ] || die "the home folder for the build is not empty"
 [ -z "$(find "$copy" -name '.blood*' -print -quit)" ] || die "the copy holds a .blood: is one committed?"
 [ "$(cd "$copy" && find . -type f -o -type l | wc -l)" = "$(git -C "$checkout" archive --format=tar "$at" | tar -t | grep -vc '/$')" ] || die "the copy holds other files than the commit"
