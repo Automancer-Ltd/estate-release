@@ -1,0 +1,3 @@
+#!/bin/sh
+# Never merged: builds the static program of this commit, so that the gate has one sum to write down.
+exec compiler/build.sh --from dist/release --to dist/built . HEAD -- sh -c 'mkdir -p dist && blood build release.main --release --target x86_64-unknown-linux-musl -o dist/release'

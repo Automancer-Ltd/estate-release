@@ -1,1 +1,1 @@
-blood pkg fetch && mkdir -p dist && blood build trial.main --dev -o dist/trial && dist/trial quick
+./prove-one
