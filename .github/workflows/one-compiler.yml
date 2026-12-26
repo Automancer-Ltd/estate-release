@@ -22,5 +22,10 @@ jobs:
           persist-credentials: false
       - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
       - run: ls -d /usr/bin/clang-* /usr/bin/ld.lld* /usr/bin/wasm-ld* 2>/dev/null; ldd --version | head -1; ls -a ~/.blood/toolchains/*
-      - run: compiler/trial.sh
-      - run: compiler/build.sh --from dist/release --to "$RUNNER_TEMP/out" . HEAD~0 -- sh -c 'mkdir -p dist && blood build release.main --release --target x86_64-unknown-linux-musl -o dist/release'
+      - name: Which file differs, and is it the packed relocations
+        run: |
+          for n in "" 1; do
+            cp compiler/build.sh compiler/b.sh; [ -z "$n" ] || sed -i 's/"BLOOD_TOOLCHAIN_AUTO=0"/"BLOOD_TOOLCHAIN_AUTO=0" BLOOD_NO_RELR=1/' compiler/b.sh
+            rm -rf "$RUNNER_TEMP/p"; cp -r compiler/made-up "$RUNNER_TEMP/p"; git init -q "$RUNNER_TEMP/p"; git -C "$RUNNER_TEMP/p" add -A; git -C "$RUNNER_TEMP/p" -c user.name=t -c user.email=t@t.invalid commit -qm t
+            compiler/b.sh --from made --to "$RUNNER_TEMP/o$n" "$RUNNER_TEMP/p" HEAD -- ./build.sh 2>/dev/null; (cd "$RUNNER_TEMP/o$n"; sha256sum *; readelf -d tool | grep -i relr; readelf -V tool | grep -oE "GLIBC_[A-Z0-9._]+" | sort -uV | tail -2)
+          done
