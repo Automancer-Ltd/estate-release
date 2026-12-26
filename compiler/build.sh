@@ -42,7 +42,7 @@ wanted=$(sed -n "s/^$version  *//p" "$HERE/blood-sums.txt"); [ -n "$wanted" ] ||
 [ "$(cd "$copy" && find . -type f -o -type l | wc -l)" = "$(git -C "$checkout" archive --format=tar "$at" | tar -t | grep -vc '/$')" ] || die "the copy holds other files than the commit"
 
 linked=$work/linked; : > "$linked"
-clean=(env -i "PATH=$TOOLS/bin:$blood:$yours" "HOME=$home" "TMPDIR=$work/tmp" LANG=C.UTF-8 TZ=UTC "BLOOD_TOOLCHAIN_AUTO=0" "BLOOD_CC=$TOOLS/llvm/bin/clang-21" "BLOOD_RELEASE_CC=$TOOLS/llvm/bin/clang-21"
+clean=(env -i "PATH=$TOOLS/bin:$blood:$yours" "HOME=$home" "TMPDIR=$work/tmp" LANG=C.UTF-8 TZ=UTC "BLOOD_TOOLCHAIN_AUTO=0" "BLOOD_NO_RELR=1" "BLOOD_CC=$TOOLS/llvm/bin/clang-21" "BLOOD_RELEASE_CC=$TOOLS/llvm/bin/clang-21"
   "BLOOD_LLVM_BIN=$TOOLS/llvm/bin" "BLOOD_WASM_LD=$TOOLS/bin/wasm-ld" "WASM_LD=$TOOLS/bin/wasm-ld" "BLOOD_MUSL_SYSROOT=$TOOLS/musl" "COMPILER_LINKED=$linked")
 [ -z "$cpu" ] || clean+=("BLOOD_CPU=$cpu")
 for v in "${pass[@]}"; do [[ $v =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $v != BLOOD_* && $v != COMPILER_* ]] || die "$v cannot be passed on"; [ -z "${!v+x}" ] || clean+=("$v=${!v}"); done

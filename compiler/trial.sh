@@ -16,6 +16,7 @@ commit() { git -C "$1" add -Af . && git -C "$1" -c user.name=made-up -c user.ema
 cp -r "$HERE/made-up" "$w/project"; git init -q "$w/project"; commit "$w/project"
 go=("$HERE/build.sh" --from made); at=("$w/project" HEAD -- ./build.sh)
 one=$(built "${go[@]}" --to "$w/one" "${at[@]}"); [ -n "$one" ] || { wrong "it builds" "$w/err"; exit 1; }
+same "the sum is the one that every machine gives" "$one" "$(cat "$HERE/made-up.sum")"
 same "what is printed is the sum of the folder" "$("$HERE/sum.sh" "$w/one")" "$one"
 same "the native program runs" "$("$w/one/tool" b a b 2>&1)" "2: a, b"
 same "the static one too" "$("$w/one/tool-static" b a b 2>&1)" "2: a, b"

@@ -22,9 +22,10 @@ Each was seen with Blood 0.0.20 and clang 21.1.8.
 | Another linker on the machine | For a native program Blood looks for `ld.lld-23`, then `-22`, then `-21` in every folder of `PATH`, and only then for a plain `ld.lld`. There is no setting for it. It remembers the find in the home folder | The folder is first on `PATH` and has all these names |
 | Earlier builds | Blood divides a program as it did before, and remembers that in the project's `.blood` and in the home folder | A clean copy, and an empty home folder |
 | The machine's C library | A native program holds start files of the machine's glibc and gcc, a static one those of its musl and gcc | glibc 2.34, musl 1.2.4 and gcc's part 15.3.0 are in the folder; two settings files beside clang name them |
+| The age of the machine's glibc | From 2.36 on Blood packs a native program's relocations more tightly. Such a program does not start on an older one | `BLOOD_NO_RELR=1` |
 | Your surroundings | `BLOOD_CPU`, `BLOOD_LTO`, `CFLAGS` and so on | The build gets none of them. `--cpu` sets the first on purpose |
 
-glibc is the oldest one with which Blood 0.0.20 links: it wants the thread functions in `libc` itself. A program made here runs on any Linux with 2.34 or later. Blood builds for `x86-64-v3` unless `--cpu` says otherwise. That setting is for native programs only: with it a Worker does not build, or builds into something else.
+glibc is the oldest one with which Blood 0.0.20 links: it wants the thread functions in `libc` itself. A program made here runs on any Linux with 2.34 or later. Blood builds for `x86-64-v3` unless `--cpu` says otherwise. That setting is for native programs only: with `--cpu generic` a Worker did not build.
 
 ## Who linked it
 
@@ -41,6 +42,6 @@ glibc is the oldest one with which Blood 0.0.20 links: it wants the thread funct
 
 ## Change it
 
-Try it all with `compiler/trial.sh`: a made-up project, and the mistakes that have to be caught. For another part or version change the line in `get.sh`, run it with a folder of your own, and take the sum that it names; then give the folder another name, for a whole one is never written over. A new version of Blood needs a line in `blood-sums.txt`: `compiler/sum.sh` over the unpacked archive that its release publishes.
+Try it all with `compiler/trial.sh`: a made-up project whose sum is in `made-up.sum`, and the mistakes that have to be caught. For another part or version change the line in `get.sh`, run it with a folder of your own, and take the sum that it names; then give the folder another name, for a whole one is never written over. A new version of Blood needs a line in `blood-sums.txt`: `compiler/sum.sh` over the unpacked archive that its release publishes.
 
 Where the parts come from, and their licences: clang, lld and LLVM (Apache 2.0 with the LLVM exception), glibc (LGPL 2.1), gcc's runtime (GPL 3 with the runtime exception), musl (MIT), and zlib, zstd, liblzma, libiconv and libxml2 under their own. Nothing of them is in this repository.
