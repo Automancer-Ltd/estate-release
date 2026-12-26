@@ -1,0 +1,5 @@
+/// A made-up project for the trial of ../build.sh: one program for a Worker and one native, with nothing of anybody's in it.
+Workspace {
+    toolchain: "0.0.20"
+    members: ["page", "tool"]
+}
