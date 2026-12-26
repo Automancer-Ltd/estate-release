@@ -1,0 +1,9 @@
+namespace page
+
+/// What a host asks for: how many words are in what it wrote at `at`.
+@export("words")
+pub fn words(text: [u8]) -> u32 {
+    let n: u32 = 0
+    for w in std.text.from_utf8_lossy(text).split(" ") { if w.trim() != "" { n += 1 } }
+    n
+}

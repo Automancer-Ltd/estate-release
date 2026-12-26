@@ -1,0 +1,11 @@
+namespace tool
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let all: Vec<str> = []
+        for a in std.os.args() { if !all.contains(a) { all.push(a.clone()) } }
+        all.sort()
+        std.sys.Stdio.eprintln("${all.len()}: ${std.text.join(all, ", ")}")
+    }
+    0
+}

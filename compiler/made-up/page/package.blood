@@ -1,0 +1,1 @@
+Package { name: "page", version: "0.1.0", entry: "page", ffi: Ffi { symbols: ["words"] } }
