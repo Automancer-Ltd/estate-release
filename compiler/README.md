@@ -40,6 +40,11 @@ glibc is the oldest one with which Blood 0.0.20 links: it wants the thread funct
 - `clang` for a Mac or for arm64 is not here.
 - Whoever can write to the folder can change it. Every build checks its sum first, which takes about a second.
 
+## What is not shown
+
+- **A large native program on a GitHub runner.** Small ones came out the same there, and so did one whole product with a Worker. A large native program and a very large Worker were compared on four machines, none of them a GitHub runner.
+- Another version of Blood than 0.0.20. `build.sh` refuses one that has no line in `blood-sums.txt`.
+
 ## If your project takes it up
 
 - Its build is called through `compiler/build.sh --from … --to … CHECKOUT COMMIT -- YOUR COMMAND`, by the proof and by the release, and the release adds `--expect` with the sum that was proved.
