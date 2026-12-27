@@ -134,9 +134,10 @@ pub fn Github.State.gh(mut s: Github.State, args: Vec<str>) -> Option<str> {
             if s.tried != "missing" { all.push("{\"databaseId\":1,\"displayTitle\":\"candidate ${s.candidate}\",\"status\":\"${if s.tried == "running" { "in_progress" } else { "completed" }}\",\"conclusion\":\"${if s.tried == "running" { "" } else { s.tried.clone() }}\"}") }
             .Some("[${std.text.join(all, ",")}]")
         },
-        "run view" => if args.contains("2") {
+        "run view" => if args.contains("2") && after(args, "--json") == "jobs" {
             let drive = if s.driven == "missing" { "" } else { "{\"name\":\"action-continue\",\"status\":\"${if s.driven == "running" { "in_progress" } else { "completed" }}\",\"conclusion\":\"${s.driven}\"}" }
-            .Some("{\"databaseId\":2,\"status\":\"completed\",\"conclusion\":\"\",\"displayTitle\":\"\",\"jobs\":[${drive}]}")
+            // A real answer also carries fields the reader does not know. They must not make it unreadable.
+            .Some("{\"databaseId\":2,\"jobs\":[${drive}]}")
         } else { .None },
         "workflow run" => {
             let all: Vec<(str, str)> = [("published v1 ${args[args.len() - 3][9..49].clone()}", s.verdict.clone())]
