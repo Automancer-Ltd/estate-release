@@ -586,10 +586,10 @@ had, a warning or a line that is missing makes the proof fail. Both commands end
 | Tests on the simulated world, disk and clock | P1 to P8 around the rules: saving, locks, who may write, records, credentials, pins | Yes | Yes | Yes |
 | Models of the writes and of the journey | P1, P2, P4, P5 and an end by name, in any order of events | Yes | Yes | Yes |
 | Publishing, cut off at every one of its calls to `git` and `gh` | A tag only on a tried commit; no push twice; a rollback stays | Yes | Yes | Yes |
-| `trial check`, 118 scenarios | The contract: every answer projects rely on | One of them | Yes | Yes |
-| `trial beside`, 1,392 mixtures | That a rollback undoes only its own release, and says what is so | | Yes | Yes, Linux x86-64: these are rules, and no matter of the system |
-| `trial front`, 36 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | | Yes | Yes |
-| `trial kill`, 81 kills | P1, P5 with real processes | | Yes | Yes |
+| `trial check`, 118 scenarios | The contract: every answer projects rely on | One of them | Yes | The candidate, not the tag: the tag builds and signs, and the candidate already played them for these files |
+| `trial beside`, 1,392 mixtures | That a rollback undoes only its own release, and says what is so | | Yes | The candidate, on Linux x86-64: these are rules, and no matter of the system |
+| `trial front`, 36 trials | That the built program uses each of its parts: credentials, permission, order, restoring, publishing | | Yes | The candidate, not the tag |
+| `trial kill`, 81 kills | P1, P5 with real processes | | Yes | The candidate, not the tag |
 | Mixed with v1.3.15, 56 and 52 kills | Going back and forth | | `--old` | |
 | 943 planted mistakes | That the proofs would notice | | `--mistakes` | |
 | `trial secrets` | Nothing private in a public repository | Yes | Yes | |
@@ -603,13 +603,15 @@ action in a job on GitHub; this is the one thing that moved to the candidate. Su
 
 - `trial publish` tags a commit only if a candidate run on `main` has passed for exactly the same files. It asks GitHub for that
   run, and does not believe a status.
-- The tag starts `release.yml`, which builds on all three platforms again and signs what that very run has built. The
-  same checks, every scenario, mixture, front trial and kill, and the action across two jobs, run beside that build
-  rather than before it: the candidate already passed them for these files, and waiting for them again is what used to
-  hold a release past ten minutes. This is the one workflow that starts without a person, because a tag is a person's
-  decision already, and a build that is signed must come from the tag.
+- The tag starts `release.yml`, which builds on all three platforms again and signs what that very run has built. It
+  does not play the trials again. On the release of 1.4.2 those trials were most of the five minutes the tag took, and
+  the release went live 755 seconds after the merge. The candidate has already played every scenario, mixture, front
+  trial and kill for these files, on every platform. What the tag still drives, beside the build, is the action across
+  two jobs: only GitHub can, and a candidate cannot stand in for the programs this tag signs. This is the one workflow
+  that starts without a person, because a tag is a person's decision already, and a build that is signed must come from
+  the tag.
 - `trial publish` then moves `v1` only to a release that holds all three programs, and only once the tag's own drive of
-  every platform has passed. Tests keep the workflows that way.
+  the action has passed. Tests keep the workflows that way.
 
 A person runs `gh workflow run ci.yml` for the rest. All of it only reads and holds no secret:
 

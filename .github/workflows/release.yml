@@ -18,9 +18,10 @@ jobs:
       actions: read
     with:
       ref: ${{ github.sha }}
-      # The drive runs beside the build. `trial publish` waits for both before it moves `v1`, so a
-      # tag is not held up by checks the candidate already passed for these files.
-      drive: beside
+      # The action runs beside the build, and the trials stay with the candidate: it already passed
+      # them for these files. `trial publish` still waits for this build and that action before it
+      # moves `v1`. What is signed is what this build made.
+      drive: sign
 
   # Runs none of the built programs except the packer, which it builds itself. It waits for the
   # build, not for the drive: the programs it signs are the ones the build made.
