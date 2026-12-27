@@ -34,8 +34,8 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       ref: ${{ inputs.candidate }}
-      # A candidate builds and drives every platform. A tag passes `sign` instead, so it does not
-      # play these trials again. The publishing job of a tag is the only one that must not wait.
+      # A candidate builds, plays the trials and drives the action. A tag passes `sign` instead, so
+      # it only builds and signs. `trial publish` waits for this drive before it moves `v1`.
 
   # What a machine does first: ask GitHub for the tags, fetch what `v1` stands for, and have it
   # checked. A failure says why on stderr. It has a job of its own, so that it hides nothing else.
