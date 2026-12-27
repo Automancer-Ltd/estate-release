@@ -203,8 +203,10 @@ test "nothing is published that was not built and driven on every platform" {
         assert release.contains("  publish:\n    needs: build\n    runs-on:") && !release.contains("needs: [build, ")
         let build = std.sys.Fs.read_text(".github/workflows/build.yml")?
         assert build.contains("        platform: [linux-x64, linux-arm64, darwin-arm64]\n") && build.contains("  action-continue:\n    needs: action-ship\n")
-        // A candidate drives what it built. A tag drives beside the build, and never drops the drive.
-        assert build.contains("fromJSON('[\"build\"]')") && build.contains("inputs.drive == 'beside'") && build.contains("needs.action-ship.result == 'success'")
+        // `needs` cannot read `inputs`, so the drive never waits for the build, for a candidate or a
+        // tag. It builds the program it drives itself. The publishing job is what must not wait.
+        assert build.contains("  action-ship:\n    runs-on:") && !build.contains("  action-ship:\n    needs: build\n")
+        assert build.contains("blood build release.main --release --target") && !build.contains("needs: $")
         for what in ["blood check && blood lint && blood test\n", "dist/trial check \"", "dist/trial front \"", "dist/trial kill \""] {
             assert build.contains("      - run: $what")
         }

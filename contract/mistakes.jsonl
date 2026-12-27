@@ -877,6 +877,7 @@
 {"name": "title is no commit", "file": "trial/publish.blood", "was": "    if other.len() != 40 || !std.enc.is_lower_hex(other) { return false }\n", "now": ""}
 {"name": "starts by itself", "file": ".github/workflows/ci.yml", "was": "on:\n  workflow_dispatch:", "now": "on:\n  pull_request:\n  workflow_dispatch:"}
 {"name": "release without the action", "file": ".github/workflows/build.yml", "was": "    needs: action-ship\n", "now": "    needs: build\n"}
+{"name": "the drive waits for the build", "file": ".github/workflows/build.yml", "was": "  action-ship:\n    runs-on: ubuntu-latest\n", "now": "  action-ship:\n    needs: build\n    runs-on: ubuntu-latest\n"}
 {"name": "platform step skipped", "file": ".github/workflows/build.yml", "was": "      - run: dist/trial kill ", "now": "      - if: false\n        run: dist/trial kill "}
 {"name": "scan of nothing passes", "file": "trial/secrets.blood", "was": "scanned.0 && commits_in(scanned.1) > 0", "now": "scanned.0"}
 {"name": "crlf-key", "file": "release/key.blood", "was": " || bytes[i] == '\\r'", "now": ""}
@@ -942,6 +943,5 @@
 {"name": "supersede: live need not descend", "file": "release/session.blood", "was": "if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {", "now": "if false {"}
 {"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}
 {"name": "drive dropped on a tag", "file": ".github/workflows/release.yml", "was": "      drive: beside\n", "now": "      drive: never\n"}
-{"name": "drive waits for the build again", "file": ".github/workflows/build.yml", "was": "    needs: ${{ inputs.drive == 'beside' && fromJSON('[]') || fromJSON('[\"build\"]') }}\n", "now": "    needs: build\n"}
-{"name": "a failed drive is hidden", "file": ".github/workflows/build.yml", "was": "!cancelled() && needs.action-ship.result == 'success'", "now": "always()"}
+{"name": "the drive uses a program that is not built yet", "file": ".github/workflows/build.yml", "was": "      # The build may still be going, and this job does not wait for it. It builds its own program,\n      # the same way, and drives that. The signed files still come from the build.\n      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev\n", "now": ""}
 {"name": "v1 moves before the drive", "file": "trial/publish.blood", "was": "let seen: RunSeen = p.ask([\"run\", \"view\", \"${run.id}\", \"--json\", \"databaseId,jobs\"])?", "now": "let seen = run"}

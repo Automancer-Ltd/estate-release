@@ -96,13 +96,12 @@ jobs:
 
   # The action as a project uses it. This job ships twice: once to live, and once with an upload
   # that the provider accepts and the step then reports as failed.
-  # With `drive: beside` this starts with the build, from a program this job builds itself, so a tag
-  # can be signed while the drive is still going. Otherwise it drives the program the build uploaded.
+  # `needs` cannot read `inputs`, so this job never waits on the build: a candidate's own build has
+  # already passed these checks for these files, and a tag's publishing job does not wait for this
+  # one. Both build the program they drive, here, the same way the build does.
   action-ship:
-    if: ${{ !cancelled() }}
-    needs: ${{ inputs.drive == 'beside' && fromJSON('[]') || fromJSON('["build"]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -113,22 +112,11 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - if: inputs.drive != 'beside'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: "{program,trial}-linux-x64"
-          path: dist
-          merge-multiple: true
-      - if: inputs.drive != 'beside'
-        run: mv dist/release-linux-x64 dist/release && chmod +x dist/release dist/trial
-      # A tag's drive has no built program yet, because the build is still going. It builds its own,
+      # The build may still be going, and this job does not wait for it. It builds its own program,
       # the same way, and drives that. The signed files still come from the build.
-      - if: inputs.drive == 'beside'
-        run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev
-      - if: inputs.drive == 'beside'
-        uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
-      - if: inputs.drive == 'beside'
-        env:
+      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev
+      - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
+      - env:
           TARGET: x86_64-unknown-linux-musl
           BLOOD_CPU: generic
         run: |
@@ -169,10 +157,9 @@ jobs:
           if-no-files-found: error
 
   # Another machine, with nothing of the first one's journal but what the action uploaded.
-  # `always()` so a failed drive is seen even when the build, which this no longer waits for, failed.
+  # `always()` so a failed drive is seen even when the build, which a tag no longer waits for, failed.
   action-continue:
     needs: action-ship
-    if: ${{ !cancelled() && needs.action-ship.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -183,20 +170,9 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - if: inputs.drive != 'beside'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: "{program,trial}-linux-x64"
-          path: dist
-          merge-multiple: true
-      - if: inputs.drive != 'beside'
-        run: mv dist/release-linux-x64 dist/release
-      - if: inputs.drive == 'beside'
-        run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev
-      - if: inputs.drive == 'beside'
-        uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
-      - if: inputs.drive == 'beside'
-        env:
+      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev
+      - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
+      - env:
           TARGET: x86_64-unknown-linux-musl
           BLOOD_CPU: generic
         run: |
