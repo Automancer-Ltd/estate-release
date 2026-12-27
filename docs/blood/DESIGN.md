@@ -603,11 +603,13 @@ action in a job on GitHub; this is the one thing that moved to the candidate. Su
 
 - `trial publish` tags a commit only if a candidate run on `main` has passed for exactly the same files. It asks GitHub for that
   run, and does not believe a status.
-- The tag starts `release.yml`, which runs the same `build.yml` on all three platforms again, with every scenario, mixture, front
-  trial and kill, and the action across two jobs. Its publishing job needs all of them, and signs what that very run has
-  built. This is the one workflow that starts without a person, because a tag is a person's decision already, and
-  a build that is signed must come from the tag.
-- `trial publish` then moves `v1` only to a release that holds all three programs. Tests keep the workflows that way.
+- The tag starts `release.yml`, which builds on all three platforms again and signs what that very run has built. The
+  same checks, every scenario, mixture, front trial and kill, and the action across two jobs, run beside that build
+  rather than before it: the candidate already passed them for these files, and waiting for them again is what used to
+  hold a release past ten minutes. This is the one workflow that starts without a person, because a tag is a person's
+  decision already, and a build that is signed must come from the tag.
+- `trial publish` then moves `v1` only to a release that holds all three programs, and only once the tag's own drive of
+  every platform has passed. Tests keep the workflows that way.
 
 A person runs `gh workflow run ci.yml` for the rest. All of it only reads and holds no secret:
 

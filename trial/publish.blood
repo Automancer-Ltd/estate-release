@@ -46,11 +46,14 @@ pub struct Publication {
     until: u64
 }
 
+@derive(std.Json) priv struct JobSeen { name: str, status: str, conclusion: str = "" }
 @derive(std.Json) priv struct RunSeen {
     @std.Json(rename: "databaseId") id: u64
     status: str
     conclusion: str = ""
     @std.Json(rename: "displayTitle") title: str = ""
+    /// Only the tag's own workflow is asked for its jobs. A candidate run has none here.
+    jobs: Vec<JobSeen> = []
 }
 @derive(std.Json) priv struct AssetSeen { name: str }
 @derive(std.Json) priv struct ReleaseSeen { @std.Json(rename: "isDraft") draft: bool, body: str, assets: Vec<AssetSeen> }
@@ -132,11 +135,21 @@ priv fn Publication.has_the_files_of(p: Publication, other: str) -> bool needs {
 
 pub fn Publication.release(p: Publication) -> ReleaseSeen needs { Forge } fails { Trouble } { p.ask(["release", "view", p.tag.clone(), "--json", "isDraft,body,assets"])? }
 
-/// Whether the numbered release is out, with everything it has to hold.
+/// Whether the numbered release is out, with everything it has to hold. The workflow's own drive of
+/// every platform runs beside the build, so the release can be out while that drive is still going:
+/// this waits for the last of it, and refuses a drive that failed.
 priv fn Publication.is_out(p: Publication) -> bool needs { Forge } fails { Trouble, Halt } {
     let runs: Vec<RunSeen> = p.ask(["run", "list", "--workflow", "release.yml", "--branch", p.tag.clone(), "--limit", "1", "--json", "databaseId,status,conclusion"])?
     if runs.len() > 0 && runs[0].status == "completed" && runs[0].conclusion != "success" {
         fail stop("Publish run ${runs[0].id} ended ${runs[0].conclusion}. Fix it, run gh run rerun ${runs[0].id} --failed --repo ${p.repo}, then repeat this command.")
+    }
+    if runs.len() == 0 { return false }
+    let run = runs[0]
+    let seen: RunSeen = p.ask(["run", "view", "${run.id}", "--json", "databaseId,jobs"])?
+    let .Some(last) = seen.jobs.find({ j => j.name.ends_with("action-continue") }) else { return false }
+    if last.status != "completed" { return false }
+    if last.conclusion != "success" {
+        fail stop("The tag's drive of every platform ended ${last.conclusion} in run ${run.id}. v1 was not moved. Fix it, run gh run rerun ${run.id} --failed --repo ${p.repo}, then repeat this command.")
     }
     let r = p.release()?
     for name in PUBLISHED { if !r.assets.any({ a => a.name == name }) { return false } }

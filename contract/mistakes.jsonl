@@ -941,3 +941,7 @@
 {"name": "no answer is success", "file": "release/drive.blood", "was": "        if last is .Temporary { .. } { complain(", "now": "        if last is .Temporary { .. } { return .Ok(()) }\n        if last is .Temporary { .. } { complain("}
 {"name": "supersede: live need not descend", "file": "release/session.blood", "was": "if !mended && (commit == r.commit || !Checkout.contains(commit, r.commit)) {", "now": "if false {"}
 {"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}
+{"name": "drive dropped on a tag", "file": ".github/workflows/release.yml", "was": "      drive: beside\n", "now": "      drive: never\n"}
+{"name": "drive waits for the build again", "file": ".github/workflows/build.yml", "was": "    needs: ${{ inputs.drive == 'beside' && fromJSON('[]') || fromJSON('[\"build\"]') }}\n", "now": "    needs: build\n"}
+{"name": "a failed drive is hidden", "file": ".github/workflows/build.yml", "was": "!cancelled() && needs.action-ship.result == 'success'", "now": "always()"}
+{"name": "v1 moves before the drive", "file": "trial/publish.blood", "was": "let seen: RunSeen = p.ask([\"run\", \"view\", \"${run.id}\", \"--json\", \"databaseId,jobs\"])?", "now": "let seen = run"}

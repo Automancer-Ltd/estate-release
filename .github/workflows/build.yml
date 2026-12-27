@@ -1,8 +1,9 @@
 name: Build and drive every platform
 
-# Called by `ci.yml` for a candidate and by `release.yml` for a tag, so what is published has been
-# through the same checks on its own kind of machine, and its action has carried a release from one
-# job to another. Nothing here can write to the repository, and nothing here has a secret.
+# Called by `ci.yml` for a candidate and by `release.yml` for a tag. A candidate builds and drives
+# each platform before anything is tagged. A tag builds again, signs what that build made, and
+# drives the same checks beside the build, so the tag is not held up by them: `trial publish` waits
+# for both before it moves `v1`. Nothing here can write to the repository, and nothing here has a secret.
 on:
   workflow_call:
     inputs:
@@ -10,6 +11,13 @@ on:
         description: Full commit SHA
         required: true
         type: string
+      # A tag passes `beside`. The drive then runs beside the build instead of after it, and the
+      # publishing job is not held up by it. A candidate leaves this empty, so it drives what it built.
+      drive:
+        description: Pass beside to drive at the same time as the build; leave empty to drive what was built
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -88,8 +96,11 @@ jobs:
 
   # The action as a project uses it. This job ships twice: once to live, and once with an upload
   # that the provider accepts and the step then reports as failed.
+  # With `drive: beside` this starts with the build, from a program this job builds itself, so a tag
+  # can be signed while the drive is still going. Otherwise it drives the program the build uploaded.
   action-ship:
-    needs: build
+    if: ${{ !cancelled() }}
+    needs: ${{ inputs.drive == 'beside' && fromJSON('[]') || fromJSON('["build"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -102,15 +113,32 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: inputs.drive != 'beside'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "{program,trial}-linux-x64"
           path: dist
           merge-multiple: true
+      - if: inputs.drive != 'beside'
+        run: mv dist/release-linux-x64 dist/release && chmod +x dist/release dist/trial
+      # A tag's drive has no built program yet, because the build is still going. It builds its own,
+      # the same way, and drives that. The signed files still come from the build.
+      - if: inputs.drive == 'beside'
+        run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev
+      - if: inputs.drive == 'beside'
+        uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
+      - if: inputs.drive == 'beside'
+        env:
+          TARGET: x86_64-unknown-linux-musl
+          BLOOD_CPU: generic
+        run: |
+          blood pkg fetch
+          mkdir -p dist
+          blood build release.main --release --target "$TARGET" -o dist/release
+          blood build trial.main --dev -o dist/trial
+          chmod +x dist/release dist/trial
       # The action uses the program named here instead of a published one.
-      - run: |
-          mv dist/release-linux-x64 dist/release && chmod +x dist/release dist/trial
-          echo "ESTATE_RELEASE_PROGRAM=$PWD/dist/release" >> "$GITHUB_ENV"
+      - run: echo "ESTATE_RELEASE_PROGRAM=$PWD/dist/release" >> "$GITHUB_ENV"
       - run: |
           dist/trial project live
           dist/trial project failing
@@ -141,8 +169,10 @@ jobs:
           if-no-files-found: error
 
   # Another machine, with nothing of the first one's journal but what the action uploaded.
+  # `always()` so a failed drive is seen even when the build, which this no longer waits for, failed.
   action-continue:
     needs: action-ship
+    if: ${{ !cancelled() && needs.action-ship.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -153,16 +183,32 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: inputs.drive != 'beside'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "{program,trial}-linux-x64"
           path: dist
           merge-multiple: true
+      - if: inputs.drive != 'beside'
+        run: mv dist/release-linux-x64 dist/release
+      - if: inputs.drive == 'beside'
+        run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev
+      - if: inputs.drive == 'beside'
+        uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
+      - if: inputs.drive == 'beside'
+        env:
+          TARGET: x86_64-unknown-linux-musl
+          BLOOD_CPU: generic
+        run: |
+          blood pkg fetch
+          mkdir -p dist
+          blood build release.main --release --target "$TARGET" -o dist/release
+          blood build trial.main --dev -o dist/trial
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: made-up-projects
       - run: |
-          mv dist/release-linux-x64 dist/release && chmod +x dist/release dist/trial
+          chmod +x dist/release dist/trial
           echo "ESTATE_RELEASE_PROGRAM=$PWD/dist/release" >> "$GITHUB_ENV"
           tar -xf projects.tar
           echo '{}' > failing/controls.json

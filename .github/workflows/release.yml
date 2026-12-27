@@ -18,8 +18,12 @@ jobs:
       actions: read
     with:
       ref: ${{ github.sha }}
+      # The drive runs beside the build. `trial publish` waits for both before it moves `v1`, so a
+      # tag is not held up by checks the candidate already passed for these files.
+      drive: beside
 
-  # Runs none of the built programs except the packer, which it builds itself.
+  # Runs none of the built programs except the packer, which it builds itself. It waits for the
+  # build, not for the drive: the programs it signs are the ones the build made.
   publish:
     needs: build
     runs-on: ubuntu-latest
