@@ -107,19 +107,24 @@ priv fn Publication.elapsed(p: Publication) -> i64 needs { std.sys.Clock } {
     (std.sys.Clock.wall().ns - merged.ns) / 1_000_000_000
 }
 
-/// Whether a candidate with exactly the files of this commit has passed on every platform. That may have been
-/// before the merge. It only keeps a number from being used up for nothing: what is published is built and
-/// tried again from the tag itself, by the workflow that publishes it, and this run is not asked there.
-priv fn Publication.is_tried(p: Publication) -> bool needs { Forge } fails { Trouble, Halt } {
+/// A candidate with exactly the files of this commit that has passed, or is still going. That may have been
+/// before the merge. What is published is built again from the tag itself, and signed there. The trials and
+/// the action drive are not: the candidate already did both, and doing them again held a release past ten
+/// minutes. So this is also where the action drive is read, and a tag is never asked for it.
+priv fn Publication.candidate(p: Publication) -> Option<RunSeen> needs { Forge } fails { Trouble, Halt } {
     let all: Vec<RunSeen> = p.ask(["run", "list", "--workflow", "ci.yml", "--event", "workflow_dispatch", "--branch", "main", "--limit", "50", "--json", "databaseId,status,conclusion,displayTitle"])?
-    let waiting = false
+    let waiting: Option<RunSeen> = .None
     for r in all {
         if !r.title.starts_with("candidate ") || (r.status == "completed" && r.conclusion != "success") || !p.has_the_files_of(r.title[10..r.title.len()]) { continue }
-        if r.status == "completed" { return true }
-        waiting = true
+        if r.status == "completed" { return .Some(r.clone()) }
+        if waiting is .None { waiting = .Some(r.clone()) }
     }
-    if !waiting { fail stop("No candidate with the files of ${p.commit} has passed, so nobody knows whether it works on macOS and on Arm. Nothing was tagged. Run gh workflow run ci.yml --repo ${p.repo} --ref main -f candidate=${p.commit}, then repeat this command.") }
-    false
+    if waiting is .None { fail stop("No candidate with the files of ${p.commit} has passed, so nobody knows whether it works on macOS and on Arm. Nothing was tagged. Run gh workflow run ci.yml --repo ${p.repo} --ref main -f candidate=${p.commit}, then repeat this command.") }
+    waiting
+}
+
+priv fn Publication.is_tried(p: Publication) -> bool needs { Forge } fails { Trouble, Halt } {
+    (p.candidate()?) is .Some(r) && r.status == "completed"
 }
 
 priv fn Publication.has_the_files_of(p: Publication, other: str) -> bool needs { Forge } {
@@ -134,23 +139,23 @@ priv fn Publication.has_the_files_of(p: Publication, other: str) -> bool needs {
 
 pub fn Publication.release(p: Publication) -> ReleaseSeen needs { Forge } fails { Trouble } { p.ask(["release", "view", p.tag.clone(), "--json", "isDraft,body,assets"])? }
 
-/// Whether the numbered release is out, with everything it has to hold. The workflow's own drive of
-/// every platform runs beside the build, so the release can be out while that drive is still going:
-/// this waits for the last of it, and refuses a drive that failed.
+/// Whether the numbered release is out, with everything it has to hold, and whether the candidate's
+/// own drive of the action passed. A tag only builds and signs, so that drive is read from the
+/// candidate, which already ran it for these files. Doing it again held a release past ten minutes.
 priv fn Publication.is_out(p: Publication) -> bool needs { Forge } fails { Trouble, Halt } {
     let runs: Vec<RunSeen> = p.ask(["run", "list", "--workflow", "release.yml", "--branch", p.tag.clone(), "--limit", "1", "--json", "databaseId,status,conclusion"])?
     if runs.len() > 0 && runs[0].status == "completed" && runs[0].conclusion != "success" {
         fail stop("Publish run ${runs[0].id} ended ${runs[0].conclusion}. Fix it, run gh run rerun ${runs[0].id} --failed --repo ${p.repo}, then repeat this command.")
     }
     if runs.len() == 0 { return false }
-    let run = runs[0]
+    let .Some(tried) = p.candidate()? else { return false }
     // Asked on its own. `run view` also returns fields this does not know, and one of those used to
     // make the whole answer unreadable.
-    let seen: JobsSeen = p.ask(["run", "view", "${run.id}", "--json", "jobs"])?
+    let seen: JobsSeen = p.ask(["run", "view", "${tried.id}", "--json", "jobs"])?
     let .Some(last) = seen.jobs.find({ j => j.name.ends_with("action-continue") }) else { return false }
     if last.status != "completed" { return false }
     if last.conclusion != "success" {
-        fail stop("The tag's drive of every platform ended ${last.conclusion} in run ${run.id}. v1 was not moved. Fix it, run gh run rerun ${run.id} --failed --repo ${p.repo}, then repeat this command.")
+        fail stop("The candidate's drive of the action ended ${last.conclusion} in run ${tried.id}. v1 was not moved. Fix it, run gh workflow run ci.yml --repo ${p.repo} --ref main -f candidate=${p.commit}, then repeat this command.")
     }
     let r = p.release()?
     for name in PUBLISHED { if !r.assets.any({ a => a.name == name }) { return false } }

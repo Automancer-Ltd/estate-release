@@ -21,7 +21,7 @@ priv struct Github.State {
     candidate: str = NEW
     /// How the workflow that builds and publishes a tag ended, and what it left.
     built: str = "success"
-    /// How the tag's own drive of every platform ended: `success`, `failure`, `running` or `missing`.
+    /// How the candidate's own drive of the action ended: `success`, `failure`, `running` or `missing`.
     driven: str = "success"
     missing: str = ""
     draft: bool = false
@@ -134,10 +134,12 @@ pub fn Github.State.gh(mut s: Github.State, args: Vec<str>) -> Option<str> {
             if s.tried != "missing" { all.push("{\"databaseId\":1,\"displayTitle\":\"candidate ${s.candidate}\",\"status\":\"${if s.tried == "running" { "in_progress" } else { "completed" }}\",\"conclusion\":\"${if s.tried == "running" { "" } else { s.tried.clone() }}\"}") }
             .Some("[${std.text.join(all, ",")}]")
         },
-        "run view" => if args.contains("2") && after(args, "--json") == "jobs" {
+        // The action drive is read from the candidate, run 1. A tag only builds and signs, so run 2
+        // has no drive of its own, and asking it must not count.
+        "run view" => if args.contains("1") && after(args, "--json") == "jobs" {
             let drive = if s.driven == "missing" { "" } else { "{\"name\":\"action-continue\",\"status\":\"${if s.driven == "running" { "in_progress" } else { "completed" }}\",\"conclusion\":\"${s.driven}\"}" }
             // A real answer also carries fields the reader does not know. They must not make it unreadable.
-            .Some("{\"databaseId\":2,\"jobs\":[${drive}]}")
+            .Some("{\"databaseId\":1,\"jobs\":[${drive}]}")
         } else { .None },
         "workflow run" => {
             let all: Vec<(str, str)> = [("published v1 ${args[args.len() - 3][9..49].clone()}", s.verdict.clone())]
@@ -200,27 +202,29 @@ test "nothing is published that was not built and driven on every platform" {
     provide { std.sys.SystemFs } {
         let release = std.sys.Fs.read_text(".github/workflows/release.yml")?
         assert release.contains("  build:\n    uses: ./.github/workflows/build.yml\n") && release.contains("      ref: $${{ github.sha }}\n") && release.contains("      drive: sign\n")
-        // The publishing job waits for the build, never for the drive: that is what lets a tag finish inside the clock.
+        // The publishing job waits for the build, and a tag has no drive of its own: that is what lets it finish inside the clock.
         assert release.contains("  publish:\n    needs: build\n    runs-on:") && !release.contains("needs: [build, ")
         let build = std.sys.Fs.read_text(".github/workflows/build.yml")?
         assert build.contains("        platform: [linux-x64, linux-arm64, darwin-arm64]\n") && build.contains("  action-continue:\n    needs: action-ship\n")
-        // `needs` cannot read `inputs`, so the drive never waits for the build, for a candidate or a
-        // tag. It builds the program it drives itself. The publishing job is what must not wait.
-        assert build.contains("  action-ship:\n    runs-on:") && !build.contains("  action-ship:\n    needs: build\n")
+        // `needs` cannot read `inputs`, so a candidate's drive never waits for its build: it builds
+        // the program it drives itself. A tag does not run the drive at all.
+        assert build.contains("  action-ship:\n    if: inputs.drive != 'sign'\n    runs-on:") && !build.contains("  action-ship:\n    needs: build\n")
         assert build.contains("blood build release.main --release --target") && !build.contains("needs: $")
-        // A tag builds and signs on every platform, and it does not play the trials again: the
-        // candidate already passed them for these files, and playing them again held a release past
-        // ten minutes. Leaving one out has to be this condition, so a candidate still plays all of them.
+        // A tag only builds and signs. It does not play the trials again, and it does not drive the
+        // action again: the candidate already did both for these files, and doing them again held a
+        // release past ten minutes. Leaving one out has to be this condition, so a candidate still
+        // does all of them.
         for what in ["blood check && blood lint && blood test\n", "dist/trial check \"", "dist/trial front \"", "dist/trial kill \""] {
             assert build.contains("      - if: inputs.drive != 'sign'\n        run: $what")
         }
         assert build.contains("      - if: matrix.platform == 'linux-x64' && inputs.drive != 'sign'\n        run: dist/trial beside \"")
+        assert build.contains("  action-ship:\n    if: inputs.drive != 'sign'\n    runs-on: ubuntu-latest\n") && build.contains("  action-continue:\n    needs: action-ship\n    if: inputs.drive != 'sign'\n")
         // Nothing on the way may be left out or fail unseen, but for what one platform needs, and for the failure that is meant.
         for text in [release.clone(), build.clone()] { for l in text.lines() {
             let step = l.trim().starts_with("- if:")
             assert !step || l.contains("runner.os ") || l.contains("matrix.platform ") || l.contains("inputs.drive ")
-            // A job's own `if` may only keep a drive that nobody cancelled, or carry it on after the build.
-            assert !l.trim().starts_with("if:") || l.contains("!cancelled()")
+            // A job's own `if` may only skip what a tag leaves to its candidate, or keep a drive that nobody cancelled.
+            assert !l.trim().starts_with("if:") || l.contains("!cancelled()") || l.contains("inputs.drive ")
         } }
         assert !release.contains("continue-on-error") && std.text.count(build, "continue-on-error") == 1 && build.contains("        id: failed\n        continue-on-error: true\n")
     }
@@ -270,7 +274,7 @@ test "v1 moves only to a release that is out, whole and built here from this com
     }
 }
 
-test "v1 stays until the tag's own drive of every platform has passed" {
+test "v1 stays until the candidate's own drive of the action has passed" {
     for how in ["failure", "cancelled", "running", "missing"] {
         provide { Rehearsal } {
             started()
@@ -278,7 +282,9 @@ test "v1 stays until the tag's own drive of every platform has passed" {
             let code = published("30")?
             assert code == if how == "failure" || how == "cancelled" { 1 } else { 75 }
             assert Github.look().pushes == [TAG, FROM] && Github.look().refs.lookup(V1) == .Some(OLD)
-            if code == 1 { assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("drive of every platform ended $how") }
+            if code == 1 { assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("drive of the action ended $how") }
+            // The drive is read from the candidate, never from the tag, which has none of its own.
+            assert Github.look().calls.any({ l => l.contains("run view 1") }) && !Github.look().calls.any({ l => l.contains("run view 2") })
         }
     }
 }

@@ -17,14 +17,15 @@ jobs:
       contents: read
       actions: read
     with:
+      # A tag only builds and signs. The trials and the action drive stay with the candidate: it
+      # already passed both for these files, and doing them again held a release past ten minutes.
+      # `trial publish` still waits for this build, and for the candidate's own action drive, before
+      # it moves `v1`. What is signed is what this build made.
       ref: ${{ github.sha }}
-      # The action runs beside the build, and the trials stay with the candidate: it already passed
-      # them for these files. `trial publish` still waits for this build and that action before it
-      # moves `v1`. What is signed is what this build made.
       drive: sign
 
   # Runs none of the built programs except the packer, which it builds itself. It waits for the
-  # build, not for the drive: the programs it signs are the ones the build made.
+  # build: the programs it signs are the ones the build made.
   publish:
     needs: build
     runs-on: ubuntu-latest
