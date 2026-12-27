@@ -47,13 +47,12 @@ pub struct Publication {
 }
 
 @derive(std.Json) priv struct JobSeen { name: str, status: str, conclusion: str = "" }
+@derive(std.Json) priv struct JobsSeen { jobs: Vec<JobSeen> }
 @derive(std.Json) priv struct RunSeen {
     @std.Json(rename: "databaseId") id: u64
     status: str
     conclusion: str = ""
     @std.Json(rename: "displayTitle") title: str = ""
-    /// Only the tag's own workflow is asked for its jobs. A candidate run has none here.
-    jobs: Vec<JobSeen> = []
 }
 @derive(std.Json) priv struct AssetSeen { name: str }
 @derive(std.Json) priv struct ReleaseSeen { @std.Json(rename: "isDraft") draft: bool, body: str, assets: Vec<AssetSeen> }
@@ -145,7 +144,9 @@ priv fn Publication.is_out(p: Publication) -> bool needs { Forge } fails { Troub
     }
     if runs.len() == 0 { return false }
     let run = runs[0]
-    let seen: RunSeen = p.ask(["run", "view", "${run.id}", "--json", "databaseId,jobs"])?
+    // Asked on its own. `run view` also returns fields this does not know, and one of those used to
+    // make the whole answer unreadable.
+    let seen: JobsSeen = p.ask(["run", "view", "${run.id}", "--json", "jobs"])?
     let .Some(last) = seen.jobs.find({ j => j.name.ends_with("action-continue") }) else { return false }
     if last.status != "completed" { return false }
     if last.conclusion != "success" {

@@ -944,4 +944,4 @@
 {"name": "supersede: nothing live", "file": "release/session.blood", "was": "    if live.services.len() == 0 && !mended { fail unreadable }\n", "now": ""}
 {"name": "drive dropped on a tag", "file": ".github/workflows/release.yml", "was": "      drive: beside\n", "now": "      drive: never\n"}
 {"name": "the drive uses a program that is not built yet", "file": ".github/workflows/build.yml", "was": "      # The build may still be going, and this job does not wait for it. It builds its own program,\n      # the same way, and drives that. The signed files still come from the build.\n      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev\n", "now": ""}
-{"name": "v1 moves before the drive", "file": "trial/publish.blood", "was": "let seen: RunSeen = p.ask([\"run\", \"view\", \"${run.id}\", \"--json\", \"databaseId,jobs\"])?", "now": "let seen = run"}
+{"name": "v1 moves before the drive", "file": "trial/publish.blood", "was": "let seen: JobsSeen = p.ask([\"run\", \"view\", \"${run.id}\", \"--json\", \"jobs\"])?", "now": "let seen = run"}
