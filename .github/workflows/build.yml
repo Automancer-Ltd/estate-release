@@ -1,9 +1,11 @@
 name: Build and drive every platform
 
 # Called by `ci.yml` for a candidate and by `release.yml` for a tag. A candidate builds and drives
-# each platform before anything is tagged. A tag builds again, signs what that build made, and
-# drives the same checks beside the build, so the tag is not held up by them: `trial publish` waits
-# for both before it moves `v1`. Nothing here can write to the repository, and nothing here has a secret.
+# each platform before anything is tagged. A tag builds again and signs what that build made, and
+# drives the action beside the build. It does not play the trials again: the candidate already passed
+# them for these files, and playing them again is what held a release past ten minutes. `trial publish`
+# still waits for the tag's build and its action drive before it moves `v1`. Nothing here can write to
+# the repository, and nothing here has a secret.
 on:
   workflow_call:
     inputs:
@@ -11,10 +13,11 @@ on:
         description: Full commit SHA
         required: true
         type: string
-      # A tag passes `beside`. The drive then runs beside the build instead of after it, and the
-      # publishing job is not held up by it. A candidate leaves this empty, so it drives what it built.
+      # A tag passes `sign`. It builds and signs, drives the action beside the build, and leaves the
+      # trials to the candidate, which already passed them for these files. A candidate leaves this empty,
+      # so it builds and drives every platform.
       drive:
-        description: Pass beside to drive at the same time as the build; leave empty to drive what was built
+        description: Pass sign on a tag, so it builds and signs without playing the trials again
         required: false
         type: string
         default: ""
@@ -70,28 +73,27 @@ jobs:
           "$folder/blood" --version
           echo "$folder" >> "$GITHUB_PATH"
       - run: blood pkg fetch
-      - run: blood check && blood lint && blood test
+      # A tag already had these for these files, from its candidate. Playing them again is most of the
+      # five minutes a tag used to take, which is what held a release past ten minutes.
+      - if: inputs.drive != 'sign'
+        run: blood check && blood lint && blood test
       - run: |
           mkdir -p dist
           blood build release.main --release ${TARGET:+--target "$TARGET"} -o dist/release-${{ matrix.platform }}
-          blood build trial.main --dev -o dist/trial
-      - run: dist/trial check "$PWD/dist/release-${{ matrix.platform }}"
-      - run: dist/trial front "$PWD/dist/release-${{ matrix.platform }}"
-      - run: dist/trial kill "$PWD/dist/release-${{ matrix.platform }}"
+          if [[ "${{ inputs.drive }}" != sign ]]; then blood build trial.main --dev -o dist/trial; fi
+      - if: inputs.drive != 'sign'
+        run: dist/trial check "$PWD/dist/release-${{ matrix.platform }}"
+      - if: inputs.drive != 'sign'
+        run: dist/trial front "$PWD/dist/release-${{ matrix.platform }}"
+      - if: inputs.drive != 'sign'
+        run: dist/trial kill "$PWD/dist/release-${{ matrix.platform }}"
       # Who deployed what is the same on every system.
-      - if: matrix.platform == 'linux-x64'
+      - if: matrix.platform == 'linux-x64' && inputs.drive != 'sign'
         run: dist/trial beside "$PWD/dist/release-${{ matrix.platform }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: program-${{ matrix.platform }}
           path: dist/release-${{ matrix.platform }}
-          if-no-files-found: error
-      # For the trial of the action below. Never published.
-      - if: matrix.platform == 'linux-x64'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: trial-linux-x64
-          path: dist/trial
           if-no-files-found: error
 
   # The action as a project uses it. This job ships twice: once to live, and once with an upload

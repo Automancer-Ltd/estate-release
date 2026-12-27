@@ -690,7 +690,9 @@ The program is written in [Blood](https://blood-lang.org) and pinned to one comp
 - **Before a release, run the long proof** with the last published `release.mjs`:
   `dist/trial prove --old release.mjs --mistakes 1/1`. It also mixes the two versions and plants every known mistake, which
   takes one machine a night. `dist/trial mistakes 3/24` plants only the third of 24 shares, for several machines at once.
-  [Where each proof runs](docs/blood/DESIGN.md#where-each-proof-runs) lists them all.
+  [Where each proof runs](docs/blood/DESIGN.md#where-each-proof-runs) lists them all. Start it when the release is being
+  prepared, not after the merge: the ten minutes from the merge to live are the candidate, the tag and the published
+  check, and this proof is not one of them.
 - `blood check`, `blood lint` and `blood test` are the quicker half. The tests hold a model of every order of events
   around a write, and a simulated release that is cut at every disk operation. If the models run out of time on a busy
   machine, set `BLOOD_TEST_TIMEOUT_MS=240000`.
