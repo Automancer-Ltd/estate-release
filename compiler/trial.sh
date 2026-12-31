@@ -27,7 +27,7 @@ echo "The same bytes, whatever is on the machine:"
 same "once more" "$(built "${go[@]}" --to "$w/two" "${at[@]}")" "$one" "$w/err"
 # A store and a home folder that have built another version of this project, with the machine's own compiler.
 ( cd "$w/project" && blood=$(echo "$HOME"/.blood/toolchains/v"$(sed -n 's/^ *toolchain: "\(.*\)"/\1/p' workspace.blood)") && export PATH=$blood:$PATH && sed -i 's/all.sort()/all.sort(); all.reverse()/' tool/tool.blood && blood pkg fetch && blood build tool.main --release -o "$w/old" ) > "$w/log" 2>&1
-# Each version keeps it in one of these: the project itself up to 0.0.26, the home folder from 0.0.27 on.
+# Each version keeps it in one of these: the project itself up to 0.0.22, the home folder from 0.0.23 on.
 [ -d "$w/project/.blood" ] || grep -qsF "\"$w/project\"" "$HOME"/.cache/blood/v1/ws/*/origin || wrong "the project has no store with a history" "$w/log"
 same "a used store beside it, and a used home folder" "$(built "${go[@]}" --to "$w/three" "${at[@]}")" "$one" "$w/err"
 # Another compiler under every name that Blood looks for. This one would break any build that took it.
