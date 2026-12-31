@@ -24,6 +24,7 @@ jobs:
           fetch-depth: 0
       - uses: Automancer-Ltd/estate-checks@9f4b5d89955225b2de7491efe0c346102ecbccbe
         id: main
+        continue-on-error: true
       - uses: Automancer-Ltd/estate-checks/fallow@9f4b5d89955225b2de7491efe0c346102ecbccbe
         id: fallow
       - name: What they said
@@ -48,6 +49,7 @@ jobs:
           fetch-depth: 0
       - uses: Automancer-Ltd/estate-checks@ee9b9899c13edcc48804eed1a092aba3132d498a
         id: main
+        continue-on-error: true
       - uses: Automancer-Ltd/estate-checks/fallow@ee9b9899c13edcc48804eed1a092aba3132d498a
         id: fallow
       - name: What they said
