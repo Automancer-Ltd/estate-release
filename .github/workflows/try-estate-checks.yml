@@ -1,0 +1,58 @@
+name: Try estate-checks 1.28.0
+# Only for a trial pull request that is closed again, never merged.
+on: pull_request
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  new:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 10
+    steps:
+      - uses: Automancer-Ltd/estate-checks/disk-ready@9f4b5d89955225b2de7491efe0c346102ecbccbe
+      - uses: Automancer-Ltd/estate-checks/tier@9f4b5d89955225b2de7491efe0c346102ecbccbe
+        id: tier
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: Automancer-Ltd/estate-checks@9f4b5d89955225b2de7491efe0c346102ecbccbe
+        id: main
+      - uses: Automancer-Ltd/estate-checks/fallow@9f4b5d89955225b2de7491efe0c346102ecbccbe
+        id: fallow
+      - name: What they said
+        env:
+          SAID: ${{ toJSON(steps) }}
+        run: |
+          uname -m
+          echo "$SAID" | jq -c '.tier.outputs, .main.outputs, .fallow.outputs' | sed 's/^/SAID /'
+  v1:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 10
+    steps:
+      - uses: Automancer-Ltd/estate-checks/disk-ready@ee9b9899c13edcc48804eed1a092aba3132d498a
+      - uses: Automancer-Ltd/estate-checks/tier@ee9b9899c13edcc48804eed1a092aba3132d498a
+        id: tier
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: Automancer-Ltd/estate-checks@ee9b9899c13edcc48804eed1a092aba3132d498a
+        id: main
+      - uses: Automancer-Ltd/estate-checks/fallow@ee9b9899c13edcc48804eed1a092aba3132d498a
+        id: fallow
+      - name: What they said
+        env:
+          SAID: ${{ toJSON(steps) }}
+        run: |
+          uname -m
+          echo "$SAID" | jq -c '.tier.outputs, .main.outputs, .fallow.outputs' | sed 's/^/SAID /'
