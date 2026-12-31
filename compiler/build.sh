@@ -35,7 +35,7 @@ blood=$HOME/.blood/toolchains/v$version; [ -x "$blood/blood" ] || die "Blood $ve
 wanted=$(sed -n "s/^$version  *//p" "$HERE/blood-sums.txt"); [ -n "$wanted" ] || die "blood-sums.txt has no sum for Blood $version"
 [ "$("$HERE/sum.sh" "$blood" --but .archive-sha256 --but .source-repo)" = "$wanted" ] || die "the Blood in $blood is not the one that was published"
 
-# Blood divides a program as it did in earlier builds, and remembers that in the project's .blood; in the home folder it remembers which linker it found. So neither may bring anything along. Asked once more right before the build, whatever was done above.
+# Blood 0.0.20 divides a program as it did in earlier builds, and remembers that in the project's .blood; in the home folder it remembers which linker it found. From 0.0.27 on its store is in the home folder too, with the packages. So neither may bring anything along. Asked once more right before the build, whatever was done above.
 [ -z "$(ls -A "$home")" ] || die "the home folder for the build is not empty"
 [ -z "$(find "$copy" -name '.blood*' -print -quit)" ] || die "the copy holds a .blood: is one committed?"
 [ "$(cd "$copy" && find . -type f -o -type l | wc -l)" = "$(git -C "$checkout" archive --format=tar "$at" | tar -t | grep -vc '/$')" ] || die "the copy holds other files than the commit"
@@ -44,8 +44,10 @@ linked=$work/linked; : > "$linked"
 clean=(env -i "PATH=$TOOLS/bin:$blood:$yours" "HOME=$home" "TMPDIR=$work/tmp" LANG=C.UTF-8 TZ=UTC "BLOOD_TOOLCHAIN_AUTO=0" "BLOOD_NO_RELR=1" "BLOOD_CC=$TOOLS/llvm/bin/clang-21" "BLOOD_RELEASE_CC=$TOOLS/llvm/bin/clang-21"
   "BLOOD_LLVM_BIN=$TOOLS/llvm/bin" "BLOOD_WASM_LD=$TOOLS/bin/wasm-ld" "WASM_LD=$TOOLS/bin/wasm-ld" "BLOOD_MUSL_SYSROOT=$TOOLS/musl" "COMPILER_LINKED=$linked")
 [ -z "$cpu" ] || clean+=("BLOOD_CPU=$cpu")
-for v in "${pass[@]}"; do [[ $v =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $v != BLOOD_* && $v != COMPILER_* ]] || die "$v cannot be passed on"; [ -z "${!v+x}" ] || clean+=("$v=${!v}"); done
+for v in "${pass[@]}"; do [[ $v =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $v != BLOOD_* && $v != COMPILER_* && $v != XDG_* && $v != HOME && $v != PATH ]] || die "$v cannot be passed on"; [ -z "${!v+x}" ] || clean+=("$v=${!v}"); done
 (cd "$copy" && "${clean[@]}" blood pkg fetch && "${clean[@]}" "$@") >&2 || die "the build failed"
+# A store that is in neither place was kept where this did not look, and may have held anything.
+[ -d "$home/.cache/blood/v1/ws" ] || [ -d "$copy/.blood" ] || die "Blood kept its store somewhere else, so nobody knows what it began with"
 
 for f in "${from[@]}"; do [ -e "$copy/$f" ] || die "the build made no $f"; [ ${#from[@]} -gt 1 ] || [ ! -d "$copy/$f" ] || { rmdir "$work/out"; mv "$copy/$f" "$work/out"; break; }; [ ! -e "$work/out/$(basename "$f")" ] || die "two things are called $(basename "$f")"; mv "$copy/$f" "$work/out/"; done
 

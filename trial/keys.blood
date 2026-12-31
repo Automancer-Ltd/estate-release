@@ -61,7 +61,7 @@ pub fn print_keys(p: Project, whole_file: bool) -> Option<str> needs { Outside }
     for o in ordinary() { texts.push(o.clone()) }
     std.sys.write_text("${p.dir}/gives.json", std.json.encode(texts))?
     let env: Map<str, str> = Map.new()
-    env.insert("ACME_KEY", if whole_file { file } else { key })
+    env.insert("ACME_KEY", if whole_file { file.clone() } else { key })
     p.controls("{\"gives\":\"gives.json\"}")?
     let answers: Vec<Ran> = [p.run(["ship"], env)]
     let ids = p.ids()

@@ -1788,8 +1788,9 @@ test "a rehearsal from the future counts for nothing" {
     provide { World } {
         set_up()?
         let id = command(["rehearse"]).output.release ?? ""
-        let _ = rewrite({ mut r => if r.context.rehearsal_probes is .Some(all) {
-            if all.verify is .Some(v) { all.verify = .Some(Probe { checked_at: .Some(Moment { ms: Moment.now().ms + 60_000 }), ..v }) }
+        let _ = rewrite({ mut r => if r.context.rehearsal_probes is .Some(saved) {
+            let all = saved.clone()
+            if all.verify is .Some(v) { let later = v; later.checked_at = .Some(Moment { ms: Moment.now().ms + 60_000 }); all.verify = .Some(later) }
             r.context.rehearsal_probes = .Some(all)
         } })?
         assert command(["ship"]).output.release == .Some(id) && count_calls("verify read") == 2
@@ -2627,7 +2628,7 @@ test "a change of settings only is released and taken back by its deployment" {
         assert command(["supersede", second.clone()]).output.reason == .Some("live-not-a-descendant") && saved(second)?.context.superseded_by is .None
         Acme.set("the first commit again")
         Acme.set("new commit")
-        assert command(["supersede", second.clone()]).code == 0 && saved(second.clone())?.context.superseded_by is .Some(_)
+        assert command(["supersede", second.clone()]).code == 0 && saved(second)?.context.superseded_by is .Some(_)
         let next = command(["ship"])
         assert next.output.state == "live" && next.output.release == .Some(Acme.look().live) && Acme.look().live_commit == commit_named(2)
     }

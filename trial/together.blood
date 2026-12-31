@@ -8,7 +8,7 @@ priv const ANY_STEP: str = "#!/bin/sh\ngiven=$$(cat); step=$$(basename \"$$0\")\
 
 /// A command that is to run, and how it has to end: the release's state, the exit code, and which releases
 /// uploaded and went back. `ID` stands for its own.
-priv struct Part { env: str, words: str, state: release.State, id: str = "", wrote: str = "", back: str = "" }
+priv struct Part { env: str, words: str, state: str, id: str = "", wrote: str = "", back: str = "" }
 
 /// Runs the program with each of these words at the same moment, and leaves what each says and its exit
 /// code in files with its name.
@@ -34,15 +34,15 @@ priv fn with_environments(m: Machine, at: str, program: Vec<str>, github: bool, 
 }
 
 /// Whether a release ended as it should: its record, and the exact list of what the provider got for it.
-priv fn Project.ended(p: Project, env: str, id: str, state: release.State, wrote: str, back: str) -> Option<str> needs { std.sys.Fs } {
+priv fn Project.ended(p: Project, c: Part, id: str) -> Option<str> needs { std.sys.Fs } {
     let record = std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? ""
-    let now = release.State.from_name(text_of(record, "state"))
-    if text_of(record, "id") != id || text_of(record, "env") != env || now != .Some(state) {
-        return .Some("$env ended as ${if now is .Some(s) { s.name() } else { "nothing" }} and not as ${state.name()}: ${text_of(record, "id")} of ${text_of(record, "env")}")
+    let now = text_of(record, "state")
+    if text_of(record, "id") != id || text_of(record, "env") != c.env || now != c.state {
+        return .Some("${c.env} ended as ${if now == "" { "nothing" } else { now.clone() }} and not as ${c.state}: ${text_of(record, "id")} of ${text_of(record, "env")}")
     }
-    for c in [("wrote", wrote.clone()), ("back", back.clone())] {
-        let got = std.text.join(p.lines("${c.0}.$env"), " ")
-        if got != c.1.replace("ID", id) { return .Some("$env: the provider has [$got] in ${c.0}, and not [${c.1.replace("ID", id)}]") }
+    for (what, want) in [("wrote", c.wrote.clone()), ("back", c.back.clone())] {
+        let got = std.text.join(p.lines("$what.${c.env}"), " ")
+        if got != want.replace("ID", id) { return .Some("${c.env}: the provider has [$got] in $what, and not [${want.replace("ID", id)}]") }
     }
     .None
 }
@@ -60,9 +60,9 @@ priv fn each_command(m: Machine, at: str, program: Vec<str>) -> Option<str> need
     let all: Vec<Part> = []
     for i in 1u64..3 {
         all.append_move([
-            Part { env: "$i-supersede", words: "supersede ID", state: .Failed }, Part { env: "$i-plan", words: "plan --env ENV", state: .Candidate }, Part { env: "$i-rehearse", words: "rehearse --env ENV", state: .Rehearsed }
-            Part { env: "$i-ship", words: "ship --env ENV", state: .Live, wrote: "ID" }, Part { env: "$i-resume", words: "resume ID", state: .Live, wrote: "ID" }, Part { env: "$i-status", words: "status ID", state: .Live, wrote: "ID" }
-            Part { env: "$i-verify", words: "verify ID", state: .Verified, wrote: "ID" }, Part { env: "$i-rollback", words: "rollback ID", state: .RolledBack, wrote: "ID", back: "ID" }
+            Part { env: "$i-supersede", words: "supersede ID", state: "failed" }, Part { env: "$i-plan", words: "plan --env ENV", state: "candidate" }, Part { env: "$i-rehearse", words: "rehearse --env ENV", state: "rehearsed" }
+            Part { env: "$i-ship", words: "ship --env ENV", state: "live", wrote: "ID" }, Part { env: "$i-resume", words: "resume ID", state: "live", wrote: "ID" }, Part { env: "$i-status", words: "status ID", state: "live", wrote: "ID" }
+            Part { env: "$i-verify", words: "verify ID", state: "verified", wrote: "ID" }, Part { env: "$i-rollback", words: "rollback ID", state: "rolledBack", wrote: "ID", back: "ID" }
         ])
     }
     let p = with_environments(m, at, program, true, [c.env.clone() for c in all])?
@@ -90,7 +90,7 @@ priv fn each_command(m: Machine, at: str, program: Vec<str>) -> Option<str> need
         let code = std.text.join(p.lines("code.${c.env}"), "")
         if code != "0" || (!c.id.is_empty() && id != c.id) { return .Some("${c.env}: exit $code: $line") }
         let is_plan = c.words.starts_with("plan")
-        if is_plan { if text_of(line, "state") != "planned" { return .Some("${c.env}: $line") } } else if p.ended(c.env, id, c.state, c.wrote, c.back) is .Some(why) { return .Some(why) }
+        if is_plan { if text_of(line, "state") != "planned" { return .Some("${c.env}: $line") } } else if p.ended(c, id) is .Some(why) { return .Some(why) }
         let record = if is_plan { "" } else { std.sys.Fs.read_text("${p.dir}/.release-records/$id.json") ?? "" }
         if c.words.starts_with("supersede") && !record.contains("\"supersededBy\"") { return .Some("${c.env}: the route was not freed: $record") }
         let everything = "$line$record${std.sys.Fs.read_text("${p.dir}/err.${c.env}") ?? ""}"
@@ -117,10 +117,11 @@ priv fn started_at_once(m: Machine, at: str, program: Vec<str>, stopped: str) ->
         loop {
             let seen = p.run(["status", id.clone(), "--wait", "600"], Map.new())
             if seen.code != 0 || text_of(seen.line, "release") != id { return .Some("$name: exit ${seen.code}: ${seen.line}") }
-            if !(release.State.from_name(text_of(seen.line, "state")) is .Some(.Live | .Doing { phase: .Verifying })) || std.sys.Clock.now() >= until { break }
+            let state = text_of(seen.line, "state")
+            if state != "live" && state != "verifying" || std.sys.Clock.now() >= until { break }
             std.sys.Clock.sleep(std.time.millis(100))
         }
-        if p.ended(name, id, .Verified, "ID", "") is .Some(why) && wrong is .None { wrong = .Some(why) }
+        if p.ended(Part { env: name.clone(), words: "", state: "verified", wrote: "ID" }, id) is .Some(why) && wrong is .None { wrong = .Some(why) }
     }
     wrong
 }

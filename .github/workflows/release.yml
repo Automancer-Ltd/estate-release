@@ -49,7 +49,7 @@ jobs:
           pattern: program-*
           path: dist
           merge-multiple: true
-      - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615 # v0.0.20
+      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
       - run: |
           blood pkg fetch
           blood build trial.main --dev -o pack
