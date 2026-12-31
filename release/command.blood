@@ -3,7 +3,7 @@ namespace release
 
 /// Takes a commit live through a project's own steps, and carries on after a crash.
 @derive(cli.Command)
-@cli.Command(name: "release", version: "1.4.3")
+@cli.Command(name: "release", version: "1.4.4")
 priv struct Arguments {
     @cli.Command(positional: true, help: "plan, rehearse, ship, status, resume, rollback, verify or supersede, and a release ID")
     words: Vec<str>

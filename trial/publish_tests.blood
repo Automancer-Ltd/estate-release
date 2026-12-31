@@ -8,8 +8,8 @@ priv const LATER: str = "0000000000000000000000000000000000000003"
 priv const SAME: str = "0000000000000000000000000000000000000005"
 /// On `main` as well, before NEW.
 pub const OTHER: str = "0000000000000000000000000000000000000004"
-priv const TAG: str = "refs/tags/v1.4.3"
-priv const FROM: str = "refs/release/from/v1.4.3"
+priv const TAG: str = "refs/tags/v1.4.4"
+priv const FROM: str = "refs/release/from/v1.4.4"
 priv const PROMOTED: str = "refs/release/promoted/0000000000000000000000000000000000000002"
 priv const ALL: [str; 4] = [TAG, FROM, V1, PROMOTED]
 
@@ -87,7 +87,7 @@ pub fn Github.State.git(mut s: Github.State, args: Vec<str>) -> Option<str> {
         "fetch" => .Some(""),
         // SAME has the files of NEW.
         "rev-parse" => .Some(if last == "$NEW^{tree}" || last == "$SAME^{tree}" { "one" } else { "another" }),
-        "show" => .Some(if args[1] == "-s" { "1970-01-01T00:00:00Z" } else { "Package {\n    name: \"release\"\n    version: \"1.4.3\"\n}" }),
+        "show" => .Some(if args[1] == "-s" { "1970-01-01T00:00:00Z" } else { "Package {\n    name: \"release\"\n    version: \"1.4.4\"\n}" }),
         "merge-base" => if (last == "refs/remotes/origin/main" && s.on_main) || last == args[2] || (last == NEW && (args[2] == OLD || args[2] == OTHER)) { .Some("") } else { .None },
         "ls-remote" => {
             if s.mute { return .None }
@@ -153,7 +153,7 @@ pub fn Github.State.gh(mut s: Github.State, args: Vec<str>) -> Option<str> {
         },
         "release edit" => { s.body = after(args, "--notes"); .Some("") },
         "release download" => .Some(""),
-        "attestation verify" => if s.genuine && after(args, "--source-ref") == "refs/tags/v1.4.3" && after(args, "--source-digest") == NEW && after(args, "--signer-workflow") == "acme/tool/.github/workflows/release.yml" && args.contains("--deny-self-hosted-runners") { .Some("") } else { .None },
+        "attestation verify" => if s.genuine && after(args, "--source-ref") == "refs/tags/v1.4.4" && after(args, "--source-digest") == NEW && after(args, "--signer-workflow") == "acme/tool/.github/workflows/release.yml" && args.contains("--deny-self-hosted-runners") { .Some("") } else { .None },
         _ => .None,
     }
 }
@@ -188,7 +188,7 @@ test "a commit is tagged, checked, noted and served, each once, and doing it aga
         assert s.pushes == ALL.to_vec() && s.refs.lookup(V1) == .Some(NEW) && s.checks.len() == 1
         assert s.body.lines() == ["Notes", "Rollback: v1 was $OLD", "Promoted to v1: $NEW"]
         let told = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert told == "{\"tag\":\"v1.4.3\",\"commit\":\"$NEW\",\"rollback\":\"$OLD\",\"publishedCheck\":101,\"mergedAt\":\"1970-01-01T00:00:00Z\",\"seconds\":0}\n"
+        assert told == "{\"tag\":\"v1.4.4\",\"commit\":\"$NEW\",\"rollback\":\"$OLD\",\"publishedCheck\":101,\"mergedAt\":\"1970-01-01T00:00:00Z\",\"seconds\":0}\n"
         assert published("60")? == 0
         // The rollback commit is still the one from before, and not what `v1` is now.
         assert std.sys.Stdio.CaptureControl.stdout_text()? == "$told$told"
@@ -311,7 +311,7 @@ test "a rollback is not undone by publishing again, and a failed published check
         assert published("60")? == 0
         Github.change(V1, OLD)
         assert published("60")? == 1 && Github.look().refs.lookup(V1) == .Some(OLD)
-        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("v1 was moved to v1.4.3 earlier and is $OLD now, so somebody moved it since, probably to roll back. It stays where it is.")
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("v1 was moved to v1.4.4 earlier and is $OLD now, so somebody moved it since, probably to roll back. It stays where it is.")
     }
     provide { Rehearsal } {
         started()
@@ -391,7 +391,7 @@ test "a push that GitHub refuses changes nothing, and says how to go on by hand"
             Github.change("refused", name)
             assert published("30")? == 1 && refs_now() == [TAG, FROM] && Github.look().refs.lookup(V1) == .Some(OLD) && Github.look().refs.lookup(FROM) == .Some(OLD)
             let told = std.sys.Stdio.CaptureControl.stderr_text()?
-            assert told.contains("v1 is still $OLD, and v1.4.3 is published and can be used by its number.")
+            assert told.contains("v1 is still $OLD, and v1.4.4 is published and can be used by its number.")
             assert told.contains("To move v1 by hand: git push --force-with-lease=refs/tags/v1:$OLD origin $NEW:refs/tags/v1, then gh workflow run ci.yml --repo acme/tool --ref main -f published=v1 -f expected=$NEW.")
             assert told.contains("To go back after that: git push --force-with-lease=refs/tags/v1:$NEW origin $OLD:refs/tags/v1")
             assert Github.look().body.contains("Rollback: v1 was $OLD") && Github.look().checks.is_empty()
@@ -470,6 +470,6 @@ test "v1 is moved only from where it was when the publication was checked" {
         Github.change("published", "")
         Github.change(V1, OTHER)
         assert published("30")? == 1 && Github.look().refs.lookup(V1) == .Some(OTHER) && Github.look().refs.lookup(FROM) == .Some(OLD)
-        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("v1 was $OLD when v1.4.3 was checked and is $OTHER now, so somebody moved it since. It stays where it is.")
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("v1 was $OLD when v1.4.4 was checked and is $OTHER now, so somebody moved it since. It stays where it is.")
     }
 }
