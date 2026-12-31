@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lays down the names under which Blood finds the compiler. Only for get.sh:   names.sh FOLDER
 # Blood 0.0.20 looks for the linker of a native program as `ld.lld-23`, then `-22`, then `-21`, in every folder of PATH, and only then for a plain
-# `ld.lld`; there is no setting for it. So the first folder of PATH has to have them all, or another version on the machine is taken without a word.
+# `ld.lld`; there is no setting for it. 0.0.28 took the one beside clang even with another `ld.lld-23` first on PATH, but nobody has promised that. So the first folder of PATH has to have them all, or another version on the machine is taken without a word.
 set -euo pipefail
 root=$1
 for n in '' -18 -19 -20 -21 -22 -23 -24 -25 -26 -27 -28 -29 -30; do

@@ -17,7 +17,7 @@ pub struct Hook {
 }
 
 /// Runs the hook to its end, and ends as it did.
-pub fn Hook.listen(h: Hook) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn Hook.listen(h: Hook) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let command = std.sys.command(h.words[0])
     for a in h.words.slice(1, h.words.len()) { std.sys.arg(mut command, a) }
     let environment = StepEnvironment { entries: ["${v.0}=${v.1}" for v in variables()], hidden: h.hidden.clone() }

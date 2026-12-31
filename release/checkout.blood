@@ -11,7 +11,8 @@ pub service Checkout {
 }
 
 /// Reads the repository with `pkg/git`. `git` itself is asked only where that package cannot
-/// answer: it does not read configuration or reftable references.
+/// answer: it reads neither configuration nor reftable references, and Blood 0.0.28 does not open a repository with an
+/// extension that it does not know, such as a partial clone.
 pub layer Checkout.Live(move folder: str): Checkout needs { std.sys.Fs, std.sys.Process } {
     fn commit() -> Option<str> {
         let read: Option<Option<git.Oid>> = try { git.refs.resolve_head(git.open(folder)?)? }
@@ -21,7 +22,8 @@ pub layer Checkout.Live(move folder: str): Checkout needs { std.sys.Fs, std.sys.
     fn origin() -> Option<str> { project_in(ask_git(folder, ["remote", "get-url", "origin"])?) }
     fn contains(later: str, earlier: str) -> bool {
         // What cannot be read, or lies past the end of a shallow clone, cannot be said to come before.
-        is_ancestor(folder, earlier, later) ?? false
+        if !is_commit(earlier) || !is_commit(later) { return false }
+        is_ancestor(folder, earlier, later) ?? (ask_git(folder, ["merge-base", "--is-ancestor", earlier.clone(), later.clone()]) is .Some(_))
     }
 }
 

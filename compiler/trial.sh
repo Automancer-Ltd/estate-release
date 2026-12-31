@@ -27,7 +27,8 @@ echo "The same bytes, whatever is on the machine:"
 same "once more" "$(built "${go[@]}" --to "$w/two" "${at[@]}")" "$one" "$w/err"
 # A store and a home folder that have built another version of this project, with the machine's own compiler.
 ( cd "$w/project" && blood=$(echo "$HOME"/.blood/toolchains/v"$(sed -n 's/^ *toolchain: "\(.*\)"/\1/p' workspace.blood)") && export PATH=$blood:$PATH && sed -i 's/all.sort()/all.sort(); all.reverse()/' tool/tool.blood && blood pkg fetch && blood build tool.main --release -o "$w/old" ) > "$w/log" 2>&1
-[ -d "$w/project/.blood" ] || wrong "the project has no store with a history" "$w/log"
+# Each version keeps it in one of these: the project itself up to 0.0.22, the home folder from 0.0.23 on.
+[ -d "$w/project/.blood" ] || grep -qsF "\"$w/project\"" "$HOME"/.cache/blood/v1/ws/*/origin || wrong "the project has no store with a history" "$w/log"
 same "a used store beside it, and a used home folder" "$(built "${go[@]}" --to "$w/three" "${at[@]}")" "$one" "$w/err"
 # Another compiler under every name that Blood looks for. This one would break any build that took it.
 mkdir "$w/other"; printf '#!/bin/sh\necho "the wrong compiler was asked" >&2; exit 1\n' > "$w/other/clang"; chmod +x "$w/other/clang"
@@ -65,8 +66,10 @@ planted() { mkdir -p "$w/bad"; cp -r "$HERE"/. "$w/bad/"; [ "$(grep -cF -- "$2" 
 import sys; p,a,b=sys.argv[1:]; s=open(p).read(); open(p,'w').write(s.replace(a,b))
 P
 }
-planted build.sh 'mkdir "$copy" "$home" "$work/tmp" "$work/out"' 'mkdir "$copy" "$home" "$work/tmp" "$work/out"; cp -r "$checkout/.blood" "$copy/"' && caught "the project's store carried into the copy" "the copy holds a .blood" "$w/bad/build.sh" --from made --to "$w/seven" "${at[@]}"
+planted build.sh 'mkdir "$copy" "$home" "$work/tmp" "$work/out"' 'mkdir "$copy" "$home" "$work/tmp" "$work/out"; mkdir "$copy/.blood"' && caught "a store carried into the copy" "the copy holds a .blood" "$w/bad/build.sh" --from made --to "$w/seven" "${at[@]}"
 planted build.sh 'home=$work/home; mkdir "$copy" "$home"' 'home=$HOME; mkdir "$copy"' && caught "the home folder carried in" "the home folder for the build is not empty" "$w/bad/build.sh" --from made --to "$w/seven" "${at[@]}"
+caught "a cache folder of the caller's own" "cannot be passed on" env XDG_CACHE_HOME="$w/xdg" "${go[@]}" --pass XDG_CACHE_HOME --to "$w/seven" "${at[@]}"
+planted build.sh '"BLOOD_NO_RELR=1"' '"BLOOD_NO_RELR=1" "BLOOD_CACHE_DIR=$HOME/.cache/blood"' && caught "the caller's store used in place of an empty one" "Blood kept its store somewhere else" "$w/bad/build.sh" --from made --to "$w/seven" "${at[@]}"
 planted build.sh 'archive --format=tar "$at" | tar -x -C "$copy"' 'archive --format=tar "$at" | tar -x -C "$copy"; echo x > "$copy/more.blood"' && caught "a file that is not in the commit" "other files than the commit" "$w/bad/build.sh" --from made --to "$w/seven" "${at[@]}"
 planted get.sh 'lld-21.1.8-h196c081_3.conda' 'lld-21.1.8-h196c081_2.conda' && caught "another build of the linker under the same version" "lld-21.1.8-h196c081_2.conda" "$w/bad/get.sh" "$w/tools/21.1.8"
 sum=$(grep -oE '^[0-9a-f]{64}  linux-64/clang-21-' "$HERE/get.sh" | cut -c1-64)

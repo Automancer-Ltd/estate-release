@@ -2,7 +2,7 @@
 /// All the C calls of this repository are here.
 Package {
     name: "keep"
-    version: "1.4.3"
+    version: "1.4.4"
     caps: [.Fs, .Process, .Clock]
     ffi: Ffi { symbols: ["fcntl", "socket", "bind", "prctl", "kill", "dup2", "execve"] }
 }

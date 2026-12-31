@@ -29,12 +29,14 @@ test "what is checked out and what came before it is known, also where only git 
         let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/estate-release-git-${std.sys.Process.pid()}"
         std.sys.Fs.make_dir_all(at)?
         defer { let _ = try std.sys.Fs.remove_tree(at) }
-        for how in ["loose", "packed", "reftable", "shallow"] {
+        for how in ["loose", "packed", "reftable", "partial", "shallow"] {
             let folder = "$at/$how"
             let commits = with_three(folder, if how == "reftable" { " --ref-format=reftable" } else { "" })?
             // Git before 2.45 does not know the format, and then nobody has such a repository.
             if how == "reftable" && !is_commit(commits[0]) { continue }
             if how == "packed" { for words in ["repack --quiet -a -d", "pack-refs --all"] { git_in(folder, words)? } }
+            // As `git clone --filter` leaves it.
+            if how == "partial" { for words in ["config core.repositoryFormatVersion 1", "config extensions.partialClone origin"] { git_in(folder, words)? } }
             if how == "shallow" {
                 git_in(at, "clone --quiet --depth 1 file://$folder $at/cut")?
                 folder = "$at/cut"

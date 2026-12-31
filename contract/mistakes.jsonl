@@ -708,7 +708,7 @@
 {"name": "one more pause", "file": "release/action.blood", "was": "        if std.sys.Clock.now() + pause.to_u64() * 1_000_000_000 >= by { return last }\n", "now": ""}
 {"name": "no end", "file": "release/action.blood", "was": "let by = std.sys.Clock.now() + LONGEST_RESTORE_S * 1_000_000_000", "now": "let by = std.sys.Clock.now() + LONGEST_RESTORE_S * 10_000_000_000"}
 {"name": "curl is told", "file": "release/github.blood", "was": "\"max-time = $seconds\"", "now": "\"max-time = 60\""}
-{"name": "a stopped start is missed", "file": "trial/together.blood", "was": "if text_of(record, \"id\") != id || text_of(record, \"env\") != env || now != .Some(state) {", "now": "if text_of(record, \"id\") != id || text_of(record, \"env\") != env {"}
+{"name": "a stopped start is missed", "file": "trial/together.blood", "was": "if text_of(record, \"id\") != id || text_of(record, \"env\") != c.env || now != c.state {", "now": "if text_of(record, \"id\") != id || text_of(record, \"env\") != c.env {"}
 {"name": "nobody holds the route", "file": "release/permit/permit.blood", "was": "if move j.hold_if_free(release.route_lock(name))? is .Some(held)", "now": "if move j.hold_if_free(release.route_lock(\"$name${std.sys.Fs.list(j.dir)?.len()}\"))? is .Some(held)"}
 {"name": "place not compared", "file": "release/call.blood", "was": "!here.is_empty() && made.on == .Some(here)", "now": "!here.is_empty()"}
 {"name": "ended issue looked at again", "file": "release/call.blood", "was": "    if made.ended is .Some(at) { return .Ended(at.ms) }\n", "now": ""}
@@ -946,3 +946,4 @@
 {"name": "a tag plays no trials", "file": ".github/workflows/build.yml", "was": "      - if: inputs.drive != 'sign'\n        run: dist/trial check \"", "now": "      - run: dist/trial check \""}
 {"name": "the drive uses a program that is not built yet", "file": ".github/workflows/build.yml", "was": "      # The build may still be going, and this job does not wait for it. It builds its own program,\n      # the same way, and drives that. The signed files still come from the build.\n      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev\n", "now": ""}
 {"name": "v1 moves before the drive", "file": "trial/publish.blood", "was": "    let .Some(tried) = p.candidate()? else { return false }\n", "now": ""}
+{"name": "git itself is not asked what came before, where Blood cannot open the repository", "file": "release/checkout.blood", "was": "is_ancestor(folder, earlier, later) ?? (ask_git(folder, [\"merge-base\", \"--is-ancestor\", earlier.clone(), later.clone()]) is .Some(_))", "now": "is_ancestor(folder, earlier, later) ?? false"}

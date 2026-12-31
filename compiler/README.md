@@ -1,6 +1,6 @@
 # One compiler, and one way to build
 
-The same commit gives the same bytes on every machine: on one of our own, on a rented one, and on the runner that releases. So what was proved can be held against what goes live, as one sum. Linux on x86-64, Blood 0.0.20.
+The same commit gives the same bytes on every machine: on one of our own, on a rented one, and on the runner that releases. So what was proved can be held against what goes live, as one sum. Linux on x86-64, Blood 0.0.28 and 0.0.20.
 
 ```sh
 compiler/get.sh                                  # once for each machine: /opt/blood-tools/21.1.8
@@ -13,19 +13,19 @@ compiler/sum.sh OUT                              # the same sum again, right bef
 
 ## What changes the bytes, and what keeps it out
 
-Each was seen with Blood 0.0.20 and clang 21.1.8.
+Each was seen with Blood 0.0.20 and clang 21.1.8. What `compiler/trial.sh` tries was tried again with 0.0.28.
 
 | What | How it gets in | Here |
 |---|---|---|
 | The real folder of the compiler | Blood names what it compiles after it, links followed. The names decide the order of linking | One real folder everywhere. A link in its place is refused |
 | Who packed the compiler | The same version from two places makes different programs | Packages of conda-forge, each by its sum, and one sum over the finished folder |
 | Another linker on the machine | For a native program Blood looks for `ld.lld-23`, then `-22`, then `-21` in every folder of `PATH`, and only then for a plain `ld.lld`. There is no setting for it. It remembers the find in the home folder | The folder is first on `PATH` and has all these names |
-| Earlier builds | Blood divides a program as it did before, and remembers that in the project's store, `.blood`: after another version of the same project the same commit gives another file. The home folder alone did not do it | A clean copy with an empty store, and an empty home folder |
+| Earlier builds | Blood divides a program as it did before, and remembers that in the project's store, `.blood`: after another version of the same project the same commit gives another file. The home folder alone did not do it | A clean copy with an empty store, and an empty home folder. From 0.0.23 on the store is in the home folder, `.cache/blood`. A build that kept it anywhere else is refused |
 | The machine's C library | A native program holds start files of the machine's glibc and gcc, a static one those of its musl and gcc | glibc 2.34, musl 1.2.4 and gcc's part 15.3.0 are in the folder; two settings files beside clang name them |
 | The age of the machine's glibc | From 2.36 on Blood packs a native program's relocations more tightly. Such a program does not start on an older one | `BLOOD_NO_RELR=1` |
 | Your surroundings | `BLOOD_CPU`, `BLOOD_LTO`, `CFLAGS` and so on | The build gets none of them. `--cpu` sets the first on purpose |
 
-glibc is the oldest one with which Blood 0.0.20 links: it wants the thread functions in `libc` itself. **A native program made here runs on any Linux with glibc 2.34 or later**: Ubuntu 22.04, Debian 12, Red Hat 9. **A static one asks for no C library at all.** Blood builds for `x86-64-v3` unless `--cpu` says otherwise. That setting is for native programs only: with `--cpu generic` a Worker did not build.
+glibc is the oldest one with which Blood 0.0.20 links, and the made-up project links with it under 0.0.28 too: it wants the thread functions in `libc` itself. **A native program made here runs on any Linux with glibc 2.34 or later**: Ubuntu 22.04, Debian 12, Red Hat 9. **A static one asks for no C library at all.** Blood builds for `x86-64-v3` unless `--cpu` says otherwise. That setting is for native programs only: with `--cpu generic` a Worker did not build.
 
 ## Who linked it
 
@@ -43,7 +43,8 @@ glibc is the oldest one with which Blood 0.0.20 links: it wants the thread funct
 ## What is not shown
 
 - **A large native program on a GitHub runner.** Small ones came out the same there, and so did one whole product with a Worker. A large native program and a very large Worker were compared on four machines, none of them a GitHub runner.
-- Another version of Blood than 0.0.20. `build.sh` refuses one that has no line in `blood-sums.txt`.
+- A large program or a Worker of a real product with Blood 0.0.28: only the made-up project was built with it, and on our own machines.
+- Another version of Blood than those two. `build.sh` refuses one that has no line in `blood-sums.txt`.
 
 ## If your project takes it up
 

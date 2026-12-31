@@ -1,12 +1,13 @@
 /// `release`: takes a commit live through a project's own steps, and carries on after a crash.
 Package {
     name: "release"
-    version: "1.4.3"
+    version: "1.4.4"
     entry: "release.main"
     deps: [
         Dep { name: "keep", caps: [.Clock, .Fs, .Process], allow_ffi: true }
         Dep { name: "git", source: .Blood, caps: [.Env, .Fs] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "schedule", source: .Blood, caps: [.Clock] }
         Dep { name: "zip", source: .Blood, caps: [] }
         Dep { name: "semver", source: .Blood }

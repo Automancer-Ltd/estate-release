@@ -34,7 +34,7 @@ pub struct StillRunning { pub step: WritingStep }
 pub struct Project { name: str, commit: str, env: str, config: Config }
 
 /// The version in every record and in the cache. A test ties it to `package.blood`.
-pub const VERSION: str = "1.4.3"
+pub const VERSION: str = "1.4.4"
 
 priv fn Session.show(s: Session, state: Option<str>) -> Output {
     let out = Output.of(s.latest, s.journal.github, state)
@@ -502,7 +502,7 @@ priv fn Session.supersede(mut s: Session, r: Record, p: Project, writer: Option<
 
 /// Checks the release after it went live. This holds no route, so it never delays a newer
 /// release; a measured failure takes the route to roll back, if this release still owns it.
-pub fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Working } fails { Busy, Unreadable, std.sys.IoError, Refusal } {
+pub fn Session.verify(mut s: Session, p: Project, verifying: Record) needs { Working } fails { Busy, Unreadable, std.sys.IoError } {
     let lock = s.journal.hold(verify_lock(verifying.id))?
     defer Held.release(move lock)
     if !(s.journal.read(verifying.id)? is .Some(r) && r.seq == verifying.seq) { fail Busy {} }
