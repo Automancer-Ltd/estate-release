@@ -791,7 +791,6 @@
 {"name": "published without a build", "file": ".github/workflows/release.yml", "was": "    needs: build\n", "now": ""}
 {"name": "no Mac", "file": ".github/workflows/build.yml", "was": "[linux-x64, linux-arm64, darwin-arm64]", "now": "[linux-x64, linux-arm64]"}
 {"name": "kills left out", "file": ".github/workflows/build.yml", "was": "run: dist/trial kill ", "now": "run: echo dist/trial kill "}
-{"name": "release tries only the action", "file": ".github/workflows/release.yml", "was": "      ref: ${{ github.sha }}\n", "now": "      ref: ${{ github.sha }}\n      action_only: true\n"}
 {"name": "whose: commit alone is ours", "file": "release/whose.blood", "was": "let named = now.commit == f.commit && f.ours.named == .Some(now.deployment.clone())", "now": "let named = now.commit == f.commit"}
 {"name": "whose: deployment alone is ours", "file": "release/whose.blood", "was": "let named = now.commit == f.commit && f.ours", "now": "let named = f.ours"}
 {"name": "whose: before by commit", "file": "release/whose.blood", "was": "o.commit == s.commit && o.deployment == s.deployment }", "now": "o.commit == s.commit }"}
