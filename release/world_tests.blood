@@ -2134,6 +2134,10 @@ test "a rollback that is written again looks again, and holds nobody up where no
         std.sys.Clock.TestControl.advance(std.time.seconds(300))
         let a = command(["resume", id.clone()])
         assert "${a.code} ${a.output.state} ${a.output.reason ?? ""}" == "3 held live-version-changed-elsewhere: web=${commit_named(3)} (theirs)" && Acme.look().writes == ["migrate", "upload", "rollback"]
+        // Its rollback has begun, so what is live is no longer for it to judge, though all would be found well.
+        let before = files_in(JOURNAL)?
+        let judged = command(["verify", id.clone()])
+        assert "${judged.code} ${judged.output.reason ?? ""}" == "10 cannot-verify-from-held" && saved(id)?.state is .Held && files_in(JOURNAL)? == before
     }
 }
 
