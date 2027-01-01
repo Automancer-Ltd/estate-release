@@ -944,5 +944,6 @@
 {"name": "drive dropped on a tag", "file": ".github/workflows/release.yml", "was": "      drive: sign\n", "now": "      drive: never\n"}
 {"name": "a tag plays no trials", "file": ".github/workflows/build.yml", "was": "      - if: inputs.drive != 'sign'\n        run: dist/trial check \"", "now": "      - run: dist/trial check \""}
 {"name": "the drive uses a program that is not built yet", "file": ".github/workflows/build.yml", "was": "      # The build may still be going, and this job does not wait for it. It builds its own program,\n      # the same way, and drives that. The signed files still come from the build.\n      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends clang lld musl-dev\n", "now": ""}
-{"name": "v1 moves before the drive", "file": "trial/publish.blood", "was": "    let .Some(tried) = p.candidate()? else { return false }\n", "now": ""}
+{"name": "v1 moves before the drive", "file": "trial/publish.blood", "was": "    if last.conclusion != \"success\" {\n", "now": "    if false {\n"}
+{"name": "a drive that still runs is called failed", "file": "trial/publish.blood", "was": "    if last.status != \"completed\" { return false }\n", "now": ""}
 {"name": "git itself is not asked what came before, where Blood cannot open the repository", "file": "release/checkout.blood", "was": "is_ancestor(folder, earlier, later) ?? (ask_git(folder, [\"merge-base\", \"--is-ancestor\", earlier.clone(), later.clone()]) is .Some(_))", "now": "is_ancestor(folder, earlier, later) ?? false"}
