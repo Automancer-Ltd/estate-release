@@ -54,7 +54,7 @@ pub fn Copy.run(c: Copy, program: str, args: Vec<str>) -> (bool, str) needs { Ou
     for a in args { std.sys.arg(mut command, a) }
     command.env = .Some(c.env.clone())
     std.sys.in_dir(mut command, c.dir)
-    std.sys.timeout(mut command, 900_000_000_000)
+    std.sys.timeout(mut command, 1_800_000_000_000)
     let out = std.sys.run_bytes(command, 8_000_000) catch { std.sys.IoError { path, kind } => return (false, "$path: $kind") }
     (out.status is .Code { code: 0 } && !out.timed_out, "${std.text.from_utf8_lossy(out.stdout)}${std.text.from_utf8_lossy(out.stderr)}${if out.timed_out { "\nout of time" } else { "" }}")
 }
@@ -117,7 +117,11 @@ pub fn every_mistake(part: Share, env: Vec<str>, at: str) -> bool needs { Outsid
     for a in ["-R", ".", dir.clone()] { std.sys.arg(mut copied, a) }
     let made = std.sys.run_bytes(copied, 65_536)?
     if !(made.status is .Code { code: 0 }) { std.sys.Stdio.write_out("FAILED  mistakes: the checkout could not be copied: ${std.text.from_utf8_lossy(made.stderr)}\n")?; return false }
-    let c = Copy { dir, env: env.clone() }
+    // Longer than the 300 seconds for which a step of some tests sleeps. And a test that hangs is run about three times, so three times this has to fit into the
+    // half hour after which [[Copy.run]] gives up: else the one that notices a loop without an end is cut off with those that hang on it.
+    let limited = [v.clone() for v in env if !v.starts_with("BLOOD_TEST_TIMEOUT_MS=")]
+    limited.push("BLOOD_TEST_TIMEOUT_MS=400000")
+    let c = Copy { dir, env: limited }
     // One more line, whose place is nowhere. Whatever looks at the list fails from now on, so the copy only passes
     // as it is where nothing does, and no mistake can be noticed by its own line.
     let list = std.sys.Fs.read_text("${c.dir}/contract/mistakes.jsonl") ?? ""

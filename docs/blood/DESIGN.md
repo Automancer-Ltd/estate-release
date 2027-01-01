@@ -452,6 +452,9 @@ write that ends in the moment between two looks. The other six change nothing th
 - The stop of a command that would rehearse a third time. Nothing can lead there. It is kept because another mistake then
   ends the command, and does not keep it busy for ever.
 
+On 1 January 2027 all were tried again on v1.4.4, built with Blood 0.0.28: 949. Three were noticed by nothing and have a test since: a `verify` after a
+rollback has begun, the last words of a hook, and a job of the action that gets no compiler. One had nothing left to break and is gone.
+
 **Every number in the program** was also made one higher and one lower, each alone: 446 of them, among them the limits, the
 defaults, the pauses and the exit codes. A unit such as a thousand was made ten times larger and smaller. What a person can
 rely on has a test at its exact edge, or the README names it and a test compares the two. These are the ones that nothing

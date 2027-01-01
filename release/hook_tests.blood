@@ -1,0 +1,16 @@
+/// A real hook, with the `sh` of this machine.
+namespace release
+
+test "what a hook writes right before it ends stands in the log" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let log = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/estate-release-hook-${std.sys.Process.pid()}.log"
+        defer { let _ = try std.sys.Fs.remove(log) }
+        // It is listened to for a fifth of a second and then waited for as long, by turns. These write and end while they are waited for. On a machine that
+        // is late they may not, and then this shows nothing; it cannot fail for that.
+        for after in ["0.3", "0.7", "1.1"] {
+            std.sys.write_text(log, "")?
+            let code = Hook { words: ["sh", "-c", "sleep $after; echo first; echo the last words >&2; exit 7"], log: log.clone(), hidden: [] }.listen()
+            assert "$after: $code ${std.sys.Fs.read_text(log)?}" == "$after: 7 first\nthe last words\n"
+        }
+    }
+}

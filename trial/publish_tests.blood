@@ -210,6 +210,14 @@ test "nothing is published that was not built and driven on every platform" {
         // the program it drives itself. A tag does not run the drive at all.
         assert build.contains("  action-ship:\n    if: inputs.drive != 'sign'\n    runs-on:") && !build.contains("  action-ship:\n    needs: build\n")
         assert build.contains("blood build release.main --release --target") && !build.contains("needs: $")
+        // So each of its two jobs gets a compiler, builds that program, and only then uses the action.
+        let jobs = build.split("\n  action-ship:\n")[1].split("\n  action-continue:\n")
+        assert jobs.len() == 2
+        for job in jobs {
+            let steps = ["apt-get install -qq --no-install-recommends clang lld musl-dev\n", "blood build release.main --release --target \"$$TARGET\" -o dist/release\n", "- uses: ./\n"]
+            let at = [std.text.find(job, one) ?? 0 for one in steps]
+            assert 0 < at[0] && at[0] < at[1] && at[1] < at[2]
+        }
         // A tag only builds and signs. It does not play the trials again, and it does not drive the
         // action again: the candidate already did both for these files, and doing them again held a
         // release past ten minutes. Leaving one out has to be this condition, so a candidate still
