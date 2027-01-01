@@ -1,5 +1,7 @@
 # Estate Release
 
+**Mandatory, before you read, write or review any `.blood` file, subagents included:** read [.agents/skills/blood/SKILL.md](.agents/skills/blood/SKILL.md) in full, then the page in its `references/` for what you touch. It is the official Blood skill for the version pinned here; never edit it. Tell every subagent you start to read it too. When the pin moves, replace it in the same commit with `scripts/blood-skill.sh` from `Automancer-Ltd/automancer-ops`.
+
 Before a push, run every trial: `blood pkg fetch && blood build trial.main --dev -o dist/trial && dist/trial prove`. GitHub runs nothing by
 itself, neither for a push nor for a pull request. What a commit needs before it is merged is the one line in `.proved`, run on a machine of our
 own from a clean copy of the pushed commit; the status `proved` on the commit says that it passed. It is the shorter proof, so what
