@@ -66,7 +66,7 @@ pub fn add_line(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoErr
 
 /// The files this process was given beside its three standard ones: `lock` for the lock of this
 /// very call, and what it is for any other.
-priv fn given_files(lock: str) -> Vec<str> needs { std.sys.Fs } {
+priv fn given_files(lock: str) -> Vec<str> needs { std.sys.Fs, std.os.Libc } {
     let open: Vec<str> = []
     let own: Option<(u64, u64)> = if (try std.sys.Fs.stat(lock)) is .Ok(s) { .Some((s.dev, s.inode)) } else { .None }
     for fd in std.sys.Fs.list("/dev/fd") ?? [] {
@@ -85,7 +85,7 @@ priv fn given_files(lock: str) -> Vec<str> needs { std.sys.Fs } {
 pub fn reply(done: bool, evidence: str) -> str { "{\"done\":$done,\"evidence\":$evidence}" }
 
 /// One call of one step: what it prints, and its exit code.
-pub fn step(name: str, mode: str) -> u8 needs { Outside, std.sys.Env } {
+pub fn step(name: str, mode: str) -> u8 needs { Outside, std.sys.Env, std.os.Libc } {
     let answered: Option<(str, u8)> = try { act(name, mode)? }
     let .Some(a) = answered else {
         std.sys.Stdio.eprintln("fixture step broke")
@@ -95,7 +95,7 @@ pub fn step(name: str, mode: str) -> u8 needs { Outside, std.sys.Env } {
     a.1
 }
 
-pub fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env } fails { std.json.Bad, std.sys.IoError, std.Malformed } {
+pub fn act(name: str, mode: str) -> (str, u8) needs { Outside, std.sys.Env, std.os.Libc } fails { std.json.Bad, std.sys.IoError, std.Malformed } {
     let text = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut text)? > 0 {}
     let input = std.json.decode_bytes<Input>(text)?
