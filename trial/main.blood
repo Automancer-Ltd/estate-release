@@ -21,7 +21,7 @@ namespace trial
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
-        if args.len() == 3 && args[0] == "step" { return step(args[1], args[2]) }
+        if args.len() == 3 && args[0] == "step" { return provide { std.os.Libc } { step(args[1], args[2]) } }
         if args.len() == 3 && args[0] == "market" { return market_step(args[1], args[2]) }
         if args.len() == 3 && args[0] == "later" {
             provide { std.os.Libc } { later(std.num.parse_u64(args[1]) ?? 0, args[2]) }

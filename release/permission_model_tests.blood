@@ -106,7 +106,7 @@ layer keep.Keep.Alone: keep.Keep {
     fn share(_fd: i32, _with_children: bool) {}
     fn survivors(_call: str, _lock: str) -> Vec<u32> fails { keep.Unseen } { [] }
     fn end_all(_call: str, _lock: str) -> keep.Cleared { .All }
-    fn node_lock(_key: str) -> Option<std.os.Fd> { .Some(std.os.from_raw(1000)) }
+    fn node_lock(_key: str) -> Option<std.os.Fd> { std.os.Fd.virtual(1000) }
     fn become(_path: str, _args: Vec<str>, _env: Vec<str>) {}
 }
 

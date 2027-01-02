@@ -84,7 +84,7 @@ jobs:
           git fetch -q --depth 1 origin "$REF"
           [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$EXPECTED" ]]
       - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends lld musl-dev
-      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+      - uses: anomalyco/blood/.github/actions/setup-blood@c28f09053cb2fdabfd3bd6ee6aa8222ad3614309 # v0.0.30
       # Only versions from before 1.4.0 need it.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
