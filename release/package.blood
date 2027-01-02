@@ -1,7 +1,7 @@
 /// `release`: takes a commit live through a project's own steps, and carries on after a crash.
 Package {
     name: "release"
-    version: "1.4.4"
+    version: "1.4.5"
     entry: "release.main"
     deps: [
         Dep { name: "keep", caps: [.Clock, .Fs, .Process], allow_ffi: true }
