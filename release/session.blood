@@ -34,7 +34,7 @@ pub struct StillRunning { pub step: WritingStep }
 pub struct Project { name: str, commit: str, env: str, config: Config }
 
 /// The version in every record and in the cache. A test ties it to `package.blood`.
-pub const VERSION: str = "1.4.4"
+pub const VERSION: str = "1.4.5"
 
 priv fn Session.show(s: Session, state: Option<str>) -> Output {
     let out = Output.of(s.latest, s.journal.github, state)
